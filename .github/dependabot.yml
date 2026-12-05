@@ -5,11 +5,37 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      go-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # 该依赖只有 pseudo-version，Dependabot 会误判到模块根 v3.19.0，
+      # 而该版本不包含 binding/golang 包，导致更新任务失败。
+      - dependency-name: "github.com/lionsoul2014/ip2region/binding/golang"
+
   - package-ecosystem: npm
     directory: /web
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
+    groups:
+      npm-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    ignore:
+      # vue-tsc 3.3.x 还不支持 TypeScript 7 的导出结构；
+      # 等 vue-tsc 官方兼容后再手动升级。
+      - dependency-name: "typescript"
+        update-types:
+          - version-update:semver-major
+
   - package-ecosystem: github-actions
     directory: /
     schedule:
