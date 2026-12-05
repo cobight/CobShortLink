@@ -17,6 +17,7 @@ interface NavItem {
 
 const navItems: NavItem[] = [
   { path: '/links', label: '链接', icon: 'Link', perm: 'link:read' },
+  { path: '/operations', label: '操作记录', icon: 'Document', perm: 'link:audit' },
   { path: '/media', label: '媒体库', icon: 'Picture', perm: 'media:read' },
   { path: '/visits', label: '访问日志', icon: 'DataLine', perm: 'visit:read' },
   { path: '/domains', label: '短链域名', icon: 'Connection', perm: 'domain:read' },

@@ -164,7 +164,14 @@ func (s *Store) ListLinks(ctx context.Context, domainID int64, keyword, status, 
 	return out, total, rows.Err()
 }
 
-func (s *Store) CreateLink(ctx context.Context, l *model.Link) error {
+// execer 抽象 *sql.DB 与 *sql.Tx，便于同一段 SQL
+// 在普通写入与事务内复用。
+type execer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func insertLink(ctx context.Context, ex execer, l *model.Link) error {
 	var media any
 	if l.MediaID != nil {
 		media = *l.MediaID
@@ -175,20 +182,28 @@ func (s *Store) CreateLink(ctx context.Context, l *model.Link) error {
 		updatedBy = *l.CreatedBy
 	}
 	ts := now()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO links(domain_id, code, mode, target_url, media_id, title, status, expires_at,
+	res, err := ex.ExecContext(ctx, `INSERT INTO links(domain_id, code, mode, target_url, media_id, title, status, expires_at,
 		country_allow, hit_count, created_by, updated_by, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)`,
 		l.DomainID, l.Code, l.Mode, l.TargetURL, media, l.Title, l.Status, l.ExpiresAt,
 		encodeCountries(l.CountryAllow), createdBy, updatedBy, ts, ts)
 	if err != nil {
-		return translate(err)
+		terr := translate(err)
+		if model.ErrorCode(terr) == "conflict" {
+			return model.NewError("code_conflict", "该域名下短码已被占用")
+		}
+		return terr
 	}
 	l.ID, _ = res.LastInsertId()
 	l.CreatedAt, l.UpdatedAt = ts, ts
 	return nil
 }
 
-func (s *Store) UpdateLink(ctx context.Context, l *model.Link) error {
+func (s *Store) CreateLink(ctx context.Context, l *model.Link) error {
+	return insertLink(ctx, s.db, l)
+}
+
+func updateLinkRow(ctx context.Context, ex execer, l *model.Link) error {
 	var media any
 	if l.MediaID != nil {
 		media = *l.MediaID
@@ -197,12 +212,16 @@ func (s *Store) UpdateLink(ctx context.Context, l *model.Link) error {
 	if l.UpdatedBy != nil {
 		updatedBy = *l.UpdatedBy
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE links SET code = ?, mode = ?, target_url = ?, media_id = ?, title = ?,
+	res, err := ex.ExecContext(ctx, `UPDATE links SET domain_id = ?, code = ?, mode = ?, target_url = ?, media_id = ?, title = ?,
 		status = ?, expires_at = ?, country_allow = ?, updated_by = ?, updated_at = ? WHERE id = ?`,
-		l.Code, l.Mode, l.TargetURL, media, l.Title, l.Status, l.ExpiresAt, encodeCountries(l.CountryAllow),
+		l.DomainID, l.Code, l.Mode, l.TargetURL, media, l.Title, l.Status, l.ExpiresAt, encodeCountries(l.CountryAllow),
 		updatedBy, now(), l.ID)
 	if err != nil {
-		return translate(err)
+		terr := translate(err)
+		if model.ErrorCode(terr) == "conflict" {
+			return model.NewError("code_conflict", "该域名下短码已被占用")
+		}
+		return terr
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return model.ErrNotFound
@@ -210,13 +229,12 @@ func (s *Store) UpdateLink(ctx context.Context, l *model.Link) error {
 	return nil
 }
 
-func (s *Store) SetLinkStatus(ctx context.Context, id int64, status int, updatedBy *int64) error {
-	var by any
-	if updatedBy != nil {
-		by = *updatedBy
-	}
-	res, err := s.db.ExecContext(ctx, `UPDATE links SET status = ?, updated_by = ?, updated_at = ? WHERE id = ?`,
-		status, by, now(), id)
+func (s *Store) UpdateLink(ctx context.Context, l *model.Link) error {
+	return updateLinkRow(ctx, s.db, l)
+}
+
+func deleteLinkRow(ctx context.Context, ex execer, id int64) error {
+	res, err := ex.ExecContext(ctx, `DELETE FROM links WHERE id = ?`, id)
 	if err != nil {
 		return translate(err)
 	}
@@ -227,7 +245,16 @@ func (s *Store) SetLinkStatus(ctx context.Context, id int64, status int, updated
 }
 
 func (s *Store) DeleteLink(ctx context.Context, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM links WHERE id = ?`, id)
+	return deleteLinkRow(ctx, s.db, id)
+}
+
+func (s *Store) SetLinkStatus(ctx context.Context, id int64, status int, updatedBy *int64) error {
+	var by any
+	if updatedBy != nil {
+		by = *updatedBy
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE links SET status = ?, updated_by = ?, updated_at = ? WHERE id = ?`,
+		status, by, now(), id)
 	if err != nil {
 		return translate(err)
 	}

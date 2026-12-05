@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/cobight/CobShortLink/internal/model"
@@ -203,5 +204,32 @@ func TestMediaUniqueness(t *testing.T) {
 	dup := &model.Media{PublicID: "pub2", RelPath: "2026/01/01/b.png", Mime: "image/png", Width: 1, Height: 1, SizeBytes: 1, SHA256: "sha"}
 	if err := st.CreateMedia(ctx, dup); err == nil {
 		t.Fatal("sha256 must be unique")
+	}
+}
+
+// TestMigrationAddsAdminLinkOperationPermissions 验证升级已有数据库时，
+// 内置管理员角色会补齐新增权限，同时保留原有自定义权限。
+func TestMigrationAddsAdminLinkOperationPermissions(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	if _, err := st.db.ExecContext(ctx, `INSERT INTO roles(code, name, description, permissions, is_system, created_at, updated_at)
+		VALUES('admin', '管理员', '', '["link:read"]', 1, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	body, err := migrationFS.ReadFile("migrations/006_link_operations.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, string(body)); err != nil {
+		t.Fatal(err)
+	}
+	role, err := st.GetRoleByCode(ctx, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"link:read", "link:audit", "link:restore"} {
+		if !slices.Contains(role.Permissions, want) {
+			t.Fatalf("管理员缺少权限 %s: %v", want, role.Permissions)
+		}
 	}
 }

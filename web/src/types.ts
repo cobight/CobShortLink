@@ -68,6 +68,53 @@ export interface Link {
   updatedAt: number
 }
 
+export interface LinkSnapshot {
+  id: number
+  domainId: number
+  domainHost: string
+  code: string
+  shortUrl: string
+  mode: 'redirect' | 'image'
+  targetUrl: string
+  mediaId?: number
+  title: string
+  status: number
+  expiresAt?: number
+  countryAllow: string[]
+}
+
+export interface LinkOperation {
+  id: number
+  batchId?: string
+  action: 'create' | 'update' | 'delete' | 'restore'
+  actorId?: number
+  actorName: string
+  linkId?: number
+  domainId: number
+  domainHost: string
+  code?: string
+  mode?: 'redirect' | 'image'
+  title?: string
+  targetUrl?: string
+  status: number
+  itemCount: number
+  items?: LinkSnapshot[]
+  before?: LinkSnapshot
+  after?: LinkSnapshot
+  sourceId?: number
+  restoredAt?: number
+  restoreOpId?: number
+  canRestore: boolean
+  createdAt: number
+}
+
+export interface CreateLinksResult {
+  link: Link
+  links: Link[]
+  batchId?: string
+  created: number
+}
+
 export interface Visit {
   id: number
   linkId: number

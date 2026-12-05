@@ -359,6 +359,10 @@ CREATE INDEX IF NOT EXISTS idx_visits_country     ON visits(country_code);
 | `POST` | `/links/{id}/status` | `link:write` |
 | `GET` | `/links/check?domainId=&code=` | `link:read` |
 | `GET` | `/links/{id}/stats` | `link:read` |
+| `GET` | `/link-operations` | `link:audit` |
+| `GET` | `/link-operations/{id}` | `link:audit` |
+| `GET` | `/link-operations/{id}/csv` | `link:audit` |
+| `POST` | `/link-operations/{id}/restore` | `link:restore` |
 | `GET` | `/media` | `media:read` |
 | `POST` | `/media` | `media:write` |
 | `DELETE` | `/media/{id}` | `media:delete` |
@@ -370,6 +374,10 @@ CREATE INDEX IF NOT EXISTS idx_visits_country     ON visits(country_code);
 | `GET` | `/countries` | 登录即可 |
 | `GET` | `/settings` | `settings:read`；**只读**，无 `PUT`，值来自配置文件与环境变量 |
 | `GET` | `/server/status` | `settings:read` |
+
+- `POST /links` 支持 `codeLength`（4-32，默认取配置 `codeLength`）与 `count`（1-100）。`count > 1` 时不能指定 `code`，整批链接与操作记录在同一事务内写入。
+- 批量创建合并为一条操作记录，明细保存在 `items`；CSV 导出使用创建时的快照，不受后续删除影响。
+- 单条删除会保存完整快照。恢复时重新校验域名、图片和短码；短码已被占用或记录已恢复过会明确拒绝，不覆盖现有数据。
 
 ### 6.5 short 端口（:8081）
 
@@ -436,7 +444,7 @@ ip2region 命中     → country=中国, code=CN
 **权限注册表**（唯一真源，前后端都从 `/auth/me` 与 `/roles` 拿）：
 
 ```text
-link:read    link:write    link:delete
+link:read    link:write    link:delete    link:audit    link:restore
 media:read   media:write   media:delete
 visit:read   visit:export  visit:delete
 domain:read  domain:write
@@ -450,7 +458,7 @@ settings:read
 | code | name | permissions |
 | --- | --- | --- |
 | `super_admin` | 超级管理员 | `["*"]` |
-| `admin` | 管理员 | 除用户/角色外的全部业务权限，含 `link:delete`、`media:delete`、`domain:write`、`settings:read` |
+| `admin` | 管理员 | 除用户/角色外的全部业务权限，含 `link:delete`、`link:audit`、`link:restore`、`media:delete`、`domain:write`、`settings:read` |
 | `operator` | 运营 | `link:read/write`、`media:read/write`、`visit:read`、`domain:read`。**无 `link:delete`、无 `media:delete`**，只能禁用链接 |
 | `viewer` | 只读 | 所有 `:read` |
 

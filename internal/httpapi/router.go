@@ -89,6 +89,12 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("GET /api/v1/links/{id}/stats", a.perm(auth.PermLinkRead, a.linkStats))
 	mux.Handle("GET /api/v1/links/{id}/qrcode", a.perm(auth.PermLinkRead, a.linkQRCode))
 
+	// 链接操作记录。
+	mux.Handle("GET /api/v1/link-operations", a.perm(auth.PermLinkAudit, a.listLinkOperations))
+	mux.Handle("GET /api/v1/link-operations/{id}", a.perm(auth.PermLinkAudit, a.getLinkOperation))
+	mux.Handle("GET /api/v1/link-operations/{id}/csv", a.perm(auth.PermLinkAudit, a.exportLinkOperationCSV))
+	mux.Handle("POST /api/v1/link-operations/{id}/restore", a.perm(auth.PermLinkRestore, a.restoreLinkOperation))
+
 	// 媒体。
 	mux.Handle("GET /api/v1/media", a.perm(auth.PermMediaRead, a.listMedia))
 	mux.Handle("POST /api/v1/media", a.perm(auth.PermMediaWrite, a.uploadMedia))

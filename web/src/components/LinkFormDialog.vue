@@ -2,7 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { api, ApiError, appURL } from '@/api'
-import type { Link, Media } from '@/types'
+import type { CreateLinksResult, Link, Media } from '@/types'
 import DomainSelect from './DomainSelect.vue'
 import CountrySelect from './CountrySelect.vue'
 import MediaPicker from './MediaPicker.vue'
@@ -26,7 +26,12 @@ const state: any = reactive({
   countryAllow: [] as string[],
   expiresAt: '' as string,
   status: 1,
+  codeLength: 7,
+  count: 1,
 })
+
+const resultVisible = ref(false)
+const resultLinks = ref<Link[]>([])
 
 function toLocalInput(unix?: number): string {
   if (!unix) return ''
@@ -45,6 +50,8 @@ watch(
   (open) => {
     if (!open) return
     error.value = ''
+    resultVisible.value = false
+    resultLinks.value = []
     selectedMedia.value = props.link?.media || null
     mediaName.value = ''
     Object.assign(state, {
@@ -57,7 +64,17 @@ watch(
       countryAllow: props.link?.countryAllow ? [...props.link.countryAllow] : [],
       expiresAt: toLocalInput(props.link?.expiresAt),
       status: props.link?.status ?? 1,
+      codeLength: 7,
+      count: 1,
     })
+  },
+)
+
+// 批量创建时不允许自定义短码，切换数量后清空已填写的短码。
+watch(
+  () => state.count,
+  (n) => {
+    if (!props.link && n > 1) state.code = ''
   },
 )
 
@@ -82,13 +99,30 @@ async function submit() {
     error.value = '请选择一张本地图片'
     return
   }
-  if (state.code && !/^[0-9A-Za-z_-]{3,32}$/.test(state.code)) {
+  const customCode = state.code.trim()
+  if (customCode && !/^[0-9A-Za-z_-]{3,32}$/.test(customCode)) {
     error.value = '短码需为 3-32 位字母、数字、下划线或连字符'
     return
   }
+  const count = props.link ? 1 : Number(state.count) || 1
+  const codeLength = Number(state.codeLength) || 7
+  if (!props.link) {
+    if (count < 1 || count > 100) {
+      error.value = '创建数量必须在 1 到 100 之间'
+      return
+    }
+    if (count > 1 && customCode) {
+      error.value = '批量创建不能指定自定义短码'
+      return
+    }
+    if (!customCode && (codeLength < 4 || codeLength > 32)) {
+      error.value = '短码长度必须在 4 到 32 之间'
+      return
+    }
+  }
   const payload: any = {
     domainId: state.domainId,
-    code: state.code.trim(),
+    code: customCode,
     mode: state.mode,
     title: state.title.trim(),
     targetUrl: state.mode === 'redirect' ? state.targetUrl.trim() : '',
@@ -97,18 +131,51 @@ async function submit() {
     expiresAt: state.expiresAt ? Math.floor(new Date(state.expiresAt).getTime() / 1000) : null,
     status: state.status,
   }
+  if (!props.link) {
+    payload.codeLength = codeLength
+    payload.count = customCode ? 1 : count
+  }
   saving.value = true
   try {
-    const res = props.link
-      ? await api.patch(`/api/v1/links/${props.link.id}`, payload)
-      : await api.post('/api/v1/links', payload)
-    ElMessage.success(props.link ? '链接已更新' : '链接已创建')
-    emit('saved', res.link)
+    if (props.link) {
+      const res = await api.patch(`/api/v1/links/${props.link.id}`, payload)
+      ElMessage.success('链接已更新')
+      emit('saved', res.link)
+    } else {
+      const res = await api.post<CreateLinksResult>('/api/v1/links', payload)
+      const links = res.links?.length ? res.links : res.link ? [res.link] : []
+      if (links.length > 1) {
+        resultLinks.value = links
+        resultVisible.value = true
+        ElMessage.success(`已创建 ${links.length} 条链接`)
+      } else {
+        ElMessage.success('链接已创建')
+      }
+      if (links.length) emit('saved', links[0])
+    }
     emit('update:modelValue', false)
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : '保存失败'
   } finally {
     saving.value = false
+  }
+}
+
+async function copyResult() {
+  try {
+    await navigator.clipboard.writeText(resultLinks.value.map((l) => l.shortUrl).join('\n'))
+    ElMessage.success('已复制全部短链')
+  } catch {
+    ElMessage.warning('浏览器不允许自动复制，请手动选择复制')
+  }
+}
+
+async function copyOne(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    ElMessage.success('已复制短链')
+  } catch {
+    ElMessage.warning('浏览器不允许自动复制，请手动选择复制')
   }
 }
 
@@ -126,7 +193,27 @@ const mediaPreview = computed(() => previewUrl(selectedMedia.value))
         </el-col>
         <el-col :span="10">
           <el-form-item label="短码">
-            <el-input v-model="state.code" placeholder="留空自动生成" maxlength="32" />
+            <el-input
+              v-model="state.code"
+              :placeholder="!link && state.count > 1 ? '批量创建时自动生成' : '留空自动生成'"
+              :disabled="!link && state.count > 1"
+              maxlength="32"
+            />
+          </el-form-item>
+        </el-col>
+      </el-row>
+
+      <el-row v-if="!link" :gutter="16">
+        <el-col :span="12">
+          <el-form-item label="短码长度">
+            <el-input-number v-model="state.codeLength" :min="4" :max="32" :disabled="!!state.code.trim()" style="width: 100%" />
+            <div class="muted" style="font-size: 12px; margin-top: 4px">仅自动生成时生效，默认 7 位</div>
+          </el-form-item>
+        </el-col>
+        <el-col :span="12">
+          <el-form-item label="创建数量">
+            <el-input-number v-model="state.count" :min="1" :max="100" :disabled="!!state.code.trim()" style="width: 100%" />
+            <div class="muted" style="font-size: 12px; margin-top: 4px">批量创建最多 100 条，不能指定自定义短码</div>
           </el-form-item>
         </el-col>
       </el-row>
@@ -190,6 +277,26 @@ const mediaPreview = computed(() => previewUrl(selectedMedia.value))
       <el-button type="primary" :loading="saving" @click="submit">保存</el-button>
     </template>
     <MediaPicker v-model="pickerOpen" :selected-id="state.mediaId" @select="onSelectMedia" />
+
+    <el-dialog v-model="resultVisible" title="批量创建完成" width="720px" append-to-body>
+      <el-table :data="resultLinks" stripe max-height="420">
+        <el-table-column label="短码" width="140">
+          <template #default="{ row }"><span class="mono">{{ row.code }}</span></template>
+        </el-table-column>
+        <el-table-column label="短链" min-width="260">
+          <template #default="{ row }"><span class="mono">{{ row.shortUrl }}</span></template>
+        </el-table-column>
+        <el-table-column label="操作" width="80">
+          <template #default="{ row }">
+            <el-button size="small" text type="primary" @click="copyOne(row.shortUrl)">复制</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <template #footer>
+        <el-button @click="copyResult">复制全部短链</el-button>
+        <el-button type="primary" @click="resultVisible = false">完成</el-button>
+      </template>
+    </el-dialog>
   </el-dialog>
 </template>
 

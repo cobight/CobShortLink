@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"strconv"
 
+	"github.com/cobight/CobShortLink/internal/model"
 	"github.com/cobight/CobShortLink/internal/shortlink"
 	qrcode "github.com/skip2/go-qrcode"
 )
@@ -28,12 +29,21 @@ func (a *API) createLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := currentUser(r)
-	link, err := a.Links.Create(r.Context(), in, actor.ID)
+	res, err := a.Links.Create(r.Context(), in, actor)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"link": link})
+	var first *model.Link
+	if len(res.Links) > 0 {
+		first = res.Links[0]
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"link":    first,
+		"links":   res.Links,
+		"batchId": res.BatchID,
+		"created": len(res.Links),
+	})
 }
 
 func (a *API) getLink(w http.ResponseWriter, r *http.Request) {
@@ -62,7 +72,7 @@ func (a *API) updateLink(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := currentUser(r)
-	link, err := a.Links.Update(r.Context(), id, in, actor.ID)
+	link, err := a.Links.Update(r.Context(), id, in, actor)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -76,7 +86,7 @@ func (a *API) deleteLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if err := a.Links.Delete(r.Context(), id); err != nil {
+	if err := a.Links.Delete(r.Context(), id, currentUser(r)); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -99,11 +109,11 @@ func (a *API) setLinkStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := currentUser(r)
-	if err := a.Links.SetStatus(r.Context(), id, req.Status, actor.ID); err != nil {
+	link, err := a.Links.SetStatus(r.Context(), id, req.Status, actor)
+	if err != nil {
 		writeError(w, err)
 		return
 	}
-	link, _ := a.Links.Get(r.Context(), id)
 	writeJSON(w, http.StatusOK, map[string]any{"link": link})
 }
 

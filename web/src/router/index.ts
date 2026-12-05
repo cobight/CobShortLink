@@ -14,6 +14,7 @@ const router = createRouter({
         { path: '', redirect: '/links' },
         { path: 'links', name: 'links', component: () => import('@/views/LinkList.vue'), meta: { perm: 'link:read', title: '链接' } },
         { path: 'links/:id', name: 'link-detail', component: () => import('@/views/LinkDetail.vue'), meta: { perm: 'link:read', title: '链接详情' } },
+        { path: 'operations', name: 'operations', component: () => import('@/views/OperationLog.vue'), meta: { perm: 'link:audit', title: '操作记录' } },
         { path: 'media', name: 'media', component: () => import('@/views/MediaLibrary.vue'), meta: { perm: 'media:read', title: '媒体库' } },
         { path: 'domains', name: 'domains', component: () => import('@/views/DomainList.vue'), meta: { perm: 'domain:read', title: '短链域名' } },
         { path: 'visits', name: 'visits', component: () => import('@/views/VisitLog.vue'), meta: { perm: 'visit:read', title: '访问日志' } },

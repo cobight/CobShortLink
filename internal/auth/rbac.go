@@ -16,6 +16,8 @@ const (
 	PermLinkRead     = "link:read"
 	PermLinkWrite    = "link:write"
 	PermLinkDelete   = "link:delete"
+	PermLinkAudit    = "link:audit"
+	PermLinkRestore  = "link:restore"
 	PermMediaRead    = "media:read"
 	PermMediaWrite   = "media:write"
 	PermMediaDelete  = "media:delete"
@@ -33,6 +35,8 @@ var registry = []Permission{
 	{PermLinkRead, "查看链接", "链接"},
 	{PermLinkWrite, "创建/编辑/启停链接", "链接"},
 	{PermLinkDelete, "删除链接", "链接"},
+	{PermLinkAudit, "查看链接操作记录", "链接"},
+	{PermLinkRestore, "恢复已删除链接", "链接"},
 	{PermMediaRead, "查看媒体库", "媒体库"},
 	{PermMediaWrite, "上传媒体", "媒体库"},
 	{PermMediaDelete, "删除/清理媒体", "媒体库"},
@@ -85,7 +89,7 @@ func BuiltinRoles() []*model.Role {
 	return []*model.Role{
 		{Code: RoleSuperAdmin, Name: "超级管理员", Description: "拥有全部权限，可管理用户与角色", Permissions: []string{"*"}},
 		{Code: "admin", Name: "管理员", Description: "拥有全部业务权限", Permissions: []string{
-			PermLinkRead, PermLinkWrite, PermLinkDelete,
+			PermLinkRead, PermLinkWrite, PermLinkDelete, PermLinkAudit, PermLinkRestore,
 			PermMediaRead, PermMediaWrite, PermMediaDelete,
 			PermVisitRead, PermVisitExport, PermVisitDelete,
 			PermDomainRead, PermDomainWrite, PermSettingsRead,

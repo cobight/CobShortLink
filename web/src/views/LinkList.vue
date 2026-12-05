@@ -93,7 +93,7 @@ async function toggle(link: Link) {
 
 async function remove(link: Link) {
   try {
-    await ElMessageBox.confirm(`确定删除短链 ${link.shortUrl} 吗？删除后访问将返回 404，且不可恢复。`, '删除链接', {
+    await ElMessageBox.confirm(`确定删除短链 ${link.shortUrl} 吗？删除后访问将返回 404，可在「操作记录」中尝试恢复；若短码已被重新占用则无法恢复。`, '删除链接', {
       type: 'warning',
       confirmButtonText: '删除',
       cancelButtonText: '取消',
