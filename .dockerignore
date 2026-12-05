@@ -1,0 +1,33 @@
+# 版本控制与本地文件不进入构建上下文
+.git/
+.github/
+docs/
+deploy/
+scripts/
+*.md
+.env
+.env.*
+
+# 构建产物
+bin/
+*.exe
+
+# 前端
+web/node_modules/
+web/dist/
+npm-debug.log*
+
+# 运行时卷
+data/
+config/
+dev/
+
+# 测试与覆盖率产物
+*.test
+*.out
+coverage.*
+
+# 编辑器与系统文件
+.idea/
+.vscode/
+.DS_Store

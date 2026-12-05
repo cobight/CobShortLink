@@ -1,0 +1,258 @@
+package media
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"math/big"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/cobight/CobShortLink/internal/config"
+	"github.com/cobight/CobShortLink/internal/model"
+	"github.com/cobight/CobShortLink/internal/store"
+)
+
+const publicIDCharset = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+// Service 将上传图片存储到数据卷并记录到
+// SQLite。文件以原子方式写入，并按 SHA-256 去重。
+type Service struct {
+	Store *store.Store
+	Cfg   *config.Config
+	Root  string
+}
+
+func New(st *store.Store, cfg *config.Config) *Service {
+	return &Service{Store: st, Cfg: cfg, Root: cfg.MediaPath()}
+}
+
+// Import 校验并持久化图片。返回值中的 bool 表示
+// 是否已存在完全相同文件。
+func (s *Service) Import(ctx context.Context, r io.Reader, actor int64) (*model.Media, bool, error) {
+	max := int64(s.Cfg.MaxUploadMB) * 1024 * 1024
+	data, err := readAllLimit(r, max)
+	if err != nil {
+		return nil, false, model.NewError("invalid_image", err.Error())
+	}
+	if len(data) == 0 {
+		return nil, false, model.NewError("invalid_image", "上传内容为空")
+	}
+	sum := sha256.Sum256(data)
+	sha := hex.EncodeToString(sum[:])
+	if existing, err := s.Store.GetMediaBySHA(ctx, sha); err == nil {
+		s.decorate(existing)
+		return existing, true, nil
+	}
+	format, cfg, err := Inspect(data)
+	if err != nil {
+		return nil, false, model.NewError("invalid_image", err.Error())
+	}
+	img, err := decode(data)
+	if err != nil {
+		return nil, false, model.NewError("invalid_image", "图片解码失败")
+	}
+	ext := extFor(format)
+	id, err := randomString(16)
+	if err != nil {
+		return nil, false, err
+	}
+	now := time.Now()
+	rel := filepath.ToSlash(filepath.Join(now.Format("2006"), now.Format("01"), now.Format("02"), id+"."+ext))
+	thumbRel := filepath.ToSlash(filepath.Join("thumbs", id+".jpg"))
+	abs := filepath.Join(s.Root, filepath.FromSlash(rel))
+	if err := writeFileAtomic(abs, data); err != nil {
+		return nil, false, fmt.Errorf("写入图片失败: %w", err)
+	}
+	thumb, err := makeThumb(img, s.Cfg.ThumbWidth, 85)
+	if err != nil {
+		os.Remove(abs)
+		return nil, false, fmt.Errorf("生成缩略图失败: %w", err)
+	}
+	thumbAbs := filepath.Join(s.Root, filepath.FromSlash(thumbRel))
+	if err := writeFileAtomic(thumbAbs, thumb); err != nil {
+		os.Remove(abs)
+		return nil, false, fmt.Errorf("写入缩略图失败: %w", err)
+	}
+	m := &model.Media{
+		PublicID:  id,
+		RelPath:   rel,
+		ThumbPath: thumbRel,
+		Mime:      mimeFor(format),
+		Width:     cfg.Width,
+		Height:    cfg.Height,
+		SizeBytes: int64(len(data)),
+		SHA256:    sha,
+		CreatedBy: &actor,
+	}
+	if err := s.Store.CreateMedia(ctx, m); err != nil {
+		os.Remove(abs)
+		os.Remove(thumbAbs)
+		return nil, false, err
+	}
+	s.decorate(m)
+	return m, false, nil
+}
+
+func (s *Service) List(ctx context.Context, page, pageSize int) ([]*model.Media, int64, error) {
+	items, total, err := s.Store.ListMedia(ctx, page, pageSize)
+	if err != nil {
+		return nil, 0, err
+	}
+	for _, m := range items {
+		s.decorate(m)
+	}
+	return items, total, nil
+}
+
+func (s *Service) Get(ctx context.Context, id int64) (*model.Media, error) {
+	m, err := s.Store.GetMedia(ctx, id)
+	if err == nil {
+		s.decorate(m)
+	}
+	return m, err
+}
+
+func (s *Service) Delete(ctx context.Context, id int64) error {
+	n, err := s.Store.CountLinksForMedia(ctx, id)
+	if err != nil {
+		return err
+	}
+	if n > 0 {
+		return model.NewError("in_use", fmt.Sprintf("该图片仍被 %d 条链接引用，无法删除", n))
+	}
+	m, err := s.Store.GetMedia(ctx, id)
+	if err != nil {
+		return err
+	}
+	if err := s.Store.DeleteMedia(ctx, id); err != nil {
+		return err
+	}
+	s.removeFiles(m)
+	return nil
+}
+
+// CleanupOrphan 删除没有被任何链接引用的媒体记录及其
+// 文件。仅手动触发。
+func (s *Service) CleanupOrphan(ctx context.Context) (int, error) {
+	items, err := s.Store.ListAllMedia(ctx)
+	if err != nil {
+		return 0, err
+	}
+	removed := 0
+	for _, m := range items {
+		if m.RefCount > 0 {
+			continue
+		}
+		if err := s.Store.DeleteMedia(ctx, m.ID); err != nil {
+			return removed, err
+		}
+		s.removeFiles(m)
+		removed++
+	}
+	return removed, nil
+}
+
+func (s *Service) removeFiles(m *model.Media) {
+	if m == nil {
+		return
+	}
+	if m.RelPath != "" {
+		os.Remove(filepath.Join(s.Root, filepath.FromSlash(m.RelPath)))
+	}
+	if m.ThumbPath != "" {
+		os.Remove(filepath.Join(s.Root, filepath.FromSlash(m.ThumbPath)))
+	}
+}
+
+// Open 返回用于响应的原图或缩略图文件。
+func (s *Service) Open(m *model.Media, thumb bool) (*os.File, error) {
+	rel := m.RelPath
+	if thumb && m.ThumbPath != "" {
+		rel = m.ThumbPath
+	}
+	root, err := filepath.Abs(s.Root)
+	if err != nil {
+		return nil, model.ErrNotFound
+	}
+	full, err := filepath.Abs(filepath.Join(root, filepath.FromSlash(rel)))
+	if err != nil {
+		return nil, model.ErrNotFound
+	}
+	inside, err := filepath.Rel(root, full)
+	if err != nil || inside == ".." || strings.HasPrefix(inside, ".."+string(os.PathSeparator)) {
+		return nil, model.ErrNotFound
+	}
+	return os.Open(full)
+}
+
+func (s *Service) decorate(m *model.Media) {
+	if m == nil {
+		return
+	}
+	m.PreviewURL = "/_media/" + m.PublicID
+	m.ThumbURL = "/_media/" + m.PublicID + "/thumb"
+}
+
+func writeFileAtomic(path string, data []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".tmp-*")
+	if err != nil {
+		return err
+	}
+	name := tmp.Name()
+	defer os.Remove(name)
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(name, 0o644); err != nil {
+		return err
+	}
+	return os.Rename(name, path)
+}
+
+func randomString(n int) (string, error) {
+	max := big.NewInt(int64(len(publicIDCharset)))
+	var sb strings.Builder
+	for i := 0; i < n; i++ {
+		v, err := rand.Int(rand.Reader, max)
+		if err != nil {
+			return "", err
+		}
+		sb.WriteByte(publicIDCharset[v.Int64()])
+	}
+	return sb.String(), nil
+}
+
+func extFor(format string) string {
+	switch format {
+	case "jpeg":
+		return "jpg"
+	default:
+		return format
+	}
+}
+
+func mimeFor(format string) string {
+	switch format {
+	case "jpeg":
+		return "image/jpeg"
+	default:
+		return "image/" + format
+	}
+}

@@ -1,0 +1,195 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+
+	"github.com/cobight/CobShortLink/internal/auth"
+	"github.com/cobight/CobShortLink/internal/model"
+)
+
+const cookieName = "cob_short_link_sid"
+
+type ctxKey struct{}
+
+func (a *API) withSession(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var principal *auth.Principal
+		token := ""
+		if c, err := r.Cookie(cookieName); err == nil {
+			token = c.Value
+		}
+		if token != "" {
+			p, err := a.Auth.Principal(r.Context(), token)
+			if err == nil {
+				principal = p
+			}
+		}
+		if principal == nil && a.InsecureNoAuth {
+			if u, err := a.Auth.SuperUser(r.Context()); err == nil {
+				principal = &auth.Principal{User: u, Session: &model.Session{TokenHash: "insecure"}}
+			}
+		}
+		if principal == nil {
+			writeError(w, model.ErrUnauthorized)
+			return
+		}
+		ctx := context.WithValue(r.Context(), ctxKey{}, principal)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func principalFrom(r *http.Request) *auth.Principal {
+	p, _ := r.Context().Value(ctxKey{}).(*auth.Principal)
+	return p
+}
+
+func (a *API) requirePerm(perm string) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p := principalFrom(r)
+			if p == nil {
+				writeError(w, model.ErrUnauthorized)
+				return
+			}
+			if !p.Can(perm) {
+				writeError(w, model.ErrForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func (a *API) requireSuper(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := principalFrom(r)
+		if p == nil {
+			writeError(w, model.ErrUnauthorized)
+			return
+		}
+		if !p.IsSuper() {
+			writeError(w, model.ErrForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// passwordGate 在用户被标记为 must_change_password 时，
+// 除 me/password/logout 外拦截所有接口。
+func (a *API) passwordGate(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := principalFrom(r)
+		if p != nil && p.User.MustChangePassword {
+			switch r.URL.Path {
+			case "/auth/me", "/auth/password", "/auth/logout":
+			default:
+				writeError(w, model.ErrPasswordRequired)
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (a *API) setSessionCookie(w http.ResponseWriter, token string) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     cookieName,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   a.Cfg.SecureCookies(),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(a.Auth.TTL.Seconds()),
+	})
+}
+
+func (a *API) clearSessionCookie(w http.ResponseWriter) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     cookieName,
+		Value:    "",
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   a.Cfg.SecureCookies(),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   -1,
+	})
+}
+
+// csrf 对所有改变状态的请求强制要求 fetch 标记头，
+// 并校验同源 Origin/Referer。跨站 HTML 表单无法设置自定义头。
+func (a *API) csrf(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet, http.MethodHead, http.MethodOptions:
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.Header.Get("X-Requested-With") != "fetch" {
+			writeError(w, model.NewError("forbidden", "缺少 CSRF 标记"))
+			return
+		}
+		origin := r.Header.Get("Origin")
+		if origin == "" {
+			origin = r.Referer()
+		}
+		if origin == "" || !sameOrigin(origin, a.Cfg.AdminBaseURL) {
+			writeError(w, model.NewError("forbidden", "请求来源不被信任"))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func sameOrigin(origin, base string) bool {
+	o, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	b, err := url.Parse(base)
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(o.Host, b.Host) && strings.EqualFold(o.Scheme, b.Scheme)
+}
+
+func parseID(r *http.Request, name string) (int64, error) {
+	raw := r.PathValue(name)
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, badRequest("ID 不合法")
+	}
+	return id, nil
+}
+
+func queryInt(r *http.Request, key string, def int) int {
+	if v := r.URL.Query().Get(key); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func queryInt64(r *http.Request, key string, def int64) int64 {
+	if v := r.URL.Query().Get(key); v != "" {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func randomRequestID() string {
+	buf := make([]byte, 8)
+	if _, err := rand.Read(buf); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(buf)
+}

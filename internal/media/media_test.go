@@ -1,0 +1,88 @@
+package media
+
+import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/cobight/CobShortLink/internal/model"
+)
+
+func pngBytes(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 8, 6))
+	for x := 0; x < 8; x++ {
+		for y := 0; y < 6; y++ {
+			img.Set(x, y, color.RGBA{R: 10, G: 20, B: 30, A: 255})
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestInspect(t *testing.T) {
+	format, cfg, err := Inspect(pngBytes(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if format != "png" || cfg.Width != 8 || cfg.Height != 6 {
+		t.Fatalf("format=%s %dx%d", format, cfg.Width, cfg.Height)
+	}
+	if _, _, err := Inspect([]byte("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>")); err == nil {
+		t.Fatal("SVG must be rejected")
+	}
+	if _, _, err := Inspect([]byte("not an image")); err == nil {
+		t.Fatal("text must be rejected")
+	}
+}
+
+func TestMakeThumb(t *testing.T) {
+	img, err := decode(pngBytes(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := makeThumb(img, 4, 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, format, err := image.DecodeConfig(bytes.NewReader(out))
+	if err != nil || format != "jpeg" {
+		t.Fatalf("thumb decode: %v %s", err, format)
+	}
+	if cfg.Width != 4 || cfg.Height != 3 {
+		t.Fatalf("thumb size %dx%d", cfg.Width, cfg.Height)
+	}
+}
+
+func TestOpenRejectsTraversal(t *testing.T) {
+	root := t.TempDir()
+	svc := &Service{Root: root}
+	outside := root + "-outside"
+	if err := os.WriteFile(outside, []byte("secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(outside)
+	if _, err := svc.Open(&model.Media{RelPath: "../" + filepath.Base(outside)}, false); err == nil {
+		t.Fatal("path traversal outside media root must be rejected")
+	}
+	if _, err := svc.Open(&model.Media{RelPath: "ok.txt"}, false); err == nil {
+		t.Fatal("missing file must fail")
+	}
+}
+
+func TestReadAllLimit(t *testing.T) {
+	if _, err := readAllLimit(bytes.NewReader(make([]byte, 11)), 10); err == nil {
+		t.Fatal("over limit must fail")
+	}
+	data, err := readAllLimit(bytes.NewReader(make([]byte, 10)), 10)
+	if err != nil || len(data) != 10 {
+		t.Fatalf("len=%d err=%v", len(data), err)
+	}
+}

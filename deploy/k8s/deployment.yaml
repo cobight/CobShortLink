@@ -1,0 +1,194 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: cob-short-link
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cob-short-link-config
+  namespace: cob-short-link
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: cob-short-link-data
+  namespace: cob-short-link
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 10Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cob-short-link
+  namespace: cob-short-link
+  labels:
+    app: cob-short-link
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: cob-short-link
+  template:
+    metadata:
+      labels:
+        app: cob-short-link
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+      containers:
+        - name: cob-short-link
+          image: ghcr.io/cobight/cob-short-link:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: admin
+              containerPort: 8080
+            - name: short
+              containerPort: 8081
+          env:
+            - name: COB_SHORT_LINK_DATA_DIR
+              value: /app/data
+            - name: COB_SHORT_LINK_CONFIG
+              value: /app/config/config.json
+            - name: COB_SHORT_LINK_LOG_FORMAT
+              value: json
+            - name: COB_SHORT_LINK_INIT_ADMIN_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: cob-short-link-init-admin
+                  key: COB_SHORT_LINK_INIT_ADMIN_USERNAME
+            - name: COB_SHORT_LINK_INIT_ADMIN_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: cob-short-link-init-admin
+                  key: COB_SHORT_LINK_INIT_ADMIN_PASSWORD
+            - name: COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE
+              valueFrom:
+                secretKeyRef:
+                  name: cob-short-link-init-admin
+                  key: COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE
+                  optional: true
+            - name: COB_SHORT_LINK_ADMIN_BASE_URL
+              value: https://admin.s.example.com
+            - name: COB_SHORT_LINK_DEFAULT_DOMAIN
+              value: s1.example.com
+            - name: COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL
+              value: https://s1.example.com
+          volumeMounts:
+            - name: config
+              mountPath: /app/config
+            - name: data
+              mountPath: /app/data
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: admin
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+      volumes:
+        - name: config
+          persistentVolumeClaim:
+            claimName: cob-short-link-config
+        - name: data
+          persistentVolumeClaim:
+            claimName: cob-short-link-data
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: cob-short-link
+  namespace: cob-short-link
+spec:
+  selector:
+    app: cob-short-link
+  ports:
+    - name: admin
+      port: 8080
+      targetPort: admin
+    - name: short
+      port: 8081
+      targetPort: short
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cob-short-link-admin
+  namespace: cob-short-link
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [admin.s.example.com]
+      secretName: cob-short-link-admin-tls
+  rules:
+    - host: admin.s.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: cob-short-link
+                port:
+                  name: admin
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: cob-short-link-short
+  namespace: cob-short-link
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [s1.example.com, s2.example.com]
+      secretName: cob-short-link-short-tls
+  rules:
+    - host: s1.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: cob-short-link
+                port:
+                  name: short
+    - host: s2.example.com
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: cob-short-link
+                port:
+                  name: short

@@ -1,0 +1,144 @@
+package httpapi
+
+import (
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/cobight/CobShortLink/internal/auth"
+	"github.com/cobight/CobShortLink/internal/config"
+	"github.com/cobight/CobShortLink/internal/domain"
+	"github.com/cobight/CobShortLink/internal/geo"
+	"github.com/cobight/CobShortLink/internal/media"
+	"github.com/cobight/CobShortLink/internal/shortlink"
+	"github.com/cobight/CobShortLink/internal/store"
+	"github.com/cobight/CobShortLink/internal/visit"
+)
+
+// API 组装管理端监听器（管理 SPA + JSON API）。
+type API struct {
+	Cfg            *config.Config
+	Store          *store.Store
+	Auth           *auth.Service
+	Domains        *domain.Service
+	Links          *shortlink.Service
+	Media          *media.Service
+	Geo            *geo.Locator
+	Extractor      *visit.Extractor
+	Log            *slog.Logger
+	Version        string
+	StartedAt      time.Time
+	InsecureNoAuth bool
+	SPA            http.Handler
+}
+
+// Handler 构建管理端 mux。每个 /api/v1 路由都必须声明
+// 权限或超管要求；匿名路由仅限登录、
+// 探针、ping 与不可枚举的媒体预览。
+func (a *API) Handler() http.Handler {
+	mux := http.NewServeMux()
+
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+		if err := a.Store.Ping(r.Context()); err != nil {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("ok"))
+	})
+	mux.HandleFunc("GET /api/v1/ping", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "time": time.Now().Unix()})
+	})
+
+	// 认证接口。
+	mux.HandleFunc("POST /auth/login", a.login)
+	mux.Handle("POST /auth/logout", a.loginRequired(a.logout))
+	mux.Handle("GET /auth/me", a.loginRequired(a.me))
+	mux.Handle("POST /auth/password", a.loginRequired(a.changePassword))
+
+	// 用户与角色：仅超级管理员。
+	mux.Handle("GET /api/v1/users", a.super(a.listUsers))
+	mux.Handle("POST /api/v1/users", a.super(a.createUser))
+	mux.Handle("PATCH /api/v1/users/{id}", a.super(a.updateUser))
+	mux.Handle("POST /api/v1/users/{id}/reset-password", a.super(a.resetPassword))
+	mux.Handle("GET /api/v1/roles", a.super(a.listRoles))
+	mux.Handle("POST /api/v1/roles", a.super(a.createRole))
+	mux.Handle("PATCH /api/v1/roles/{id}", a.super(a.updateRole))
+	mux.Handle("DELETE /api/v1/roles/{id}", a.super(a.deleteRole))
+
+	// 域名。
+	mux.Handle("GET /api/v1/domains", a.perm(auth.PermDomainRead, a.listDomains))
+	mux.Handle("POST /api/v1/domains", a.perm(auth.PermDomainWrite, a.createDomain))
+	mux.Handle("PATCH /api/v1/domains/{id}", a.perm(auth.PermDomainWrite, a.updateDomain))
+	mux.Handle("DELETE /api/v1/domains/{id}", a.perm(auth.PermDomainWrite, a.deleteDomain))
+	mux.Handle("POST /api/v1/domains/{id}/default", a.perm(auth.PermDomainWrite, a.setDefaultDomain))
+
+	// 链接。
+	mux.Handle("GET /api/v1/links", a.perm(auth.PermLinkRead, a.listLinks))
+	mux.Handle("POST /api/v1/links", a.perm(auth.PermLinkWrite, a.createLink))
+	mux.Handle("GET /api/v1/links/check", a.perm(auth.PermLinkRead, a.checkLinkCode))
+	mux.Handle("GET /api/v1/links/{id}", a.perm(auth.PermLinkRead, a.getLink))
+	mux.Handle("PATCH /api/v1/links/{id}", a.perm(auth.PermLinkWrite, a.updateLink))
+	mux.Handle("DELETE /api/v1/links/{id}", a.perm(auth.PermLinkDelete, a.deleteLink))
+	mux.Handle("POST /api/v1/links/{id}/status", a.perm(auth.PermLinkWrite, a.setLinkStatus))
+	mux.Handle("GET /api/v1/links/{id}/stats", a.perm(auth.PermLinkRead, a.linkStats))
+	mux.Handle("GET /api/v1/links/{id}/qrcode", a.perm(auth.PermLinkRead, a.linkQRCode))
+
+	// 媒体。
+	mux.Handle("GET /api/v1/media", a.perm(auth.PermMediaRead, a.listMedia))
+	mux.Handle("POST /api/v1/media", a.perm(auth.PermMediaWrite, a.uploadMedia))
+	mux.Handle("DELETE /api/v1/media/{id}", a.perm(auth.PermMediaDelete, a.deleteMedia))
+	mux.Handle("POST /api/v1/media/cleanup", a.perm(auth.PermMediaDelete, a.cleanupMedia))
+
+	// 访问日志。
+	mux.Handle("GET /api/v1/visits", a.perm(auth.PermVisitRead, a.listVisits))
+	mux.Handle("POST /api/v1/visits/clear", a.perm(auth.PermVisitDelete, a.clearVisits))
+	mux.Handle("GET /api/v1/visits/export", a.perm(auth.PermVisitExport, a.exportVisits))
+
+	// 其他只读接口。
+	mux.Handle("GET /api/v1/countries", a.loginRequired(a.countries))
+	mux.Handle("GET /api/v1/settings", a.perm(auth.PermSettingsRead, a.settings))
+	mux.Handle("GET /api/v1/server/status", a.perm(auth.PermSettingsRead, a.serverStatus))
+
+	// 仅管理端提供、匿名但不可枚举的媒体预览。
+	mux.HandleFunc("GET /_media/{publicID}", a.mediaPreview(false))
+	mux.HandleFunc("GET /_media/{publicID}/thumb", a.mediaPreview(true))
+
+	// 未知 API 路径必须返回 JSON，绝不能落到 SPA。
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, errNotFound("接口不存在"))
+	})
+	mux.HandleFunc("/auth/", func(w http.ResponseWriter, r *http.Request) {
+		writeError(w, errNotFound("接口不存在"))
+	})
+
+	// SPA 回退。
+	if a.SPA != nil {
+		mux.Handle("/", a.SPA)
+	}
+	return a.csrf(mux)
+}
+
+func (a *API) perm(perm string, h http.HandlerFunc) http.Handler {
+	var hh http.Handler = h
+	hh = a.requirePerm(perm)(hh)
+	hh = a.passwordGate(hh)
+	return a.withSession(hh)
+}
+
+func (a *API) super(h http.HandlerFunc) http.Handler {
+	var hh http.Handler = h
+	hh = a.requireSuper(hh)
+	hh = a.passwordGate(hh)
+	return a.withSession(hh)
+}
+
+func (a *API) loginRequired(h http.HandlerFunc) http.Handler {
+	var hh http.Handler = h
+	hh = a.passwordGate(hh)
+	return a.withSession(hh)
+}

@@ -1,6 +1,6 @@
 # 技术选型与模块拆分
 
-> 版本：v3.0　适用仓库：`CobShortLink/halfbeak`　形态：纯服务端 Go + Web，单 Go module，Vue3 前端构建后嵌入二进制，双端口，多用户 RBAC，多短链域名
+> 版本：v3.0　适用仓库：`cobight/CobShortLink`　形态：纯服务端 Go + Web，单 Go module，Vue3 前端构建后嵌入二进制，双端口，多用户 RBAC，多短链域名
 
 ## 1. 运行形态与边界
 
@@ -44,7 +44,7 @@
 ## 2. 总体架构
 
 ```text
-┌──────────────────────────── halfbeak 进程 ─────────────────────────────┐
+┌──────────────────────────── CobShortLink 进程 ─────────────────────────────┐
 │                                                                        │
 │  ┌─────────────────────────────┐   ┌─────────────────────────────┐     │
 │  │ admin :8080                 │   │ short :8081                 │     │
@@ -84,7 +84,7 @@
 | 存储 | SQLite `modernc.org/sqlite` | 纯 Go 无 CGO |
 | 数据访问 | `database/sql` + 手写 SQL + embed 迁移 | 表不多，ORM 是负担 |
 | 缓存 | 进程内 LRU + TTL | 单进程，Redis 过度设计 |
-| 配置 | JSON + `HALFBEAK_*` env | 容器注入密钥，文件走挂载 |
+| 配置 | JSON + `COB_SHORT_LINK_*` env | 容器注入密钥，文件走挂载 |
 | 日志 | `log/slog`（text/json） | 采集友好 |
 | 密码 | `golang.org/x/crypto/bcrypt`（cost 12） | 标准做法，自带盐 |
 | 会话 | 随机 32 字节 token，DB 存 SHA-256，HttpOnly Cookie | 可撤销、无 JWT 密钥轮换问题 |
@@ -110,7 +110,7 @@ github.com/skip2/go-qrcode   # M4
 ## 4. 代码结构（单模块）
 
 ```text
-halfbeak/
+cob-short-link/
 ├── cmd/server/main.go
 ├── Dockerfile / docker-entrypoint.sh / Makefile
 ├── assets/ip2region_v4.xdb
@@ -302,7 +302,7 @@ CREATE INDEX IF NOT EXISTS idx_visits_country     ON visits(country_code);
 | `GET` | `/auth/me` | 登录 | 当前用户 + 权限 + `mustChangePassword` |
 | `POST` | `/auth/password` | 登录 | `{oldPassword,newPassword}`；成功后踢掉其他会话 |
 
-- Cookie：`halfbeak_sid`，`HttpOnly`、`Secure`（`adminBaseURL` 为 https 时）、`SameSite=Lax`、`Path=/`、`Max-Age=sessionTTL`。
+- Cookie：`cob_short_link_sid`，`HttpOnly`、`Secure`（`adminBaseURL` 为 https 时）、`SameSite=Lax`、`Path=/`、`Max-Age=sessionTTL`。
 - CSRF：所有非 GET 请求要求 `X-Requested-With: fetch`，并校验 `Origin` 与 `adminBaseURL` 同源（缺 Origin 时校验 `Referer` 主机）。跨站表单无法带自定义头，天然挡住。
 - `must_change_password=1` 时，除 `me`/`password`/`logout` 外一律 `403 {code:"password_change_required"}`。
 
@@ -453,9 +453,9 @@ settings:read
 **超管种子（env only）**：
 
 - 仅在 `users` 表为空时执行；已有用户则完全忽略 env，不覆盖任何账号。
-- 读 `HALFBEAK_INIT_ADMIN_USERNAME`（默认 `admin`）与 `HALFBEAK_INIT_ADMIN_PASSWORD`（**必填**）。
-- 密码必须满足策略；不满足或缺失 → **启动失败**（退出码 1），提示"请通过 Secret 注入 `HALFBEAK_INIT_ADMIN_PASSWORD`"，**不回退随机密码、不打印明文、不写入配置文件**。
-- 默认不强制改密（env 已被视为部署方显式设置的密钥）；`HALFBEAK_INIT_ADMIN_FORCE_CHANGE=1` 可强制首次登录改密。
+- 读 `COB_SHORT_LINK_INIT_ADMIN_USERNAME`（默认 `admin`）与 `COB_SHORT_LINK_INIT_ADMIN_PASSWORD`（**必填**）。
+- 密码必须满足策略；不满足或缺失 → **启动失败**（退出码 1），提示"请通过 Secret 注入 `COB_SHORT_LINK_INIT_ADMIN_PASSWORD`"，**不回退随机密码、不打印明文、不写入配置文件**。
+- 默认不强制改密（env 已被视为部署方显式设置的密钥）；`COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE=1` 可强制首次登录改密。
 
 **登录流程**：
 
@@ -499,10 +499,10 @@ visitRetentionDays, allowLAN, unknownCountryPolicy, defaultCountryAllow,
 mediaDir, maxUploadMB, thumbWidth, geoV4Path, geoV6Path, logLevel, logFormat
 ```
 
-优先级：**flag > `HALFBEAK_*` env > 文件 > 默认值**。运行期**只读**：没有任何接口能改这些值，改配置必须改文件/环境变量后重启。
+优先级：**flag > `COB_SHORT_LINK_*` env > 文件 > 默认值**。运行期**只读**：没有任何接口能改这些值，改配置必须改文件/环境变量后重启。
 
-- 首次启动相关 env：`HALFBEAK_INIT_ADMIN_USERNAME`（默认 `admin`）、`HALFBEAK_INIT_ADMIN_PASSWORD`（**必填**）、`HALFBEAK_INIT_ADMIN_FORCE_CHANGE`、`HALFBEAK_DEFAULT_DOMAIN`、`HALFBEAK_DEFAULT_DOMAIN_BASE_URL`。
-- 会话相关：`HALFBEAK_SESSION_TTL_HOURS`、`HALFBEAK_COOKIE_SECURE`。
+- 首次启动相关 env：`COB_SHORT_LINK_INIT_ADMIN_USERNAME`（默认 `admin`）、`COB_SHORT_LINK_INIT_ADMIN_PASSWORD`（**必填**）、`COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE`、`COB_SHORT_LINK_DEFAULT_DOMAIN`、`COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL`。
+- 会话相关：`COB_SHORT_LINK_SESSION_TTL_HOURS`、`COB_SHORT_LINK_COOKIE_SECURE`。
 - 配置文件**不含任何密码或密钥**；`INIT_ADMIN_PASSWORD` 只从环境变量读取，不写入文件、不打印。
 - 配置写回仅用于"补缺失键"：临时文件 + fsync + rename。
 - SQLite DSN 开 WAL / busy_timeout / foreign_keys，`SetMaxOpenConns(1)`。
@@ -511,10 +511,10 @@ mediaDir, maxUploadMB, thumbWidth, geoV4Path, geoV6Path, logLevel, logFormat
 
 ```text
 /app
-├── halfbeak
+├── cob-short-link
 ├── defaults/{config.json, geo/ip2region_v4.xdb}
 ├── config/                 # 卷
-└── data/                   # 卷：halfbeak.db、pic/、geo/、tmp/
+└── data/                   # 卷：cob-short-link.db、pic/、geo/、tmp/
 ```
 
 每次启动顺序执行，幂等：
@@ -524,12 +524,12 @@ mediaDir, maxUploadMB, thumbWidth, geoV4Path, geoV6Path, logLevel, logFormat
 3. 配置文件：
    - 目标 `config/config.json` **不存在、0 字节或只有空白** → 从 `defaults/config.json` **复制模板**（复制而非软链，模板保持原样），经临时文件 + fsync + rename 落位，日志记录"已从模板初始化配置"。
    - `config/` 存在但不可写且文件缺失 → 退出码 1，提示检查卷挂载与 UID/GID。
-   - 存在但 JSON 非法 → **不覆盖**，退出码 1，提示备份或 `HALFBEAK_RESET_CONFIG=1` 重建。
+   - 存在但 JSON 非法 → **不覆盖**，退出码 1，提示备份或 `COB_SHORT_LINK_RESET_CONFIG=1` 重建。
    - 存在且合法 → 与默认值深合并补缺失键（升级新增项自动出现），改前备份 `config.json.bak-<ts>`。
 4. 写权限自检（`data/`、`pic/`），失败提示 UID/GID 与 `fsGroup`。
 5. geo 库：缺失则从 `defaults/geo/` 复制；`VerifyFromFile` 失败则 `geoReady=false` 降级。
 6. 打开 DB，跑迁移。
-7. 种子：内置角色 upsert；`users` 为空时读取 `HALFBEAK_INIT_ADMIN_USERNAME/PASSWORD` 建超管（**密码必填**，缺失或弱密码直接退出）；域名表为空且 env 有默认域名时创建（角色/超管在 `auth/seed.go`，默认域名在 `domain`）。
+7. 种子：内置角色 upsert；`users` 为空时读取 `COB_SHORT_LINK_INIT_ADMIN_USERNAME/PASSWORD` 建超管（**密码必填**，缺失或弱密码直接退出）；域名表为空且 env 有默认域名时创建（角色/超管在 `auth/seed.go`，默认域名在 `domain`）。
 8. 启动两个 listener。
 
 `docker-entrypoint.sh` 只做 `umask + exec`，`SIGTERM` 直达进程；关闭顺序：停两个 listener → flush 日志 → 关 DB → 关 geo。
@@ -555,8 +555,8 @@ mediaDir, maxUploadMB, thumbWidth, geoV4Path, geoV6Path, logLevel, logFormat
 
 ```bash
 # 后端（本地可不验密码，但仍需给初始账号密码以完成种子）
-HALFBEAK_INSECURE_NO_AUTH=1 \
-HALFBEAK_INIT_ADMIN_PASSWORD=devpassword123 \
+COB_SHORT_LINK_INSECURE_NO_AUTH=1 \
+COB_SHORT_LINK_INIT_ADMIN_PASSWORD=devpassword123 \
 go run ./cmd/server --config ./dev/config.json --data-dir ./dev/data
 # 前端（Vite 代理 /api、/_media 到 :8080）
 cd web && npm run dev
@@ -574,7 +574,7 @@ cd web && npm run dev
 - `Ingress`：管理域名 → 8080；每个短链域名 → 8081（一条 rule）。
 - `replicas: 1` + `Recreate`；两个 PVC（config、data）；`fsGroup: 10001`；探针 `/healthz`、`/readyz`。
 - 多域名 TLS 用 cert-manager，按 host 签证书。
-- **首次启动必须注入** `HALFBEAK_INIT_ADMIN_USERNAME` / `HALFBEAK_INIT_ADMIN_PASSWORD`（来自 Secret）；缺失时 Pod 启动失败，日志给出明确提示。账号建成后 Secret 可保留或删除，后续启动不再读取。
+- **首次启动必须注入** `COB_SHORT_LINK_INIT_ADMIN_USERNAME` / `COB_SHORT_LINK_INIT_ADMIN_PASSWORD`（来自 Secret）；缺失时 Pod 启动失败，日志给出明确提示。账号建成后 Secret 可保留或删除，后续启动不再读取。
 
 ### 8.4 nginx
 
@@ -602,7 +602,7 @@ cd web && npm run dev
 | 风险 | 影响 | 应对 |
 | --- | --- | --- |
 | 权限漏配 | 越权 | 路由必须显式声明；CI 里加"新增路由未声明权限"的静态检查（M4）；单测覆盖 403 |
-| 超管锁死 | 无法管理 | 禁止停用/降级最后一个超管；`HALFBEAK_RESET_ADMIN_PASSWORD` 应急（M4） |
+| 超管锁死 | 无法管理 | 禁止停用/降级最后一个超管；`COB_SHORT_LINK_RESET_ADMIN_PASSWORD` 应急（M4） |
 | 首次启动缺 env | 起不来 | 启动失败并给明确提示；部署时先建 Secret |
 | 410 被缓存 | 重新启用后仍显示"已消失" | 响应 `Cache-Control: no-store`；文档提示 nginx/CDN 不要缓存 410 |
 | 运营误删 | 链接/图片丢失 | 运营角色无 `link:delete`/`media:delete`；UI 隐藏；后端 403 兜底 |
@@ -621,7 +621,7 @@ cd web && npm run dev
 
 **账号与权限**
 
-1. 首次启动种入 4 个内置角色；超管账号密码来自 `HALFBEAK_INIT_ADMIN_*`，缺失或弱密码时进程直接退出并给明确提示，日志不打印密码。
+1. 首次启动种入 4 个内置角色；超管账号密码来自 `COB_SHORT_LINK_INIT_ADMIN_*`，缺失或弱密码时进程直接退出并给明确提示，日志不打印密码。
 2. 被重置密码后强制改密；改密后旧密码失效、其他会话被踢。env 初始密码默认不强制改密（可用 `FORCE_CHANGE=1` 打开）。
 3. 超管可创建用户、改角色、停用、重置密码；被停用用户立即 401。
 4. 无法停用/降级最后一个超管；无法改自己的角色。

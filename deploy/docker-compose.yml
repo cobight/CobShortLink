@@ -1,0 +1,32 @@
+services:
+  cob-short-link:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        VERSION: local
+    image: cob-short-link:local
+    container_name: cob-short-link
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+      - "8081:8081"
+    environment:
+      # 首次启动必须注入；账号建成后可移除。
+      COB_SHORT_LINK_INIT_ADMIN_USERNAME: ${COB_SHORT_LINK_INIT_ADMIN_USERNAME:-admin}
+      COB_SHORT_LINK_INIT_ADMIN_PASSWORD: ${COB_SHORT_LINK_INIT_ADMIN_PASSWORD:?请设置 COB_SHORT_LINK_INIT_ADMIN_PASSWORD}
+      COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE: ${COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE:-0}
+      COB_SHORT_LINK_ADMIN_BASE_URL: ${COB_SHORT_LINK_ADMIN_BASE_URL:-http://localhost:8080}
+      COB_SHORT_LINK_DEFAULT_DOMAIN: ${COB_SHORT_LINK_DEFAULT_DOMAIN:-}
+      COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL: ${COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL:-}
+      COB_SHORT_LINK_TRUST_PROXY: "true"
+      COB_SHORT_LINK_LOG_FORMAT: json
+    volumes:
+      - ./config:/app/config
+      - ./data:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s

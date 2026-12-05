@@ -1,17 +1,14 @@
-# If you prefer the allow list template instead of the deny list, see community template:
-# https://github.com/github/gitignore/blob/main/community/Golang/Go.AllowList.gitignore
-#
-# Binaries for programs and plugins
+# 编译产物
 *.exe
 *.exe~
 *.dll
 *.so
 *.dylib
 
-# Test binary, built with `go test -c`
+# go test 生成的测试二进制
 *.test
 
-# Code coverage profiles and other test artifacts
+# 覆盖率与性能分析产物
 *.out
 coverage.html
 coverage.txt
@@ -19,16 +16,26 @@ coverage.xml
 *.coverprofile
 profile.cov
 
-# Dependency directories (remove the comment below to include it)
-# vendor/
+# 依赖目录
+web/node_modules/
 
-# Go workspace file
+# Go workspace 文件
 go.work
 go.work.sum
 
-# env file
+# 本地环境变量文件
 .env
+.env.*
 
-# Editor/IDE
-# .idea/
-# .vscode/
+# 运行时数据与本地配置
+data/
+config/
+dev/
+
+# 包管理器日志
+npm-debug.log*
+
+# 编辑器与系统文件
+.idea/
+.vscode/
+.DS_Store

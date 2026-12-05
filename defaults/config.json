@@ -1,0 +1,39 @@
+{
+  "configVersion": 1,
+  "adminAddr": ":8080",
+  "shortAddr": ":8081",
+  "adminBaseURL": "http://localhost:8080",
+  "sessionTTLHours": 168,
+  "loginMaxAttempts": 5,
+  "loginWindowMinutes": 5,
+  "trustProxy": true,
+  "trustedProxies": [
+    "127.0.0.0/8",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "fc00::/7",
+    "fe80::/10",
+    "::1/128"
+  ],
+  "clientIPHeaders": [
+    "X-Real-IP",
+    "X-Forwarded-For"
+  ],
+  "redirectStatus": 302,
+  "blockedStatus": 404,
+  "defaultExpireDays": 0,
+  "codeLength": 7,
+  "allowUnknownHost": false,
+  "visitRetentionDays": 90,
+  "allowLAN": true,
+  "unknownCountryPolicy": "deny",
+  "defaultCountryAllow": "",
+  "mediaDir": "pic",
+  "maxUploadMB": 10,
+  "thumbWidth": 480,
+  "geoV4Path": "geo/ip2region_v4.xdb",
+  "geoV6Path": "",
+  "logLevel": "info",
+  "logFormat": "text"
+}

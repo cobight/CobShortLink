@@ -1,0 +1,53 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: '/login', name: 'login', component: () => import('@/views/Login.vue'), meta: { public: true } },
+    { path: '/force-password', name: 'force-password', component: () => import('@/views/ForcePassword.vue'), meta: { authOnly: true } },
+    {
+      path: '/',
+      component: () => import('@/layouts/AppLayout.vue'),
+      children: [
+        { path: '', redirect: '/links' },
+        { path: 'links', name: 'links', component: () => import('@/views/LinkList.vue'), meta: { perm: 'link:read', title: '链接' } },
+        { path: 'links/:id', name: 'link-detail', component: () => import('@/views/LinkDetail.vue'), meta: { perm: 'link:read', title: '链接详情' } },
+        { path: 'media', name: 'media', component: () => import('@/views/MediaLibrary.vue'), meta: { perm: 'media:read', title: '媒体库' } },
+        { path: 'domains', name: 'domains', component: () => import('@/views/DomainList.vue'), meta: { perm: 'domain:read', title: '短链域名' } },
+        { path: 'visits', name: 'visits', component: () => import('@/views/VisitLog.vue'), meta: { perm: 'visit:read', title: '访问日志' } },
+        { path: 'settings', name: 'settings', component: () => import('@/views/Settings.vue'), meta: { perm: 'settings:read', title: '系统设置' } },
+        { path: 'users', name: 'users', component: () => import('@/views/UserList.vue'), meta: { perm: '__super', title: '用户管理' } },
+        { path: 'roles', name: 'roles', component: () => import('@/views/RoleList.vue'), meta: { perm: '__super', title: '角色管理' } },
+        { path: '403', name: 'forbidden', component: () => import('@/views/Forbidden.vue'), meta: { title: '无权访问' } },
+      ],
+    },
+    { path: '/:pathMatch(.*)*', redirect: '/' },
+  ],
+})
+
+router.beforeEach(async (to) => {
+  const auth = useAuthStore()
+  if (!auth.initialized) {
+    await auth.fetchMe()
+  }
+  if (to.meta.public) {
+    return auth.isLoggedIn ? { path: '/links' } : true
+  }
+  if (!auth.isLoggedIn) {
+    return { path: '/login', query: { redirect: to.fullPath } }
+  }
+  if (auth.mustChangePassword && to.path !== '/force-password') {
+    return { path: '/force-password' }
+  }
+  if (to.meta.perm === '__super') {
+    return auth.isSuper ? true : { path: '/403' }
+  }
+  const perm = to.meta.perm as string | undefined
+  if (perm && !auth.can(perm)) {
+    return { path: '/403' }
+  }
+  return true
+})
+
+export default router

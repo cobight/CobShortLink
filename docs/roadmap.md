@@ -23,7 +23,7 @@
 
 | ID | 任务 | 产物 | 验收 |
 | --- | --- | --- | --- |
-| T0.1 | `go mod init`；`cmd/server`、`internal/*`、`web/` 骨架；`internal/config` 支持 flag + `HALFBEAK_*` env + JSON + 默认值；`log/slog`（text/json）；启动 `MkdirAll` 基础目录 | `go.mod`、`cmd/server/main.go`、`internal/config` | `go run ./cmd/server` 起两个端口，`/healthz` 各 200；配置优先级单测通过 |
+| T0.1 | `go mod init`；`cmd/server`、`internal/*`、`web/` 骨架；`internal/config` 支持 flag + `COB_SHORT_LINK_*` env + JSON + 默认值；`log/slog`（text/json）；启动 `MkdirAll` 基础目录 | `go.mod`、`cmd/server/main.go`、`internal/config` | `go run ./cmd/server` 起两个端口，`/healthz` 各 200；配置优先级单测通过 |
 | T0.2 | `web/` 建 Vue3+TS+Vite+Element Plus+Pinia+Router（history）；`api/index.ts` 封装 fetch（凭证、错误、401 钩子）；Vite 代理 `/api`、`/_media` 到 `:8080` | `web/` 工程 | `npm run dev` 打开占位页，调通 `/api/v1/ping` |
 | T0.3 | `//go:embed all:web/dist` 托管 SPA + history fallback；`Makefile`（`web/build/test/dev`）；`.gitignore`、`.dockerignore` | embed、SPA handler、Makefile | `make build` 出单二进制；刷新子路由不 404 |
 | T0.4 | ip2region：下载 `ip2region_v4.xdb` 到 `assets/`，embed 并首次释放到 `data/geo/`；加 NOTICE；锁依赖版本 | `assets/ip2region_v4.xdb`、`geo/bootstrap.go`、`NOTICE` | 首次启动释放成功且 `xdb.VerifyFromFile` 通过；二次启动不重复释放 |
@@ -36,7 +36,7 @@
 | T1.2 | `auth/password.go`：bcrypt cost 12、密码策略（≥10、≤72、≠用户名）、16 位临时密码生成、校验 | T1.1 | `password.go` | 单测：长短密码、超 72 字节、等于用户名；两次 hash 不同但都能校验；临时密码字符集正确 |
 | T1.3 | `auth/service.go`：登录/登出/改密/`me`；32 字节 token + sha256 存储；`expires_at`、`last_seen_at` 节流；改密踢其他会话；每天清理过期会话 | T1.1, T1.2 | `service.go` | 单测：正确/错误密码；停用用户登录失败；改密后旧会话失效；最后活跃时间每分钟最多写一次；过期会话 401 |
 | T1.4 | `auth/rbac.go`：权限注册表、`Principal`、`requirePerm`/`requireSuper`、超管绕过、403 统一结构 | T1.1 | `rbac.go` | 单测矩阵：每个内置角色 × 每个权限的允许/拒绝；超管全通过；未知权限 code 被注册表拒绝 |
-| T1.5 | `auth/seed.go`：4 个内置角色幂等 upsert；`users` 为空时用 `HALFBEAK_INIT_ADMIN_USERNAME/PASSWORD` 建超管；密码缺失/弱密码直接返回错误（main 退出），不打印、不落盘；`must_change_password` 由 `HALFBEAK_INIT_ADMIN_FORCE_CHANGE` 控制 | T1.3, T1.4 | `seed.go` | 单测：重复启动不重复插入；已有用户时忽略 env 不覆盖；缺 env 返回可识别错误；弱密码拒绝；日志无明文密码；内置角色权限符合文档 |
+| T1.5 | `auth/seed.go`：4 个内置角色幂等 upsert；`users` 为空时用 `COB_SHORT_LINK_INIT_ADMIN_USERNAME/PASSWORD` 建超管；密码缺失/弱密码直接返回错误（main 退出），不打印、不落盘；`must_change_password` 由 `COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE` 控制 | T1.3, T1.4 | `seed.go` | 单测：重复启动不重复插入；已有用户时忽略 env 不覆盖；缺 env 返回可识别错误；弱密码拒绝；日志无明文密码；内置角色权限符合文档 |
 | T1.6 | `httpapi` 鉴权层：Cookie 下发/清除（HttpOnly/Secure/SameSite）、CSRF（`X-Requested-With` + Origin 校验）、登录限流（IP/用户名）、`password_change_required` 拦截 | T1.3, T1.4 | `session.go`、`auth.go` | 集成测试：登录种 Cookie；无/错 Origin 的写请求 403；错 5 次后 429；强制改密时其他接口 403 |
 | T1.7 | 用户 API：列表/创建/改资料改角色改状态/重置密码；守卫（不能改自己角色、不能停用最后一个超管、不能删用户） | T1.6 | `users.go` | 单测/集成：创建后 `must_change_password=1`；重置密码只回显一次；停用后该用户请求 401；最后一个超管不可停用/降级 |
 | T1.8 | 角色 API：列表（含权限注册表）/创建/改/删；内置角色保护；权限 code 校验 | T1.6 | `roles.go` | 单测：未知权限 400；`super_admin` 不可改权限/删除；被用户引用的角色不可删；自定义角色生效到该角色用户；注册表中没有 `settings:write`，任何角色都授不出去 |
@@ -47,7 +47,7 @@
 
 **M1 出口验收（手工，8 分钟）**
 
-1. 不配 `HALFBEAK_INIT_ADMIN_PASSWORD` 启动 → 进程退出并提示注入 Secret；配置后启动成功，日志不出现明文密码；
+1. 不配 `COB_SHORT_LINK_INIT_ADMIN_PASSWORD` 启动 → 进程退出并提示注入 Secret；配置后启动成功，日志不出现明文密码；
 2. 超管登录（env 密码，默认不强制改密），建"运营小张"、"看板小李"；
 3. 小张登录：能建/改/禁用链接，看不到设置/用户/角色；`DELETE /links/{id}` 得 403；
 4. 小李登录：只能看列表，新建按钮不可见，直接 POST 得 403；
@@ -121,7 +121,7 @@
 | T4.3 | 图片目录迁移：复制 → 校验 sha256 → 更新 rel_path → 删旧，进度与回滚 | T2.6 | API + 设置页 | 万张不丢不重；中断可续 |
 | T4.4 | IP 库热更新：上传 → Verify → 原子替换 → 重载，失败回滚 | T2.5 | API + 设置页 | 坏库被拒且旧库可用；新库免重启生效 |
 | T4.5 | 兼容性：`/{code}.{ext}`；EXIF Orientation 纠正 | T2.9, T2.6 | 路由 + 上传处理 | 带后缀命中；竖拍方向正确 |
-| T4.6 | 权限审计与应急：路由权限覆盖静态检查（未声明即失败）；`HALFBEAK_RESET_ADMIN_PASSWORD` 应急重置 | T1.4 | 脚本 + 文档 | 新增无权限路由 CI 报错；应急重置可用且强制改密 |
+| T4.6 | 权限审计与应急：路由权限覆盖静态检查（未声明即失败）；`COB_SHORT_LINK_RESET_ADMIN_PASSWORD` 应急重置 | T1.4 | 脚本 + 文档 | 新增无权限路由 CI 报错；应急重置可用且强制改密 |
 | T4.7 | 质量门禁：`gofmt -l` + `go vet` + `go test` + `npm run build` → `make check`，接 CI；补权限矩阵与会话压测 | M2 | Makefile + CI | 一条命令全绿；PR 自动跑 |
 
 ## M5 可选（不排期）
@@ -145,6 +145,6 @@
 5. **必须自测**：`internal/` 改动附单测；UI 改动贴截图或录屏；权限改动必须附"允许 + 拒绝"两条用例。
 6. **接口先行**：T1.4/T1.6/T2.3/T2.10 的签名一旦合并，改动需通知前端任务负责人。
 7. **错误文案中文**：给用户看的 `error` 一律中文、不含堆栈；登录失败不区分"用户不存在/密码错"。
-8. **安全默认值**：`unknownCountryPolicy=deny`、禁 SVG、10MB 上限、缺 `HALFBEAK_INIT_ADMIN_PASSWORD` 拒绝启动、Cookie `HttpOnly+Secure+SameSite=Lax`；任何放宽必须显式配置且在 UI/日志可见。
+8. **安全默认值**：`unknownCountryPolicy=deny`、禁 SVG、10MB 上限、缺 `COB_SHORT_LINK_INIT_ADMIN_PASSWORD` 拒绝启动、Cookie `HttpOnly+Secure+SameSite=Lax`；任何放宽必须显式配置且在 UI/日志可见。
 9. **配置只读**：不要给系统配置加写接口；设置页只做展示，改动走 `config.json` / env + 重启。
 10. **端口纪律**：新路由先想清楚属于 `:8080` 还是 `:8081`；短链端口禁止加管理能力。

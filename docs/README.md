@@ -1,4 +1,4 @@
-# halfbeak 文档
+# CobShortLink 文档
 
 纯服务端短链系统：Go + Web，单模块，前后端同仓，部署在 k3s 或 Docker。
 
@@ -46,7 +46,7 @@
 **账号与权限**
 
 - ✅ 用户名 + 密码登录，Session（HttpOnly Cookie），退出登录
-- ✅ 无注册入口；首次启动种入内置角色，超管账号密码来自 `HALFBEAK_INIT_ADMIN_*` 环境变量
+- ✅ 无注册入口；首次启动种入内置角色，超管账号密码来自 `COB_SHORT_LINK_INIT_ADMIN_*` 环境变量
 - ✅ 超管创建/停用用户、重置密码、分配角色
 - ✅ 角色 CRUD、权限勾选、内置角色不可删
 - ✅ 接口级 `requirePerm`、菜单与路由按权限渲染

@@ -1,0 +1,12 @@
+ip2region data
+==============
+
+The file `ip2region_v4.xdb` is the IPv4 database from the ip2region project:
+https://github.com/lionsoul2014/ip2region
+
+Copyright 2022 The Ip2Region Authors.
+Licensed under the Apache License, Version 2.0.
+
+It is embedded into the binary and copied to `data/geo/` on first boot. If the
+file is missing or invalid, the service degrades to `unknownCountryPolicy`
+instead of failing to start.
