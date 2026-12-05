@@ -2,7 +2,7 @@
 .git/
 .github/
 docs/
-deploy/
+# deploy/ 需要保留：Dockerfile 与 docker-entrypoint.sh 位于 deploy/docker/。
 scripts/
 *.md
 .env

@@ -1,20 +1,24 @@
 # syntax=docker/dockerfile:1
 
-FROM node:24-alpine AS web
+# 前端产物与架构无关，固定使用构建机架构，避免多架构构建时在 QEMU 下执行 npm。
+FROM --platform=$BUILDPLATFORM node:24-alpine AS web
 WORKDIR /src/web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
-FROM golang:1.27-alpine AS build
+# Go 按目标架构交叉编译，避免在 QEMU 下编译。
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 ARG VERSION=dev
+ARG TARGETOS=linux
+ARG TARGETARCH
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 COPY --from=web /src/web/dist ./web/dist
-RUN CGO_ENABLED=0 GOOS=linux go build -trimpath \
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
     -ldflags "-s -w -X main.version=${VERSION}" \
     -o /out/cob-short-link ./cmd/server
 
@@ -26,7 +30,7 @@ RUN apk add --no-cache ca-certificates tzdata \
     && chown -R 10001:10001 /app
 WORKDIR /app
 COPY --from=build /out/cob-short-link /app/cob-short-link
-COPY docker-entrypoint.sh /app/docker-entrypoint.sh
+COPY deploy/docker/docker-entrypoint.sh /app/docker-entrypoint.sh
 RUN chmod +x /app/docker-entrypoint.sh
 
 ENV TZ=Asia/Shanghai \

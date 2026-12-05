@@ -1,0 +1,102 @@
+name: Build and Push Image
+
+on:
+  # 只有带 v 前缀的标签才会触发发布，例如 v1.2.3。
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要构建的标签（必须带 v 前缀，例如 v1.2.3）"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  # 同一标签的发布串行执行；不取消已经在推送的镜像，避免产生半成品。
+  group: image-${{ github.event.inputs.tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # 发布：构建多架构镜像并推送到 GHCR。
+  image:
+    name: Build and push
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # 手动触发时显式检出输入的标签，保证镜像内容与标签一致。
+          ref: ${{ github.event.inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - name: Resolve version
+        id: version
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag="${INPUT_TAG:-${GITHUB_REF_NAME}}"
+          case "$tag" in
+            v*) ;;
+            *)
+              echo "标签必须以 v 开头，例如 v1.2.3；当前为：$tag" >&2
+              exit 1
+              ;;
+          esac
+
+          # 镜像版本去掉 v 前缀：v1.2.3 -> 1.2.3。
+          version="${tag#v}"
+          if [ -z "$version" ]; then
+            echo "标签不能只有 v 前缀：$tag" >&2
+            exit 1
+          fi
+
+          # 手动触发时 github.sha 是分支提交，不是检出标签的提交，因此直接读取 HEAD。
+          revision="$(git rev-parse HEAD)"
+
+          # GHCR 镜像名必须小写；仓库名 CobShortLink 不适合直接作为镜像名，
+          # 统一使用固定的 cob-short-link。
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/cob-short-link"
+          {
+            echo "version=$version"
+            echo "revision=$revision"
+            echo "image=$image"
+          } >> "$GITHUB_OUTPUT"
+          echo "将构建镜像 ${image}:${version}（来源标签 ${tag}，提交 ${revision}）"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/docker/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.version.outputs.image }}:${{ steps.version.outputs.version }}
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+          labels: |
+            org.opencontainers.image.title=CobShortLink
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.version.outputs.revision }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

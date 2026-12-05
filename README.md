@@ -119,7 +119,7 @@ Vite 默认 `http://localhost:5173`，会把 `/api`、`/auth`、`/_media` 代理
 ### Docker
 
 ```bash
-docker build -t cob-short-link:latest .
+docker build -f deploy/docker/Dockerfile -t cob-short-link:latest .
 
 docker run -d --name cob-short-link \
   -p 8080:8080 -p 8081:8081 \
@@ -131,6 +131,19 @@ docker run -d --name cob-short-link \
 ```
 
 `CHANGE_ME` 故意不满足密码策略；请替换为强密码，否则服务会拒绝启动。
+
+### 预构建镜像
+
+推送带 `v` 前缀的标签（例如 `v1.2.3`）时，GitHub Actions 会自动构建 `linux/amd64` / `linux/arm64` 镜像并推送到 GitHub Packages，镜像版本自动去掉 `v` 前缀：
+
+```bash
+git tag v1.2.3
+git push origin v1.2.3
+
+docker pull ghcr.io/cobight/cob-short-link:1.2.3
+```
+
+也可以在 Actions 页面手动触发 `Build and Push Image`，输入带 `v` 前缀的标签。若包不可见，可在 GitHub 的 Package settings 中调整可见性。
 
 ### docker compose
 

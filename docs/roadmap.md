@@ -106,7 +106,7 @@
 | ID | 任务 | 依赖 | 产物 | 验收 |
 | --- | --- | --- | --- | --- |
 | T3.1 | `bootstrap`：**`config/` 缺失自动创建；`config.json` 缺失/0 字节/空白时从 `defaults/` 复制模板**；合法时深合并补键（备份）；坏 JSON 拒绝启动；写权限自检；geo 复制校验；迁移；种子调用；缺 `INIT_ADMIN_PASSWORD` 退出 | T1.5, T2.1 | `bootstrap.go` | 单测：空卷（无 config 目录）自动建并复制模板；删文件后重启自愈；0 字节当空；坏 JSON 退出不覆盖；新增键补全并备份；只读目录提示 UID；缺 env 退出；重复执行幂等 |
-| T3.2 | `Dockerfile` + entrypoint + 非 root + 双端口 + `.dockerignore`；镜像内带 `defaults/config.json` | T0.3 | 镜像 | 构建成功；空卷启动自举；`SIGTERM` 优雅退出；镜像内无明文密钥 |
+| T3.2 | `deploy/docker/Dockerfile` + entrypoint + 非 root + 双端口 + `.dockerignore`；镜像内带 `defaults/config.json` | T0.3 | 镜像 | 构建成功；空卷启动自举；`SIGTERM` 优雅退出；镜像内无明文密钥 |
 | T3.3 | k8s：Deployment（单副本/Recreate/fsGroup/双 PVC）、Service 双端口、Ingress 管理域名 + 多个短链域名、探针、资源限制、`INIT_ADMIN_*` Secret 注入 | T3.2 | yaml | `kubectl apply` 后 Ready；两域名链路通；删 Pod 数据仍在；缺 Secret 时启动失败提示清晰 |
 | T3.4 | nginx 多 server 配置 + compose + `trustedProxies` 说明 | T3.2 | 配置样例 | 按样例起 nginx，日志 `ip_source=header:X-Real-IP`；410 不被缓存 |
 | T3.5 | 冒烟脚本：空卷、删配置自愈、坏 JSON 退出、缺 env 退出、登录失败、401/403、双域名 302、图片 200、禁用 410（页面 + 占位图）、设置 `PUT` 404、探针 | T3.3 | `scripts/smoke.sh` + CI | 干净环境一条命令跑完，失败可定位 |

@@ -40,7 +40,7 @@ dev:
 	go run ./cmd/server --config ./dev/config.json --data-dir ./dev/data --log-level debug
 
 docker:
-	docker build --build-arg VERSION=$(VERSION) -t $(APP):$(VERSION) .
+	docker build -f deploy/docker/Dockerfile --build-arg VERSION=$(VERSION) -t $(APP):$(VERSION) .
 
 clean:
 	rm -rf bin web/dist

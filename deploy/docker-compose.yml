@@ -2,7 +2,7 @@ services:
   cob-short-link:
     build:
       context: ..
-      dockerfile: Dockerfile
+      dockerfile: deploy/docker/Dockerfile
       args:
         VERSION: local
     image: cob-short-link:local

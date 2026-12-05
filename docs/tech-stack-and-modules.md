@@ -112,10 +112,14 @@ github.com/skip2/go-qrcode   # M4
 ```text
 cob-short-link/
 ├── cmd/server/main.go
-├── Dockerfile / docker-entrypoint.sh / Makefile
+├── Makefile
 ├── assets/ip2region_v4.xdb
 ├── defaults/config.json
-├── deploy/{k8s,nginx,docker-compose.yml}
+├── deploy/
+│   ├── docker/{Dockerfile,docker-entrypoint.sh}
+│   ├── k8s/
+│   ├── nginx/
+│   └── docker-compose.yml
 ├── internal/
 │   ├── bootstrap/bootstrap.go     # 目录/默认配置/种子/权限自检/迁移
 │   ├── config/config.go
@@ -532,7 +536,7 @@ mediaDir, maxUploadMB, thumbWidth, geoV4Path, geoV6Path, logLevel, logFormat
 7. 种子：内置角色 upsert；`users` 为空时读取 `COB_SHORT_LINK_INIT_ADMIN_USERNAME/PASSWORD` 建超管（**密码必填**，缺失或弱密码直接退出）；域名表为空且 env 有默认域名时创建（角色/超管在 `auth/seed.go`，默认域名在 `domain`）。
 8. 启动两个 listener。
 
-`docker-entrypoint.sh` 只做 `umask + exec`，`SIGTERM` 直达进程；关闭顺序：停两个 listener → flush 日志 → 关 DB → 关 geo。
+`deploy/docker/docker-entrypoint.sh` 只做 `umask + exec`，`SIGTERM` 直达进程；关闭顺序：停两个 listener → flush 日志 → 关 DB → 关 geo。
 
 ### 7.10 失效链接的呈现（410）
 
