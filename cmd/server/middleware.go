@@ -70,10 +70,20 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
+// isHealthPath 判断是否为健康检查路径。K8s 探针会高频访问，
+// 这些请求不写入访问日志，避免挤占正常业务日志。
+func isHealthPath(path string) bool {
+	return path == "/healthz" || path == "/readyz"
+}
+
 // withAccessLog 为每个请求生成请求 ID、记录一行访问日志，并且绝不
-// 记录 Cookie 或密码。
+// 记录 Cookie 或密码。健康检查请求不记录。
 func withAccessLog(log *slog.Logger, next http.Handler, extractor *visit.Extractor) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if isHealthPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
 		start := time.Now()
 		reqID := r.Header.Get("X-Request-Id")
 		if !requestIDRe.MatchString(reqID) {
