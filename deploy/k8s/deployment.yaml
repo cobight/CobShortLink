@@ -55,25 +55,27 @@ spec:
         runAsUser: 10001
         runAsGroup: 10001
         fsGroup: 10001
-      # hostPath 目录默认由 kubelet 以 root 创建；这里先把目录 chown 给 10001，
-      # 否则非 root 的应用容器无法写入。hostPath 与节点绑定，多节点集群请配合
-      # nodeSelector/affinity 固定 Pod，或改用 local PV。
+      # hostPath 目录默认由 kubelet 以 root 创建；initContainer 只负责把
+      # /app/config、/app/data 的属主改成 10001，避免非 root 应用无法写入。
+      # 两个容器挂载的是同一组 hostPath 卷，只是执行阶段不同。
+      # hostPath 与节点绑定，多节点集群请配合 nodeSelector/affinity 固定 Pod，
+      # 或改用 local PV。
       initContainers:
         - name: prepare-host-dirs
           image: ghcr.io/cobight/cob-short-link:0.0.2
           command:
             - /bin/sh
             - -c
-            - mkdir -p /host/config /host/data && chown -R 10001:10001 /host/config /host/data
+            - mkdir -p /app/config /app/data && chown -R 10001:10001 /app/config /app/data
           securityContext:
             runAsNonRoot: false
             runAsUser: 0
             runAsGroup: 0
           volumeMounts:
             - name: config
-              mountPath: /host/config
+              mountPath: /app/config
             - name: data
-              mountPath: /host/data
+              mountPath: /app/data
       containers:
         - name: cob-short-link
           # 镜像由 v* 标签的 Build and Push Image workflow 推送；
