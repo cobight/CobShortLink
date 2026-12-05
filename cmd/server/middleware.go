@@ -70,6 +70,13 @@ func (w *statusWriter) Write(b []byte) (int, error) {
 	return w.ResponseWriter.Write(b)
 }
 
+const (
+	// serviceAdminWeb 标识管理端 :8080 的访问日志来源。
+	serviceAdminWeb = "adminweb"
+	// serviceShortLink 标识短链端 :8081 的访问日志来源。
+	serviceShortLink = "shortlink"
+)
+
 // isHealthPath 判断是否为健康检查路径。K8s 探针会高频访问，
 // 这些请求不写入访问日志，避免挤占正常业务日志。
 func isHealthPath(path string) bool {
@@ -77,8 +84,8 @@ func isHealthPath(path string) bool {
 }
 
 // withAccessLog 为每个请求生成请求 ID、记录一行访问日志，并且绝不
-// 记录 Cookie 或密码。健康检查请求不记录。
-func withAccessLog(log *slog.Logger, next http.Handler, extractor *visit.Extractor) http.Handler {
+// 记录 Cookie 或密码。健康检查请求不记录；service 用于区分管理端与短链端。
+func withAccessLog(log *slog.Logger, service string, next http.Handler, extractor *visit.Extractor) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if isHealthPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
@@ -101,6 +108,7 @@ func withAccessLog(log *slog.Logger, next http.Handler, extractor *visit.Extract
 			ip = extractor.Extract(r.RemoteAddr, r.Header).IP
 		}
 		log.Info("http_request",
+			"service", service,
 			"request_id", reqID,
 			"method", r.Method,
 			"path", r.URL.Path,

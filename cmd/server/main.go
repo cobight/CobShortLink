@@ -119,8 +119,8 @@ func main() {
 		Store:     st,
 	}
 
-	adminHandler := withRecovery(withSecurityHeaders(withAccessLog(log, api.Handler(), extractor)))
-	shortHandler := withRecovery(withSecurityHeaders(withAccessLog(log, shortSrv.Handler(), extractor)))
+	adminHandler := withRecovery(withSecurityHeaders(withAccessLog(log, serviceAdminWeb, api.Handler(), extractor)))
+	shortHandler := withRecovery(withSecurityHeaders(withAccessLog(log, serviceShortLink, shortSrv.Handler(), extractor)))
 
 	adminServer := &http.Server{
 		Addr:              cfg.AdminAddr,
