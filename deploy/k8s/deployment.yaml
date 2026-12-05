@@ -15,6 +15,8 @@ stringData:
   # CHANGE_ME 故意不满足密码策略：未替换时 Pod 会启动失败，避免误用默认密码。
   COB_SHORT_LINK_INIT_ADMIN_USERNAME: admin
   COB_SHORT_LINK_INIT_ADMIN_PASSWORD: CHANGE_ME
+  # 初次创建超管后，首次登录是否强制修改密码：
+  # "1" / "true" 强制改密；"0" / "false" 不强制。仅在 users 表为空时生效。
   COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE: "0"
 ---
 apiVersion: apps/v1
