@@ -3,28 +3,6 @@ kind: Namespace
 metadata:
   name: cob-short-link
 ---
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: cob-short-link-config
-  namespace: cob-short-link
-spec:
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 1Gi
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: cob-short-link-data
-  namespace: cob-short-link
-spec:
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 10Gi
----
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -49,6 +27,25 @@ spec:
         runAsUser: 10001
         runAsGroup: 10001
         fsGroup: 10001
+      # hostPath 目录默认由 kubelet 以 root 创建；这里先把目录 chown 给 10001，
+      # 否则非 root 的应用容器无法写入。hostPath 与节点绑定，多节点集群请配合
+      # nodeSelector/affinity 固定 Pod，或改用 local PV。
+      initContainers:
+        - name: prepare-host-dirs
+          image: ghcr.io/cobight/cob-short-link:0.0.1
+          command:
+            - /bin/sh
+            - -c
+            - mkdir -p /host/config /host/data && chown -R 10001:10001 /host/config /host/data
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 0
+            runAsGroup: 0
+          volumeMounts:
+            - name: config
+              mountPath: /host/config
+            - name: data
+              mountPath: /host/data
       containers:
         - name: cob-short-link
           # 镜像由 v* 标签的 Build and Push Image workflow 推送；
@@ -104,11 +101,13 @@ spec:
               memory: 512Mi
       volumes:
         - name: config
-          persistentVolumeClaim:
-            claimName: cob-short-link-config
+          hostPath:
+            path: /data/cob-short-link/config
+            type: DirectoryOrCreate
         - name: data
-          persistentVolumeClaim:
-            claimName: cob-short-link-data
+          hostPath:
+            path: /data/cob-short-link/data
+            type: DirectoryOrCreate
 ---
 apiVersion: v1
 kind: Service
