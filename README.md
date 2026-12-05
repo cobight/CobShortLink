@@ -186,6 +186,7 @@ kubectl -n cob-short-link port-forward svc/cob-short-link 8080:8080 8081:8081
 - 只有 `${COB_SHORT_LINK_ADMIN_PATH}/…`（默认 `/admin`）转发到管理端 `:8080`，包括 SPA、API、`/_media` 预览
 - 其余所有一级路径都转发到短链服务 `:8081`
 - 管理端保留原始路径，Go 服务按 `COB_SHORT_LINK_ADMIN_PATH` 去掉前缀后处理，并把 SPA 的 base、API、媒体预览统一挂到该前缀下
+- SPA 入口 `index.html` 返回 `Cache-Control: no-store`，带哈希的 `assets/*` 长期缓存；发版后旧页面加载已删除的 chunk 会自动刷新一次，反向代理/CDN 不应缓存入口 HTML
 - 代理会透传 `Host` / `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto`
 
 `docker compose` 会把同一个 `COB_SHORT_LINK_ADMIN_PATH` 同时注入应用与 nginx，因此只需在 `.env` 中设置一次：

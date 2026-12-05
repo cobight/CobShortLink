@@ -44,6 +44,11 @@ func NewSPA(adminPath string) http.Handler {
 			return
 		}
 		if strings.Contains(path.Base(name), ".") {
+			// 发版后旧页面可能仍在请求上一版本已删除的哈希资源。
+			// 这类 404 绝不能被浏览器或中间代理缓存，否则刷新后仍会持续 404。
+			if strings.HasPrefix(name, "assets/") {
+				w.Header().Set("Cache-Control", "no-store")
+			}
 			http.NotFound(w, r)
 			return
 		}
@@ -74,6 +79,8 @@ func serveIndex(w http.ResponseWriter, r *http.Request, sub fs.FS, adminPath str
 		`<script>window.__COB_SHORT_LINK_BASE_PATH__ = ` + string(quotedBase) + `;</script>`
 	index := strings.Replace(string(data), "<head>", "<head>\n    "+injection, 1)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
+	// index.html 引用带内容哈希的静态资源，任何缓存都可能让旧页面在发版后
+	// 继续请求已删除的 chunk。入口页必须每次向服务端重新获取。
+	w.Header().Set("Cache-Control", "no-store")
 	http.ServeContent(w, r, "index.html", time.Time{}, strings.NewReader(index))
 }
