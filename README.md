@@ -161,7 +161,7 @@ docker compose up -d --build
 ### k3s / Kubernetes
 
 ```bash
-kubectl apply -f deploy/k8s/secret.example.yaml   # 改成真实密码，或用 External Secrets
+# 先在 deployment.yaml 中替换 Secret 的 CHANGE_ME，或改用 External Secrets
 kubectl apply -f deploy/k8s/deployment.yaml
 ```
 
