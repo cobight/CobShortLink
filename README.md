@@ -133,6 +133,8 @@ docker run -d --name cob-short-link \
 
 `CHANGE_ME` 故意不满足密码策略；请替换为强密码，否则服务会拒绝启动。
 
+镜像默认 `COB_SHORT_LINK_ADMIN_PATH=/admin`，管理端访问 `http://localhost:8080/admin/`；显式设置为空可恢复根路径模式。
+
 ### 预构建镜像
 
 推送带 `v` 前缀的标签（例如 `v1.2.3`）时，GitHub Actions 会自动构建 `linux/amd64` / `linux/arm64` 镜像并推送到 GitHub Packages，镜像版本自动去掉 `v` 前缀：
@@ -161,11 +163,11 @@ docker compose up -d --build
 ### k3s / Kubernetes
 
 ```bash
-# 先在 deployment.yaml 中替换 Secret 的 CHANGE_ME，或改用 External Secrets
+# 先在 deployment.yaml 中替换 Secret 的占位密码，或改用 External Secrets
 kubectl apply -f deploy/k8s/deployment.yaml
 ```
 
-要点：单副本 + `Recreate`、hostPath 目录 `/data/cob-short-link/config` 与 `/data/cob-short-link/data`、initContainer 修正目录属主为 `10001:10001`、`fsGroup: 10001`、Service 默认 `ClusterIP`、探针 `/healthz` / `/readyz`。示例 Deployment 使用 GHCR 镜像 `ghcr.io/cobight/cob-short-link:0.0.1`，未包含 Ingress。
+要点：单副本 + `Recreate`、hostPath 目录 `/data/cob-short-link/config` 与 `/data/cob-short-link/data`、initContainer 修正目录属主为 `10001:10001`、`fsGroup: 10001`、Service 默认 `ClusterIP`、探针 `/healthz` / `/readyz`。示例 Deployment 使用 GHCR 镜像 `ghcr.io/cobight/cob-short-link:0.0.2`，未包含 Ingress。管理端一级路径在 ConfigMap 的 `COB_SHORT_LINK_ADMIN_PATH` 中配置（默认 `/admin`）。
 
 hostPath 与节点绑定：单节点可直接使用；多节点集群需要配合 `nodeSelector`/`affinity` 固定 Pod，或改用 local PV。升级、迁移节点前请备份 `/data/cob-short-link`。
 
@@ -175,7 +177,9 @@ hostPath 与节点绑定：单节点可直接使用；多节点集群需要配�
 kubectl -n cob-short-link port-forward svc/cob-short-link 8080:8080 8081:8081
 ```
 
-如果使用自己的 Ingress/Gateway 暴露 HTTPS，需要自行添加路由，并设置 `COB_SHORT_LINK_ADMIN_BASE_URL`（以及首次初始化时需要的 `COB_SHORT_LINK_DEFAULT_DOMAIN` / `_BASE_URL`）。Data、Config、日志路径已由镜像默认值提供，无需重复设置。创建第一个短链域名可以在后台完成，不必通过环境变量种入。若 GHCR 包是私有的，还需为 Pod 配置 `imagePullSecrets`。
+管理端地址：`http://localhost:8080/admin`；短链端口为 `8081`。
+
+如果使用自己的 Ingress/Gateway 暴露 HTTPS，需要自行添加路由，并在 ConfigMap 中设置 `COB_SHORT_LINK_ADMIN_BASE_URL`（以及首次初始化时需要的 `COB_SHORT_LINK_DEFAULT_DOMAIN` / `_BASE_URL`）。Data、Config、日志路径已由镜像默认值提供，无需重复设置。创建第一个短链域名可以在后台完成，不必通过环境变量种入。若 GHCR 包是私有的，还需为 Pod 配置 `imagePullSecrets`。
 
 ### nginx 与管理端一级路径
 

@@ -12,12 +12,24 @@ type: Opaque
 stringData:
   # 首次启动必须注入；账号建成后可以删除该 Secret，后续启动不再读取。
   # 不要提交真实密码到 Git：生产环境请使用 External Secrets / sealed-secrets。
-  # CHANGE_ME 故意不满足密码策略：未替换时 Pod 会启动失败，避免误用默认密码。
+  # 下面的密码是公开占位值（长度满足至少 10 位策略），部署前必须替换。
   COB_SHORT_LINK_INIT_ADMIN_USERNAME: admin
-  COB_SHORT_LINK_INIT_ADMIN_PASSWORD: CHANGE_ME
+  COB_SHORT_LINK_INIT_ADMIN_PASSWORD: COB_SHORT_LINK_INIT_ADMIN_PASSWORD_CHANGE_ME
   # 初次创建超管后，首次登录是否强制修改密码：
   # "1" / "true" 强制改密；"0" / "false" 不强制。仅在 users 表为空时生效。
   COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE: "0"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cob-short-link-config
+  namespace: cob-short-link
+data:
+  # 管理端一级路径；页面、API、静态资源和媒体预览都会挂到该前缀下。
+  # 留空表示挂在根路径；修改后应用会自动适配 SPA base、Cookie Path 与前端请求。
+  COB_SHORT_LINK_ADMIN_PATH: "/admin"
+  # 通过外部 HTTPS Ingress/Gateway 暴露时，取消注释并改成实际管理端地址：
+  # COB_SHORT_LINK_ADMIN_BASE_URL: "https://admin.example.com"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -48,7 +60,7 @@ spec:
       # nodeSelector/affinity 固定 Pod，或改用 local PV。
       initContainers:
         - name: prepare-host-dirs
-          image: ghcr.io/cobight/cob-short-link:0.0.1
+          image: ghcr.io/cobight/cob-short-link:0.0.2
           command:
             - /bin/sh
             - -c
@@ -65,32 +77,22 @@ spec:
       containers:
         - name: cob-short-link
           # 镜像由 v* 标签的 Build and Push Image workflow 推送；
-          # 当前版本使用 v0.0.1 对应的镜像标签 0.0.1。
-          image: ghcr.io/cobight/cob-short-link:0.0.1
+          # 当前版本使用 v0.0.2 对应的镜像标签 0.0.2。
+          image: ghcr.io/cobight/cob-short-link:0.0.2
           imagePullPolicy: IfNotPresent
           ports:
             - name: admin
               containerPort: 8080
             - name: short
               containerPort: 8081
-          env:
-            # 首次启动只需要初始化超管；账号建成后可删除 Secret。
-            - name: COB_SHORT_LINK_INIT_ADMIN_USERNAME
-              valueFrom:
-                secretKeyRef:
-                  name: cob-short-link-init-admin
-                  key: COB_SHORT_LINK_INIT_ADMIN_USERNAME
-            - name: COB_SHORT_LINK_INIT_ADMIN_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: cob-short-link-init-admin
-                  key: COB_SHORT_LINK_INIT_ADMIN_PASSWORD
-            - name: COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE
-              valueFrom:
-                secretKeyRef:
-                  name: cob-short-link-init-admin
-                  key: COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE
-                  optional: true
+          envFrom:
+            # 非敏感运行参数，例如 COB_SHORT_LINK_ADMIN_PATH。
+            - configMapRef:
+                name: cob-short-link-config
+            # 仅首次启动需要；账号建成后可删除 Secret，因此设为 optional。
+            - secretRef:
+                name: cob-short-link-init-admin
+                optional: true
           volumeMounts:
             - name: config
               mountPath: /app/config
