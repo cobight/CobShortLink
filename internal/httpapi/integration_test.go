@@ -47,6 +47,10 @@ type env struct {
 }
 
 func newEnv(t *testing.T) *env {
+	return newEnvWithPath(t, "")
+}
+
+func newEnvWithPath(t *testing.T, adminPath string) *env {
 	t.Helper()
 	t.Setenv("COB_SHORT_LINK_INIT_ADMIN_PASSWORD", "devpassword123")
 	dir := t.TempDir()
@@ -58,6 +62,7 @@ func newEnv(t *testing.T) *env {
 	cfg.MaxUploadMB = 5
 	cfg.ThumbWidth = 64
 	cfg.AllowLAN = true
+	cfg.AdminPath = adminPath
 	st, err := store.Open(filepath.Join(dir, "db.sqlite"))
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +90,7 @@ func newEnv(t *testing.T) *env {
 	api := &httpapi.API{
 		Cfg: cfg, Store: st, Auth: authSvc, Domains: domainSvc, Links: linkSvc, Media: mediaSvc,
 		Extractor: extractor, Log: log, Version: "test", StartedAt: time.Now(),
+		SPA: httpapi.NewSPA(cfg.AdminPath),
 	}
 	admin := httptest.NewServer(api.Handler())
 	cfg.AdminBaseURL = admin.URL
@@ -121,7 +127,7 @@ func (e *env) req(method, path string, body any, csrf bool) *http.Request {
 		data, _ := json.Marshal(body)
 		reader = bytes.NewReader(data)
 	}
-	req, _ := http.NewRequest(method, e.baseURL+path, reader)
+	req, _ := http.NewRequest(method, e.baseURL+e.cfg.AdminPath+path, reader)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -204,6 +210,74 @@ func TestLoginMeAndLogout(t *testing.T) {
 		t.Fatalf("after logout me=%d", resp2.StatusCode)
 	}
 	resp2.Body.Close()
+}
+
+func TestAdminPathPrefix(t *testing.T) {
+	e := newEnvWithPath(t, "/manage")
+
+	// 根路径探针继续可用；其余根路径不能被管理端接管。
+	resp, err := http.Get(e.baseURL + "/healthz")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("healthz: resp=%v err=%v", resp, err)
+	}
+	resp.Body.Close()
+	resp, err = http.Get(e.baseURL + "/api/v1/settings")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("root api outside admin path = %d, want 404", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	// 管理端一级路径内的 API 正常，且页面注入了 base 与前端 basePath。
+	resp = e.do(t, e.req(http.MethodGet, "/api/v1/settings", nil, false))
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("prefixed settings = %d", resp.StatusCode)
+	}
+	resp.Body.Close()
+
+	resp, err = http.Get(e.baseURL + "/manage/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("prefixed index = %d", resp.StatusCode)
+	}
+	if !strings.Contains(string(body), `<base href="/manage/">`) ||
+		!strings.Contains(string(body), `window.__COB_SHORT_LINK_BASE_PATH__ = "/manage"`) {
+		t.Fatalf("index missing base injection: %s", body)
+	}
+
+	// /manage 必须跳转到 /manage/，保证相对资源解析正确。
+	noFollow := &http.Client{CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err = noFollow.Get(e.baseURL + "/manage?x=1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPermanentRedirect || resp.Header.Get("Location") != "/manage/?x=1" {
+		t.Fatalf("prefix redirect = %d %q", resp.StatusCode, resp.Header.Get("Location"))
+	}
+
+	// Cookie 只作用于管理端前缀。
+	loginResp := e.do(t, e.req(http.MethodPost, "/auth/login", map[string]string{
+		"username": "admin", "password": "devpassword123",
+	}, true))
+	defer loginResp.Body.Close()
+	cookies := loginResp.Cookies()
+	if len(cookies) == 0 || cookies[0].Path != "/manage" {
+		t.Fatalf("session cookie path = %+v", cookies)
+	}
+
+	// 短码不能与一级路径冲突。
+	e.postJSON(t, "/api/v1/links", map[string]any{
+		"domainId": 1, "code": "manage", "mode": "redirect", "targetUrl": "https://x.example",
+	}, http.StatusBadRequest)
 }
 
 func TestCSRFRequired(t *testing.T) {

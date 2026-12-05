@@ -16,7 +16,8 @@ services:
       COB_SHORT_LINK_INIT_ADMIN_USERNAME: ${COB_SHORT_LINK_INIT_ADMIN_USERNAME:-admin}
       COB_SHORT_LINK_INIT_ADMIN_PASSWORD: ${COB_SHORT_LINK_INIT_ADMIN_PASSWORD:?请设置 COB_SHORT_LINK_INIT_ADMIN_PASSWORD}
       COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE: ${COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE:-0}
-      COB_SHORT_LINK_ADMIN_BASE_URL: ${COB_SHORT_LINK_ADMIN_BASE_URL:-http://localhost:8080}
+      COB_SHORT_LINK_ADMIN_BASE_URL: ${COB_SHORT_LINK_ADMIN_BASE_URL:-http://localhost}
+      COB_SHORT_LINK_ADMIN_PATH: ${COB_SHORT_LINK_ADMIN_PATH:-/admin}
       COB_SHORT_LINK_DEFAULT_DOMAIN: ${COB_SHORT_LINK_DEFAULT_DOMAIN:-}
       COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL: ${COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL:-}
       COB_SHORT_LINK_TRUST_PROXY: "true"
@@ -30,3 +31,19 @@ services:
       timeout: 3s
       retries: 3
       start_period: 10s
+
+  nginx:
+    image: nginx:alpine
+    container_name: cob-short-link-nginx
+    restart: unless-stopped
+    depends_on:
+      cob-short-link:
+        condition: service_healthy
+    ports:
+      - "80:80"
+    environment:
+      COB_SHORT_LINK_ADMIN_PATH: ${COB_SHORT_LINK_ADMIN_PATH:-/admin}
+      COB_SHORT_LINK_ADMIN_UPSTREAM: cob-short-link:8080
+      COB_SHORT_LINK_SHORT_UPSTREAM: cob-short-link:8081
+    volumes:
+      - ./nginx/cob-short-link.conf:/etc/nginx/templates/default.conf.template:ro

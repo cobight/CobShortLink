@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"encoding/json"
+	"html"
 	"io/fs"
 	"net/http"
 	"path"
@@ -11,7 +13,8 @@ import (
 )
 
 // NewSPA 提供内嵌的管理端前端，并支持 history 回退。
-func NewSPA() http.Handler {
+// adminPath 非空时，会在 index.html 注入 <base> 与前端 basePath 全局变量。
+func NewSPA(adminPath string) http.Handler {
 	sub := webassets.FS()
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -25,7 +28,7 @@ func NewSPA() http.Handler {
 		clean := path.Clean(r.URL.Path)
 		name := strings.TrimPrefix(clean, "/")
 		if name == "" || name == "." {
-			serveIndex(w, r, sub)
+			serveIndex(w, r, sub, adminPath)
 			return
 		}
 		if info, err := fs.Stat(sub, name); err == nil && !info.IsDir() {
@@ -44,7 +47,7 @@ func NewSPA() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		serveIndex(w, r, sub)
+		serveIndex(w, r, sub, adminPath)
 	})
 }
 
@@ -52,7 +55,7 @@ func hasPrefixPath(path, prefix string) bool {
 	return path == prefix || strings.HasPrefix(path, prefix+"/")
 }
 
-func serveIndex(w http.ResponseWriter, r *http.Request, sub fs.FS) {
+func serveIndex(w http.ResponseWriter, r *http.Request, sub fs.FS, adminPath string) {
 	data, err := fs.ReadFile(sub, "index.html")
 	if err != nil {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -60,7 +63,17 @@ func serveIndex(w http.ResponseWriter, r *http.Request, sub fs.FS) {
 		_, _ = w.Write([]byte("前端尚未构建，请先执行 npm run build"))
 		return
 	}
+	baseHref := "/"
+	jsBase := ""
+	if adminPath != "" {
+		baseHref = adminPath + "/"
+		jsBase = adminPath
+	}
+	quotedBase, _ := json.Marshal(jsBase)
+	injection := `<base href="` + html.EscapeString(baseHref) + `">` + "\n    " +
+		`<script>window.__COB_SHORT_LINK_BASE_PATH__ = ` + string(quotedBase) + `;</script>`
+	index := strings.Replace(string(data), "<head>", "<head>\n    "+injection, 1)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
-	http.ServeContent(w, r, "index.html", time.Time{}, strings.NewReader(string(data)))
+	http.ServeContent(w, r, "index.html", time.Time{}, strings.NewReader(index))
 }

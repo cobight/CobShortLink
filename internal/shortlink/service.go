@@ -119,6 +119,9 @@ func (s *Service) Update(ctx context.Context, id int64, in Input, actor int64) (
 		if err := ValidateCustomCode(code); err != nil {
 			return nil, err
 		}
+		if s.conflictsAdminPath(code) {
+			return nil, model.NewError("invalid_code", "短码不能与管理端一级路径相同")
+		}
 	}
 	link, err := s.build(ctx, in, code)
 	if err != nil {
@@ -194,6 +197,9 @@ func (s *Service) pickCode(ctx context.Context, domainID int64, custom string, e
 		if err := ValidateCustomCode(custom); err != nil {
 			return "", err
 		}
+		if s.conflictsAdminPath(custom) {
+			return "", model.NewError("invalid_code", "短码不能与管理端一级路径相同")
+		}
 		exists, err := s.Store.LinkCodeExists(ctx, domainID, custom, excludeID)
 		if err != nil {
 			return "", err
@@ -207,6 +213,9 @@ func (s *Service) pickCode(ctx context.Context, domainID int64, custom string, e
 		code, err := GenerateCode(s.Cfg.CodeLength)
 		if err != nil {
 			return "", err
+		}
+		if s.conflictsAdminPath(code) {
+			continue
 		}
 		exists, err := s.Store.LinkCodeExists(ctx, domainID, code, excludeID)
 		if err != nil {
@@ -228,8 +237,16 @@ func (s *Service) CheckCode(ctx context.Context, domainID int64, code string, ex
 	if err := ValidateCustomCode(code); err != nil {
 		return false, err
 	}
+	if s.conflictsAdminPath(code) {
+		return false, nil
+	}
 	exists, err := s.Store.LinkCodeExists(ctx, domainID, code, excludeID)
 	return !exists, err
+}
+
+func (s *Service) conflictsAdminPath(code string) bool {
+	admin := strings.TrimPrefix(s.Cfg.AdminPath, "/")
+	return admin != "" && strings.EqualFold(code, admin)
 }
 
 func (s *Service) Get(ctx context.Context, id int64) (*model.Link, error) {

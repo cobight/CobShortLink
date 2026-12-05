@@ -104,7 +104,7 @@ func main() {
 		Version:        version,
 		StartedAt:      started,
 		InsecureNoAuth: insecure,
-		SPA:            httpapi.NewSPA(),
+		SPA:            httpapi.NewSPA(cfg.AdminPath),
 	}
 
 	shortSrv := &redirect.Server{

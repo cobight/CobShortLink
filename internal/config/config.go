@@ -8,9 +8,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+var adminPathRe = regexp.MustCompile(`^/[A-Za-z0-9][A-Za-z0-9._~-]{0,63}$`)
+
+var reservedAdminPaths = map[string]bool{
+	"api": true, "auth": true, "assets": true, "_media": true,
+	"healthz": true, "readyz": true, "favicon.ico": true,
+}
 
 // Config 是只读的运行时配置。它按默认值 →
 // JSON 文件 → COB_SHORT_LINK_* 环境变量 → 命令行
@@ -20,6 +28,7 @@ type Config struct {
 	AdminAddr     string `json:"adminAddr"`
 	ShortAddr     string `json:"shortAddr"`
 	AdminBaseURL  string `json:"adminBaseURL"`
+	AdminPath     string `json:"adminPath"`
 
 	SessionTTLHours    int   `json:"sessionTTLHours"`
 	CookieSecure       *bool `json:"cookieSecure,omitempty"` // nil 表示按 adminBaseURL 自动判断
@@ -62,6 +71,7 @@ func Default() *Config {
 		AdminAddr:            ":8080",
 		ShortAddr:            ":8081",
 		AdminBaseURL:         "http://localhost:8080",
+		AdminPath:            "",
 		SessionTTLHours:      168,
 		LoginMaxAttempts:     5,
 		LoginWindowMinutes:   5,
@@ -122,6 +132,33 @@ func resolve(base, p string) string {
 		return p
 	}
 	return filepath.Join(base, p)
+}
+
+// NormalizeAdminPath 规范化管理端一级路径。空值或 "/" 表示挂在根路径。
+func NormalizeAdminPath(raw string) (string, error) {
+	path := strings.TrimSpace(raw)
+	if path == "" || path == "/" {
+		return "", nil
+	}
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	path = strings.TrimRight(path, "/")
+	if !adminPathRe.MatchString(path) {
+		return "", errors.New("adminPath 必须是单级路径，只允许字母、数字、._~-，例如 /admin")
+	}
+	if reservedAdminPaths[strings.TrimPrefix(path, "/")] {
+		return "", errors.New("adminPath 不能使用 api、auth、assets、_media、healthz、readyz 等保留路径")
+	}
+	return path, nil
+}
+
+// CookiePath 返回会话 Cookie 的作用路径；配置管理端前缀时只发送给管理端。
+func (c *Config) CookiePath() string {
+	if c.AdminPath == "" {
+		return "/"
+	}
+	return c.AdminPath
 }
 
 // Load 根据参数（[程序名, flags...]）构建生效配置。
@@ -203,6 +240,7 @@ func applyFlags(cfg *Config, args []string) error {
 	fs.StringVar(&cfg.ConfigPath, "config", cfg.ConfigPath, "配置文件路径")
 	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "数据目录")
 	fs.StringVar(&cfg.AdminBaseURL, "admin-base-url", cfg.AdminBaseURL, "管理后台外部地址")
+	fs.StringVar(&cfg.AdminPath, "admin-path", cfg.AdminPath, "管理端一级路径前缀，如 /admin")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "日志级别 debug/info/warn/error")
 	fs.StringVar(&cfg.LogFormat, "log-format", cfg.LogFormat, "日志格式 text/json")
 	return fs.Parse(args[1:])
@@ -212,6 +250,7 @@ func applyEnv(cfg *Config) {
 	cfg.AdminAddr = envString("COB_SHORT_LINK_ADMIN_ADDR", cfg.AdminAddr)
 	cfg.ShortAddr = envString("COB_SHORT_LINK_SHORT_ADDR", cfg.ShortAddr)
 	cfg.AdminBaseURL = envString("COB_SHORT_LINK_ADMIN_BASE_URL", cfg.AdminBaseURL)
+	cfg.AdminPath = envString("COB_SHORT_LINK_ADMIN_PATH", cfg.AdminPath)
 	cfg.SessionTTLHours = envInt("COB_SHORT_LINK_SESSION_TTL_HOURS", cfg.SessionTTLHours)
 	cfg.LoginMaxAttempts = envInt("COB_SHORT_LINK_LOGIN_MAX_ATTEMPTS", cfg.LoginMaxAttempts)
 	cfg.LoginWindowMinutes = envInt("COB_SHORT_LINK_LOGIN_WINDOW_MINUTES", cfg.LoginWindowMinutes)
@@ -268,6 +307,11 @@ func (c *Config) Validate() error {
 	if c.AdminBaseURL == "" {
 		return errors.New("adminBaseURL 不能为空")
 	}
+	adminPath, err := NormalizeAdminPath(c.AdminPath)
+	if err != nil {
+		return err
+	}
+	c.AdminPath = adminPath
 	if c.SecureCookies() {
 		// 无需额外校验；除非显式强制，Secure 标记跟随 adminBaseURL。
 		_ = tls.VersionTLS12

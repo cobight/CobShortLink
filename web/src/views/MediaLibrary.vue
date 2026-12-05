@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api, ApiError } from '@/api'
+import { api, ApiError, appURL } from '@/api'
 import type { Media, Paged } from '@/types'
 import { useAuthStore } from '@/stores/auth'
 import ImageDropZone from '@/components/ImageDropZone.vue'
@@ -88,7 +88,7 @@ function fmtSize(n: number) {
 
 async function copy(m: Media) {
   try {
-    await navigator.clipboard.writeText(`${location.origin}${m.previewUrl}`)
+    await navigator.clipboard.writeText(`${location.origin}${appURL(m.previewUrl)}`)
     ElMessage.success('已复制预览地址')
   } catch {
     ElMessage.warning('浏览器不允许自动复制')
@@ -117,7 +117,7 @@ onMounted(load)
       <div v-if="!items.length && !loading" class="empty-hint">媒体库还没有图片</div>
       <div class="media-grid">
         <div v-for="m in items" :key="m.id" class="media-card">
-          <img :src="m.previewUrl" :alt="m.publicId" loading="lazy" style="cursor: zoom-in" @click="preview = m" />
+          <img :src="appURL(m.previewUrl)" :alt="m.publicId" loading="lazy" style="cursor: zoom-in" @click="preview = m" />
           <div class="media-actions">
             <el-button size="small" circle @click="copy(m)"><el-icon><CopyDocument /></el-icon></el-button>
             <el-button v-if="canDelete" size="small" circle type="danger" :disabled="m.refCount > 0" @click="remove(m)">
@@ -145,7 +145,7 @@ onMounted(load)
 
     <el-dialog :model-value="!!preview" title="图片预览" width="720px" @update:model-value="preview = null">
       <div v-if="preview" style="text-align: center">
-        <img :src="preview.previewUrl" :alt="preview.publicId" style="max-width: 100%; max-height: 60vh; border-radius: 8px" />
+        <img :src="appURL(preview.previewUrl)" :alt="preview.publicId" style="max-width: 100%; max-height: 60vh; border-radius: 8px" />
         <div class="muted mono" style="margin-top: 12px">{{ preview.publicId }} · {{ preview.width }}×{{ preview.height }} · {{ fmtSize(preview.sizeBytes) }}</div>
       </div>
     </el-dialog>

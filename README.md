@@ -105,6 +105,7 @@ Vite 默认 `http://localhost:5173`，会把 `/api`、`/auth`、`/_media` 代理
 | `COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE` | `1` 时首次登录强制改密 |
 | `COB_SHORT_LINK_ADMIN_ADDR` / `COB_SHORT_LINK_SHORT_ADDR` | 两个监听地址 |
 | `COB_SHORT_LINK_ADMIN_BASE_URL` | 管理后台外部地址（Cookie Secure 自动判断） |
+| `COB_SHORT_LINK_ADMIN_PATH` | 管理端一级路径前缀，如 `/admin`；为空表示挂在根路径 |
 | `COB_SHORT_LINK_DEFAULT_DOMAIN` / `_BASE_URL` | 空域名表时创建默认短链域名 |
 | `COB_SHORT_LINK_DATA_DIR` / `COB_SHORT_LINK_CONFIG` | 数据目录 / 配置文件路径 |
 | `COB_SHORT_LINK_LOG_FORMAT` | `text` 或 `json` |
@@ -151,8 +152,11 @@ docker pull ghcr.io/cobight/cob-short-link:1.2.3
 cd deploy
 cp .env.example .env 2>/dev/null || true
 # 先编辑 deploy/.env，把 COB_SHORT_LINK_INIT_ADMIN_PASSWORD 换成强密码
+# COB_SHORT_LINK_ADMIN_PATH 默认 /admin，应用与 nginx 会共用该值
 docker compose up -d --build
 ```
+
+启动后通过 `http://localhost/admin/` 访问管理端，其余路径均为短链服务。
 
 ### k3s / Kubernetes
 
@@ -163,9 +167,22 @@ kubectl apply -f deploy/k8s/deployment.yaml
 
 要点：单副本 + `Recreate`、两个 PVC、`fsGroup: 10001`、管理域名与多个短链域名分别指向 `8080` / `8081`、探针 `/healthz` / `/readyz`。
 
-### nginx
+### nginx 与管理端一级路径
 
-见 [`deploy/nginx/cob-short-link.conf`](./deploy/nginx/cob-short-link.conf)：管理域名 → `:8080`，每个短链域名 → `:8081`，并透传 `Host` / `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto`。
+[`deploy/nginx/cob-short-link.conf`](./deploy/nginx/cob-short-link.conf) 是 envsubst 模板，由 nginx 官方镜像在容器启动时渲染。核心规则：
+
+- 只有 `${COB_SHORT_LINK_ADMIN_PATH}/…`（默认 `/admin`）转发到管理端 `:8080`，包括 SPA、API、`/_media` 预览
+- 其余所有一级路径都转发到短链服务 `:8081`
+- 管理端保留原始路径，Go 服务按 `COB_SHORT_LINK_ADMIN_PATH` 去掉前缀后处理，并把 SPA 的 base、API、媒体预览统一挂到该前缀下
+- 代理会透传 `Host` / `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto`
+
+`docker compose` 会把同一个 `COB_SHORT_LINK_ADMIN_PATH` 同时注入应用与 nginx，因此只需在 `.env` 中设置一次：
+
+```dotenv
+COB_SHORT_LINK_ADMIN_PATH=/admin
+```
+
+直接运行 Go 容器时，也设置相同变量；不设置则保持原来的根路径模式。管理端路径变化后旧书签需要改为新地址，Session Cookie 的 `Path` 也会自动收窄到该前缀。
 
 ## 项目结构
 

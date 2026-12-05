@@ -102,7 +102,7 @@ func (a *API) setSessionCookie(w http.ResponseWriter, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
 		Value:    token,
-		Path:     "/",
+		Path:     a.Cfg.CookiePath(),
 		HttpOnly: true,
 		Secure:   a.Cfg.SecureCookies(),
 		SameSite: http.SameSiteLaxMode,
@@ -114,7 +114,7 @@ func (a *API) clearSessionCookie(w http.ResponseWriter) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
 		Value:    "",
-		Path:     "/",
+		Path:     a.Cfg.CookiePath(),
 		HttpOnly: true,
 		Secure:   a.Cfg.SecureCookies(),
 		SameSite: http.SameSiteLaxMode,

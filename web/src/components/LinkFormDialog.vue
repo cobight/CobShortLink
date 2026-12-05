@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api, ApiError } from '@/api'
+import { api, ApiError, appURL } from '@/api'
 import type { Link, Media } from '@/types'
 import DomainSelect from './DomainSelect.vue'
 import CountrySelect from './CountrySelect.vue'
@@ -37,7 +37,7 @@ function toLocalInput(unix?: number): string {
 
 function previewUrl(m: Media | null) {
   if (!m) return ''
-  return m.previewUrl || `/_media/${m.publicId}`
+  return appURL(m.previewUrl || `/_media/${m.publicId}`)
 }
 
 watch(

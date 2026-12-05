@@ -299,6 +299,8 @@ CREATE INDEX IF NOT EXISTS idx_visits_country     ON visits(country_code);
 
 ### 6.1 鉴权与会话
 
+> 配置 `adminPath`（如 `/admin`）后，下列管理端路径实际都挂在 `/<adminPath>` 前缀下，例如 `/admin/auth/login`、`/admin/api/v1/links`、`/admin/_media/{public_id}`。nginx 只把该一级路径转发给管理端，其余路径交给短链服务。
+
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
 | `POST` | `/auth/login` | 匿名 | `{username,password}` → 种 Cookie，返回 `{user,permissions}` |
@@ -306,7 +308,7 @@ CREATE INDEX IF NOT EXISTS idx_visits_country     ON visits(country_code);
 | `GET` | `/auth/me` | 登录 | 当前用户 + 权限 + `mustChangePassword` |
 | `POST` | `/auth/password` | 登录 | `{oldPassword,newPassword}`；成功后踢掉其他会话 |
 
-- Cookie：`cob_short_link_sid`，`HttpOnly`、`Secure`（`adminBaseURL` 为 https 时）、`SameSite=Lax`、`Path=/`、`Max-Age=sessionTTL`。
+- Cookie：`cob_short_link_sid`，`HttpOnly`、`Secure`（`adminBaseURL` 为 https 时）、`SameSite=Lax`、`Path` 默认为 `/`，配置 `adminPath` 时为该一级路径、`Max-Age=sessionTTL`。
 - CSRF：所有非 GET 请求要求 `X-Requested-With: fetch`，并校验 `Origin` 与 `adminBaseURL` 同源（缺 Origin 时校验 `Referer` 主机）。跨站表单无法带自定义头，天然挡住。
 - `must_change_password=1` 时，除 `me`/`password`/`logout` 外一律 `403 {code:"password_change_required"}`。
 
@@ -495,7 +497,7 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
 ### 7.8 配置与优先级
 
 ```text
-configVersion, adminAddr, shortAddr, adminBaseURL,
+configVersion, adminAddr, shortAddr, adminBaseURL, adminPath,
 sessionTTLHours(168), cookieSecure(auto), loginMaxAttempts, loginWindowMinutes,
 trustProxy, trustedProxies, clientIPHeaders,
 redirectStatus, blockedStatus, defaultExpireDays, codeLength, allowUnknownHost,
@@ -507,6 +509,7 @@ mediaDir, maxUploadMB, thumbWidth, geoV4Path, geoV6Path, logLevel, logFormat
 
 - 首次启动相关 env：`COB_SHORT_LINK_INIT_ADMIN_USERNAME`（默认 `admin`）、`COB_SHORT_LINK_INIT_ADMIN_PASSWORD`（**必填**）、`COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE`、`COB_SHORT_LINK_DEFAULT_DOMAIN`、`COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL`。
 - 会话相关：`COB_SHORT_LINK_SESSION_TTL_HOURS`、`COB_SHORT_LINK_COOKIE_SECURE`。
+- 管理端路径：`COB_SHORT_LINK_ADMIN_PATH`（如 `/admin`，空值表示根路径；必须与 nginx 模板使用同一个值）。
 - 配置文件**不含任何密码或密钥**；`INIT_ADMIN_PASSWORD` 只从环境变量读取，不写入文件、不打印。
 - 配置写回仅用于"补缺失键"：临时文件 + fsync + rename。
 - SQLite DSN 开 WAL / busy_timeout / foreign_keys，`SetMaxOpenConns(1)`。
@@ -585,6 +588,7 @@ cd web && npm run dev
 - 管理域名：`proxy_pass :8080`，`client_max_body_size 12m`。
 - 短链域名：每个 `server_name` 一条，`proxy_pass :8081`。
 - 两边都必须透传 `Host`、`X-Real-IP`、`X-Forwarded-For`、`X-Forwarded-Proto`。
+- 同域名部署时只把 `COB_SHORT_LINK_ADMIN_PATH`（如 `/admin`）下的一级路径交给管理端，其余路径全部交给短链服务；nginx 模板由 envsubst 渲染，应用与 nginx 必须使用同一个路径值。
 
 ## 9. 安全
 

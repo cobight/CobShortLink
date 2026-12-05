@@ -11,6 +11,19 @@ export class ApiError extends Error {
 
 type Options = RequestInit & { query?: Record<string, unknown> }
 
+// appBasePath 返回服务端注入的管理端一级路径，例如 /admin。
+export function appBasePath(): string {
+  const raw = typeof window === 'undefined' ? '' : window.__COB_SHORT_LINK_BASE_PATH__ || ''
+  if (!raw || raw === '/') return ''
+  return raw.replace(/\/+$/, '')
+}
+
+// appURL 为 API、媒体预览、二维码等资源补上管理端前缀。
+export function appURL(path: string): string {
+  const suffix = path.startsWith('/') ? path : `/${path}`
+  return `${appBasePath()}${suffix}`
+}
+
 function withQuery(path: string, query?: Record<string, unknown>): string {
   if (!query) return path
   const params = new URLSearchParams()
@@ -30,7 +43,7 @@ export async function http<T = any>(path: string, options: Options = {}): Promis
     ...(isForm ? {} : { 'Content-Type': 'application/json' }),
     ...((headers as Record<string, string>) || {}),
   }
-  const res = await fetch(withQuery(path, query), {
+  const res = await fetch(withQuery(appURL(path), query), {
     credentials: 'same-origin',
     ...rest,
     headers: finalHeaders,
@@ -82,7 +95,7 @@ export const api = {
 }
 
 export async function download(path: string, query?: Record<string, unknown>) {
-  const res = await fetch(withQuery(path, query), {
+  const res = await fetch(withQuery(appURL(path), query), {
     credentials: 'same-origin',
     headers: { 'X-Requested-With': 'fetch' },
   })

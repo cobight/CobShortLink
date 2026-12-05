@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -56,6 +57,28 @@ func TestSecureCookiesAuto(t *testing.T) {
 	cfg.CookieSecure = &f
 	if !cfg.SecureCookies() {
 		t.Fatal("explicit setting should win")
+	}
+}
+
+func TestNormalizeAdminPath(t *testing.T) {
+	ok := map[string]string{
+		"":                       "",
+		"/":                      "",
+		"admin":                  "/admin",
+		"/cob_short_link_admin/": "/cob_short_link_admin",
+		"/v1-admin_test":         "/v1-admin_test",
+	}
+	for input, want := range ok {
+		got, err := NormalizeAdminPath(input)
+		if err != nil || got != want {
+			t.Fatalf("normalize %q = %q err=%v, want %q", input, got, err, want)
+		}
+	}
+	bad := []string{"/a/b", "/api", "/auth", "/_media", "/healthz", "/a b", "/a?b", strings.Repeat("a", 80)}
+	for _, input := range bad {
+		if _, err := NormalizeAdminPath(input); err == nil {
+			t.Fatalf("%q should be rejected", input)
+		}
 	}
 }
 

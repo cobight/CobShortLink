@@ -19,6 +19,8 @@ function proxyOptions() {
 
 export default defineConfig({
   plugins: [vue()],
+  // 使用相对资源路径，配合后端注入的 <base> 支持任意管理端一级路径。
+  base: './',
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

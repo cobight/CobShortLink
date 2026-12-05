@@ -3,6 +3,7 @@ package httpapi
 import (
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/cobight/CobShortLink/internal/auth"
@@ -120,7 +121,39 @@ func (a *API) Handler() http.Handler {
 	if a.SPA != nil {
 		mux.Handle("/", a.SPA)
 	}
-	return a.csrf(mux)
+	return a.csrf(a.withAdminPath(mux))
+}
+
+// withAdminPath 将管理端请求限定在配置的一级路径下。
+// 例如 adminPath=/admin 时，/admin/api/v1/links 会去前缀后交给内部 mux。
+// 探针仍允许直接访问根路径，方便容器/K8s 健康检查。
+func (a *API) withAdminPath(next http.Handler) http.Handler {
+	prefix := a.Cfg.AdminPath
+	if prefix == "" {
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.URL.Path == prefix {
+			target := prefix + "/"
+			if r.URL.RawQuery != "" {
+				target += "?" + r.URL.RawQuery
+			}
+			http.Redirect(w, r, target, http.StatusPermanentRedirect)
+			return
+		}
+		if !strings.HasPrefix(r.URL.Path, prefix+"/") {
+			http.NotFound(w, r)
+			return
+		}
+		clone := r.Clone(r.Context())
+		clone.URL.Path = strings.TrimPrefix(r.URL.Path, prefix)
+		clone.URL.RawPath = ""
+		next.ServeHTTP(w, clone)
+	})
 }
 
 func (a *API) perm(perm string, h http.HandlerFunc) http.Handler {

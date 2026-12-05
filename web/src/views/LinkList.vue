@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { api, ApiError } from '@/api'
+import { api, ApiError, appURL } from '@/api'
 import type { Link, Paged } from '@/types'
 import { useAuthStore } from '@/stores/auth'
 import DomainSelect from '@/components/DomainSelect.vue'
@@ -156,7 +156,7 @@ onMounted(load)
         <el-table-column label="目标" min-width="220">
           <template #default="{ row }">
             <div v-if="row.mode === 'image' && row.media" style="display: flex; gap: 10px; align-items: center">
-              <img class="thumb" :src="row.media.previewUrl || `/_media/${row.media.publicId}`" alt="" />
+              <img class="thumb" :src="appURL(row.media.previewUrl || `/_media/${row.media.publicId}`)" alt="" />
               <span class="muted">本地图片 · {{ row.media.width }}×{{ row.media.height }}</span>
             </div>
             <span v-else class="mono" style="word-break: break-all">{{ row.targetUrl }}</span>
@@ -214,9 +214,9 @@ onMounted(load)
 
     <el-dialog :model-value="!!qrLink" title="二维码" width="380px" @update:model-value="qrLink = null">
       <div v-if="qrLink" style="text-align: center">
-        <img :src="`/api/v1/links/${qrLink.id}/qrcode?size=512`" alt="二维码" style="width: 100%; max-width: 300px" />
+        <img :src="appURL(`/api/v1/links/${qrLink.id}/qrcode?size=512`)" alt="二维码" style="width: 100%; max-width: 300px" />
         <div class="mono muted" style="margin-top: 10px; word-break: break-all">{{ qrLink.shortUrl }}</div>
-        <a :href="`/api/v1/links/${qrLink.id}/qrcode?size=1024`" :download="`qrcode-${qrLink.code}.png`">
+        <a :href="appURL(`/api/v1/links/${qrLink.id}/qrcode?size=1024`)" :download="`qrcode-${qrLink.code}.png`">
           <el-button style="margin-top: 14px">下载 PNG</el-button>
         </a>
       </div>

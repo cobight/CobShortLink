@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
-import { api, ApiError } from '@/api'
+import { api, ApiError, appURL } from '@/api'
 import type { Media } from '@/types'
 import ImageDropZone from './ImageDropZone.vue'
 
@@ -72,7 +72,7 @@ watch(
           :style="m.id === selectedId ? 'outline: 2px solid var(--hb-primary)' : ''"
           @click="choose(m)"
         >
-          <img :src="m.previewUrl" :alt="m.publicId" loading="lazy" />
+          <img :src="appURL(m.previewUrl)" :alt="m.publicId" loading="lazy" />
           <div class="media-meta">
             <span>{{ m.width }}×{{ m.height }}</span>
             <span>{{ (m.sizeBytes / 1024).toFixed(0) }} KB</span>

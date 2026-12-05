@@ -1,8 +1,9 @@
 import { createRouter, createWebHistory } from 'vue-router'
+import { appBasePath } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 
 const router = createRouter({
-  history: createWebHistory(),
+  history: createWebHistory(appBasePath()),
   routes: [
     { path: '/login', name: 'login', component: () => import('@/views/Login.vue'), meta: { public: true } },
     { path: '/force-password', name: 'force-password', component: () => import('@/views/ForcePassword.vue'), meta: { authOnly: true } },
