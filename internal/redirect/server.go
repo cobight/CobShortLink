@@ -83,11 +83,17 @@ func (s *Server) handleShort(w http.ResponseWriter, r *http.Request) {
 
 	dom, err := s.Domains.ResolveHost(r.Context(), r.Host)
 	if err != nil {
+		if s.Log != nil {
+			s.Log.Debug("短链域名未匹配", "service", "shortlink", "host", r.Host, "code", code)
+		}
 		http.NotFound(w, r)
 		return
 	}
 	link, err := s.Links.Resolve(r.Context(), dom.ID, code)
 	if err != nil {
+		if s.Log != nil {
+			s.Log.Debug("短链短码不存在", "service", "shortlink", "host", dom.Host, "domain_id", dom.ID, "code", code)
+		}
 		http.NotFound(w, r)
 		return
 	}
@@ -124,6 +130,17 @@ func (s *Server) handleShort(w http.ResponseWriter, r *http.Request) {
 	info.Country = decision.Country
 	info.CountryCode = decision.Code
 	if !decision.Allowed {
+		if s.Log != nil {
+			s.Log.Info("短链请求被国家/地区策略拦截",
+				"service", "shortlink",
+				"host", dom.Host,
+				"code", code,
+				"country", decision.Country,
+				"country_code", decision.Code,
+				"reason", decision.Reason,
+				"ip", ip.IP,
+			)
+		}
 		info.Result = model.VisitResultBlocked
 		info.StatusCode = s.Cfg.BlockedStatus
 		s.Recorder.Record(info)
@@ -154,11 +171,24 @@ func (s *Server) serveImage(w http.ResponseWriter, r *http.Request, link *model.
 	}
 	m, err := s.Media.Get(r.Context(), *link.MediaID)
 	if err != nil {
+		if s.Log != nil {
+			s.Log.Warn("图片短链的媒体记录不存在", "service", "shortlink", "code", link.Code, "media_id", *link.MediaID, "error", err)
+		}
 		s.writeGone(w, r, link, model.VisitResultError, "图片已消失", "图片文件不存在。", info)
 		return
 	}
 	f, err := s.Media.Open(m, false)
 	if err != nil {
+		if s.Log != nil {
+			s.Log.Warn("图片短链的图片文件不存在",
+				"service", "shortlink",
+				"code", link.Code,
+				"media_id", m.ID,
+				"public_id", m.PublicID,
+				"rel_path", m.RelPath,
+				"error", err,
+			)
+		}
 		s.writeGone(w, r, link, model.VisitResultError, "图片已消失", "图片文件不存在。", info)
 		return
 	}
