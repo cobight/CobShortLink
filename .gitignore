@@ -27,10 +27,10 @@ go.work.sum
 .env
 .env.*
 
-# 运行时数据与本地配置
-data/
-config/
-dev/
+# 运行时数据与本地配置（仅限仓库根目录）
+/data/
+/config/
+/dev/
 
 # 包管理器日志
 npm-debug.log*

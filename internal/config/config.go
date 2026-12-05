@@ -1,0 +1,324 @@
+package config
+
+import (
+	"crypto/tls"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+)
+
+// Config 是只读的运行时配置。它按默认值 →
+// JSON 文件 → COB_SHORT_LINK_* 环境变量 → 命令行
+// flag 的顺序构建。系统刻意不提供写配置接口。
+type Config struct {
+	ConfigVersion int    `json:"configVersion"`
+	AdminAddr     string `json:"adminAddr"`
+	ShortAddr     string `json:"shortAddr"`
+	AdminBaseURL  string `json:"adminBaseURL"`
+
+	SessionTTLHours    int   `json:"sessionTTLHours"`
+	CookieSecure       *bool `json:"cookieSecure,omitempty"` // nil 表示按 adminBaseURL 自动判断
+	LoginMaxAttempts   int   `json:"loginMaxAttempts"`
+	LoginWindowMinutes int   `json:"loginWindowMinutes"`
+
+	TrustProxy      bool     `json:"trustProxy"`
+	TrustedProxies  []string `json:"trustedProxies"`
+	ClientIPHeaders []string `json:"clientIPHeaders"`
+
+	RedirectStatus    int  `json:"redirectStatus"`
+	BlockedStatus     int  `json:"blockedStatus"`
+	DefaultExpireDays int  `json:"defaultExpireDays"`
+	CodeLength        int  `json:"codeLength"`
+	AllowUnknownHost  bool `json:"allowUnknownHost"`
+
+	VisitRetentionDays   int    `json:"visitRetentionDays"`
+	AllowLAN             bool   `json:"allowLAN"`
+	UnknownCountryPolicy string `json:"unknownCountryPolicy"`
+	DefaultCountryAllow  string `json:"defaultCountryAllow"`
+
+	MediaDir    string `json:"mediaDir"`
+	MaxUploadMB int    `json:"maxUploadMB"`
+	ThumbWidth  int    `json:"thumbWidth"`
+	GeoV4Path   string `json:"geoV4Path"`
+	GeoV6Path   string `json:"geoV6Path"`
+	LogLevel    string `json:"logLevel"`
+	LogFormat   string `json:"logFormat"`
+
+	// 仅运行时字段（不参与序列化）：解析后的路径。
+	ConfigPath string `json:"-"`
+	DataDir    string `json:"-"`
+}
+
+// Default 返回内置默认值。这些值同时也是写入
+// 空 config/ 卷的模板。
+func Default() *Config {
+	return &Config{
+		ConfigVersion:        1,
+		AdminAddr:            ":8080",
+		ShortAddr:            ":8081",
+		AdminBaseURL:         "http://localhost:8080",
+		SessionTTLHours:      168,
+		LoginMaxAttempts:     5,
+		LoginWindowMinutes:   5,
+		TrustProxy:           true,
+		TrustedProxies:       []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10", "::1/128"},
+		ClientIPHeaders:      []string{"X-Real-IP", "X-Forwarded-For"},
+		RedirectStatus:       302,
+		BlockedStatus:        404,
+		DefaultExpireDays:    0,
+		CodeLength:           7,
+		AllowUnknownHost:     false,
+		VisitRetentionDays:   90,
+		AllowLAN:             true,
+		UnknownCountryPolicy: "deny",
+		DefaultCountryAllow:  "",
+		MediaDir:             "pic",
+		MaxUploadMB:          10,
+		ThumbWidth:           480,
+		GeoV4Path:            "geo/ip2region_v4.xdb",
+		GeoV6Path:            "",
+		LogLevel:             "info",
+		LogFormat:            "text",
+		ConfigPath:           "config/config.json",
+		DataDir:              "data",
+	}
+}
+
+// SecureCookies 报告会话 Cookie 是否必须带 Secure 标记。
+func (c *Config) SecureCookies() bool {
+	if c.CookieSecure != nil {
+		return *c.CookieSecure
+	}
+	return strings.HasPrefix(strings.ToLower(c.AdminBaseURL), "https://")
+}
+
+// MediaPath 将可能为相对路径的媒体目录解析到 DataDir 下。
+func (c *Config) MediaPath() string {
+	return resolve(c.DataDir, c.MediaDir)
+}
+
+// GeoV4Abs 将配置的 IPv4 地址库路径解析到 DataDir 下。
+func (c *Config) GeoV4Abs() string {
+	return resolve(c.DataDir, c.GeoV4Path)
+}
+
+// GeoV6Abs 将配置的 IPv6 地址库路径解析到 DataDir 下。
+func (c *Config) GeoV6Abs() string {
+	return resolve(c.DataDir, c.GeoV6Path)
+}
+
+// DBPath 返回数据卷中的 SQLite 数据库位置。
+func (c *Config) DBPath() string {
+	return filepath.Join(c.DataDir, "cob-short-link.db")
+}
+
+func resolve(base, p string) string {
+	if p == "" || filepath.IsAbs(p) {
+		return p
+	}
+	return filepath.Join(base, p)
+}
+
+// Load 根据参数（[程序名, flags...]）构建生效配置。
+func Load(args []string) (*Config, error) {
+	cfg := Default()
+
+	// 先解析配置路径，以便在读取环境变量/flags 之前读取文件。
+	configPath := envString("COB_SHORT_LINK_CONFIG", cfg.ConfigPath)
+	dataDir := envString("COB_SHORT_LINK_DATA_DIR", cfg.DataDir)
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case strings.HasPrefix(arg, "--config="):
+			configPath = strings.TrimPrefix(arg, "--config=")
+		case strings.HasPrefix(arg, "-config="):
+			configPath = strings.TrimPrefix(arg, "-config=")
+		case strings.HasPrefix(arg, "--data-dir="):
+			dataDir = strings.TrimPrefix(arg, "--data-dir=")
+		case strings.HasPrefix(arg, "-data-dir="):
+			dataDir = strings.TrimPrefix(arg, "-data-dir=")
+		case strings.HasPrefix(arg, "--admin-addr="):
+			cfg.AdminAddr = strings.TrimPrefix(arg, "--admin-addr=")
+		case strings.HasPrefix(arg, "--short-addr="):
+			cfg.ShortAddr = strings.TrimPrefix(arg, "--short-addr=")
+		}
+		switch args[i] {
+		case "--config", "-config":
+			if i+1 < len(args) {
+				configPath = args[i+1]
+				i++
+			}
+		case "--data-dir", "-data-dir":
+			if i+1 < len(args) {
+				dataDir = args[i+1]
+				i++
+			}
+		case "--admin-addr", "-admin-addr":
+			if i+1 < len(args) {
+				cfg.AdminAddr = args[i+1]
+				i++
+			}
+		case "--short-addr", "-short-addr":
+			if i+1 < len(args) {
+				cfg.ShortAddr = args[i+1]
+				i++
+			}
+		}
+	}
+
+	if data, err := os.ReadFile(configPath); err == nil && strings.TrimSpace(string(data)) != "" {
+		if err := json.Unmarshal(data, cfg); err != nil {
+			return nil, fmt.Errorf("解析配置文件 %s 失败: %w", configPath, err)
+		}
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("读取配置文件 %s 失败: %w", configPath, err)
+	}
+
+	cfg.ConfigPath = configPath
+	cfg.DataDir = dataDir
+
+	applyEnv(cfg)
+	if err := applyFlags(cfg, args); err != nil {
+		return nil, err
+	}
+	cfg.ConfigPath = configPath
+	cfg.DataDir = dataDir
+
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func applyFlags(cfg *Config, args []string) error {
+	fs := flag.NewFlagSet("cob-short-link", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	fs.StringVar(&cfg.AdminAddr, "admin-addr", cfg.AdminAddr, "管理后台监听地址")
+	fs.StringVar(&cfg.ShortAddr, "short-addr", cfg.ShortAddr, "短链监听地址")
+	fs.StringVar(&cfg.ConfigPath, "config", cfg.ConfigPath, "配置文件路径")
+	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "数据目录")
+	fs.StringVar(&cfg.AdminBaseURL, "admin-base-url", cfg.AdminBaseURL, "管理后台外部地址")
+	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "日志级别 debug/info/warn/error")
+	fs.StringVar(&cfg.LogFormat, "log-format", cfg.LogFormat, "日志格式 text/json")
+	return fs.Parse(args[1:])
+}
+
+func applyEnv(cfg *Config) {
+	cfg.AdminAddr = envString("COB_SHORT_LINK_ADMIN_ADDR", cfg.AdminAddr)
+	cfg.ShortAddr = envString("COB_SHORT_LINK_SHORT_ADDR", cfg.ShortAddr)
+	cfg.AdminBaseURL = envString("COB_SHORT_LINK_ADMIN_BASE_URL", cfg.AdminBaseURL)
+	cfg.SessionTTLHours = envInt("COB_SHORT_LINK_SESSION_TTL_HOURS", cfg.SessionTTLHours)
+	cfg.LoginMaxAttempts = envInt("COB_SHORT_LINK_LOGIN_MAX_ATTEMPTS", cfg.LoginMaxAttempts)
+	cfg.LoginWindowMinutes = envInt("COB_SHORT_LINK_LOGIN_WINDOW_MINUTES", cfg.LoginWindowMinutes)
+	cfg.TrustProxy = envBool("COB_SHORT_LINK_TRUST_PROXY", cfg.TrustProxy)
+	cfg.DefaultExpireDays = envInt("COB_SHORT_LINK_DEFAULT_EXPIRE_DAYS", cfg.DefaultExpireDays)
+	cfg.CodeLength = envInt("COB_SHORT_LINK_CODE_LENGTH", cfg.CodeLength)
+	cfg.AllowUnknownHost = envBool("COB_SHORT_LINK_ALLOW_UNKNOWN_HOST", cfg.AllowUnknownHost)
+	cfg.VisitRetentionDays = envInt("COB_SHORT_LINK_VISIT_RETENTION_DAYS", cfg.VisitRetentionDays)
+	cfg.AllowLAN = envBool("COB_SHORT_LINK_ALLOW_LAN", cfg.AllowLAN)
+	cfg.UnknownCountryPolicy = envString("COB_SHORT_LINK_UNKNOWN_COUNTRY_POLICY", cfg.UnknownCountryPolicy)
+	cfg.DefaultCountryAllow = envString("COB_SHORT_LINK_DEFAULT_COUNTRY_ALLOW", cfg.DefaultCountryAllow)
+	cfg.MediaDir = envString("COB_SHORT_LINK_MEDIA_DIR", cfg.MediaDir)
+	cfg.MaxUploadMB = envInt("COB_SHORT_LINK_MAX_UPLOAD_MB", cfg.MaxUploadMB)
+	cfg.ThumbWidth = envInt("COB_SHORT_LINK_THUMB_WIDTH", cfg.ThumbWidth)
+	cfg.GeoV4Path = envString("COB_SHORT_LINK_GEO_V4_PATH", cfg.GeoV4Path)
+	cfg.GeoV6Path = envString("COB_SHORT_LINK_GEO_V6_PATH", cfg.GeoV6Path)
+	cfg.LogLevel = envString("COB_SHORT_LINK_LOG_LEVEL", cfg.LogLevel)
+	cfg.LogFormat = envString("COB_SHORT_LINK_LOG_FORMAT", cfg.LogFormat)
+	cfg.RedirectStatus = envInt("COB_SHORT_LINK_REDIRECT_STATUS", cfg.RedirectStatus)
+	cfg.BlockedStatus = envInt("COB_SHORT_LINK_BLOCKED_STATUS", cfg.BlockedStatus)
+	if v, ok := os.LookupEnv("COB_SHORT_LINK_COOKIE_SECURE"); ok {
+		b, err := strconv.ParseBool(strings.TrimSpace(v))
+		if err == nil {
+			cfg.CookieSecure = &b
+		}
+	}
+	if v := os.Getenv("COB_SHORT_LINK_TRUSTED_PROXIES"); strings.TrimSpace(v) != "" {
+		cfg.TrustedProxies = splitList(v)
+	}
+	if v := os.Getenv("COB_SHORT_LINK_CLIENT_IP_HEADERS"); strings.TrimSpace(v) != "" {
+		cfg.ClientIPHeaders = splitList(v)
+	}
+}
+
+func (c *Config) Validate() error {
+	if c.AdminAddr == "" || c.ShortAddr == "" {
+		return errors.New("adminAddr 与 shortAddr 不能为空")
+	}
+	if c.SessionTTLHours <= 0 {
+		return errors.New("sessionTTLHours 必须大于 0")
+	}
+	if c.CodeLength < 4 || c.CodeLength > 32 {
+		return errors.New("codeLength 必须在 4 到 32 之间")
+	}
+	if c.MaxUploadMB <= 0 {
+		return errors.New("maxUploadMB 必须大于 0")
+	}
+	if c.UnknownCountryPolicy != "allow" && c.UnknownCountryPolicy != "deny" {
+		return errors.New("unknownCountryPolicy 只能是 allow 或 deny")
+	}
+	if c.LogFormat != "text" && c.LogFormat != "json" {
+		return errors.New("logFormat 只能是 text 或 json")
+	}
+	if c.AdminBaseURL == "" {
+		return errors.New("adminBaseURL 不能为空")
+	}
+	if c.SecureCookies() {
+		// 无需额外校验；除非显式强制，Secure 标记跟随 adminBaseURL。
+		_ = tls.VersionTLS12
+	}
+	return nil
+}
+
+func envString(key, def string) string {
+	if v, ok := os.LookupEnv(key); ok && strings.TrimSpace(v) != "" {
+		return strings.TrimSpace(v)
+	}
+	return def
+}
+
+func envInt(key string, def int) int {
+	if v, ok := os.LookupEnv(key); ok {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
+			return n
+		}
+	}
+	return def
+}
+
+func envBool(key string, def bool) bool {
+	if v, ok := os.LookupEnv(key); ok {
+		if b, err := strconv.ParseBool(strings.TrimSpace(v)); err == nil {
+			return b
+		}
+	}
+	return def
+}
+
+func splitList(v string) []string {
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if s := strings.TrimSpace(p); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// AsMap 将生效配置渲染为只读设置页所需的形式。密钥
+// 从不属于 Config，因此可安全暴露给拥有 settings:read 权限的用户。
+func (c *Config) AsMap() map[string]any {
+	b, _ := json.Marshal(c)
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	m["cookieSecure"] = c.SecureCookies()
+	m["dataDir"] = c.DataDir
+	m["mediaPath"] = c.MediaPath()
+	return m
+}

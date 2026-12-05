@@ -17,10 +17,10 @@ web/node_modules/
 web/dist/
 npm-debug.log*
 
-# 运行时卷
-data/
-config/
-dev/
+# 运行时卷（仅限仓库根目录）
+/data/
+/config/
+/dev/
 
 # 测试与覆盖率产物
 *.test
