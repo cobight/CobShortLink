@@ -9,6 +9,7 @@
 | --- | --- | --- |
 | [tech-stack-and-modules.md](./tech-stack-and-modules.md) | 技术选型、双端口架构、权限模型、多域名路由、数据模型、接口、部署 | 全员 |
 | [roadmap.md](./roadmap.md) | 里程碑、任务拆解清单（可直接派给子 bot）、验收标准 | 技术组长 / 子 bot |
+| [shortlink-algorithm.md](./shortlink-algorithm.md) | 短码生成算法、冲突处理、碰撞估算、解析缓存与已知局限 | 开发 / 运维 |
 
 ## 一句话定位
 
