@@ -165,7 +165,15 @@ kubectl apply -f deploy/k8s/secret.example.yaml   # 改成真实密码，或用 
 kubectl apply -f deploy/k8s/deployment.yaml
 ```
 
-要点：单副本 + `Recreate`、两个 PVC、`fsGroup: 10001`、管理域名与多个短链域名分别指向 `8080` / `8081`、探针 `/healthz` / `/readyz`。
+要点：单副本 + `Recreate`、两个 PVC、`fsGroup: 10001`、Service 默认 `ClusterIP`、探针 `/healthz` / `/readyz`。示例 Deployment 使用 GHCR 镜像 `ghcr.io/cobight/cob-short-link:0.0.1`，未包含 Ingress。
+
+本地访问：
+
+```bash
+kubectl -n cob-short-link port-forward svc/cob-short-link 8080:8080 8081:8081
+```
+
+如果使用自己的 Ingress/Gateway 暴露 HTTPS，需要自行添加路由，并设置 `COB_SHORT_LINK_ADMIN_BASE_URL`（以及首次初始化时需要的 `COB_SHORT_LINK_DEFAULT_DOMAIN` / `_BASE_URL`）。Data、Config、日志路径已由镜像默认值提供，无需重复设置。创建第一个短链域名可以在后台完成，不必通过环境变量种入。若 GHCR 包是私有的，还需为 Pod 配置 `imagePullSecrets`。
 
 ### nginx 与管理端一级路径
 

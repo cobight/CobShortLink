@@ -51,7 +51,9 @@ spec:
         fsGroup: 10001
       containers:
         - name: cob-short-link
-          image: ghcr.io/cobight/cob-short-link:latest
+          # 镜像由 v* 标签的 Build and Push Image workflow 推送；
+          # 当前版本使用 v0.0.1 对应的镜像标签 0.0.1。
+          image: ghcr.io/cobight/cob-short-link:0.0.1
           imagePullPolicy: IfNotPresent
           ports:
             - name: admin
@@ -59,12 +61,7 @@ spec:
             - name: short
               containerPort: 8081
           env:
-            - name: COB_SHORT_LINK_DATA_DIR
-              value: /app/data
-            - name: COB_SHORT_LINK_CONFIG
-              value: /app/config/config.json
-            - name: COB_SHORT_LINK_LOG_FORMAT
-              value: json
+            # 首次启动只需要初始化超管；账号建成后可删除 Secret。
             - name: COB_SHORT_LINK_INIT_ADMIN_USERNAME
               valueFrom:
                 secretKeyRef:
@@ -81,12 +78,6 @@ spec:
                   name: cob-short-link-init-admin
                   key: COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE
                   optional: true
-            - name: COB_SHORT_LINK_ADMIN_BASE_URL
-              value: https://admin.s.example.com
-            - name: COB_SHORT_LINK_DEFAULT_DOMAIN
-              value: s1.example.com
-            - name: COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL
-              value: https://s1.example.com
           volumeMounts:
             - name: config
               mountPath: /app/config
@@ -125,6 +116,10 @@ metadata:
   name: cob-short-link
   namespace: cob-short-link
 spec:
+  # 仅集群内访问；本地调试可使用 kubectl port-forward。
+  # 如需外部 HTTPS 暴露，请自行使用 Ingress/Gateway 并配置
+  # COB_SHORT_LINK_ADMIN_BASE_URL 与短链域名相关环境变量。
+  type: ClusterIP
   selector:
     app: cob-short-link
   ports:
@@ -134,61 +129,3 @@ spec:
     - name: short
       port: 8081
       targetPort: short
----
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: cob-short-link-admin
-  namespace: cob-short-link
-  annotations:
-    cert-manager.io/cluster-issuer: letsencrypt-prod
-spec:
-  ingressClassName: traefik
-  tls:
-    - hosts: [admin.s.example.com]
-      secretName: cob-short-link-admin-tls
-  rules:
-    - host: admin.s.example.com
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: cob-short-link
-                port:
-                  name: admin
----
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: cob-short-link-short
-  namespace: cob-short-link
-  annotations:
-    cert-manager.io/cluster-issuer: letsencrypt-prod
-spec:
-  ingressClassName: traefik
-  tls:
-    - hosts: [s1.example.com, s2.example.com]
-      secretName: cob-short-link-short-tls
-  rules:
-    - host: s1.example.com
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: cob-short-link
-                port:
-                  name: short
-    - host: s2.example.com
-      http:
-        paths:
-          - path: /
-            pathType: Prefix
-            backend:
-              service:
-                name: cob-short-link
-                port:
-                  name: short
