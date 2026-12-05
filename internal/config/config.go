@@ -1,7 +1,6 @@
 package config
 
 import (
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -27,11 +26,10 @@ type Config struct {
 	ConfigVersion int    `json:"configVersion"`
 	AdminAddr     string `json:"adminAddr"`
 	ShortAddr     string `json:"shortAddr"`
-	AdminBaseURL  string `json:"adminBaseURL"`
 	AdminPath     string `json:"adminPath"`
 
 	SessionTTLHours    int   `json:"sessionTTLHours"`
-	CookieSecure       *bool `json:"cookieSecure,omitempty"` // nil 表示按 adminBaseURL 自动判断
+	CookieSecure       *bool `json:"cookieSecure,omitempty"` // nil 表示按请求协议自动判断
 	LoginMaxAttempts   int   `json:"loginMaxAttempts"`
 	LoginWindowMinutes int   `json:"loginWindowMinutes"`
 
@@ -70,7 +68,6 @@ func Default() *Config {
 		ConfigVersion:        1,
 		AdminAddr:            ":8080",
 		ShortAddr:            ":8081",
-		AdminBaseURL:         "http://localhost:8080",
 		AdminPath:            "",
 		SessionTTLHours:      168,
 		LoginMaxAttempts:     5,
@@ -99,12 +96,10 @@ func Default() *Config {
 	}
 }
 
-// SecureCookies 报告会话 Cookie 是否必须带 Secure 标记。
+// SecureCookies 报告是否显式强制会话 Cookie 带 Secure 标记。
+// 未显式配置时由请求协议自动判断（直连 TLS 或可信代理的 X-Forwarded-Proto）。
 func (c *Config) SecureCookies() bool {
-	if c.CookieSecure != nil {
-		return *c.CookieSecure
-	}
-	return strings.HasPrefix(strings.ToLower(c.AdminBaseURL), "https://")
+	return c.CookieSecure != nil && *c.CookieSecure
 }
 
 // MediaPath 将可能为相对路径的媒体目录解析到 DataDir 下。
@@ -239,7 +234,6 @@ func applyFlags(cfg *Config, args []string) error {
 	fs.StringVar(&cfg.ShortAddr, "short-addr", cfg.ShortAddr, "短链监听地址")
 	fs.StringVar(&cfg.ConfigPath, "config", cfg.ConfigPath, "配置文件路径")
 	fs.StringVar(&cfg.DataDir, "data-dir", cfg.DataDir, "数据目录")
-	fs.StringVar(&cfg.AdminBaseURL, "admin-base-url", cfg.AdminBaseURL, "管理后台外部地址")
 	fs.StringVar(&cfg.AdminPath, "admin-path", cfg.AdminPath, "管理端一级路径前缀，如 /admin")
 	fs.StringVar(&cfg.LogLevel, "log-level", cfg.LogLevel, "日志级别 debug/info/warn/error")
 	fs.StringVar(&cfg.LogFormat, "log-format", cfg.LogFormat, "日志格式 text/json")
@@ -249,7 +243,6 @@ func applyFlags(cfg *Config, args []string) error {
 func applyEnv(cfg *Config) {
 	cfg.AdminAddr = envString("COB_SHORT_LINK_ADMIN_ADDR", cfg.AdminAddr)
 	cfg.ShortAddr = envString("COB_SHORT_LINK_SHORT_ADDR", cfg.ShortAddr)
-	cfg.AdminBaseURL = envString("COB_SHORT_LINK_ADMIN_BASE_URL", cfg.AdminBaseURL)
 	cfg.AdminPath = envString("COB_SHORT_LINK_ADMIN_PATH", cfg.AdminPath)
 	cfg.SessionTTLHours = envInt("COB_SHORT_LINK_SESSION_TTL_HOURS", cfg.SessionTTLHours)
 	cfg.LoginMaxAttempts = envInt("COB_SHORT_LINK_LOGIN_MAX_ATTEMPTS", cfg.LoginMaxAttempts)
@@ -304,18 +297,11 @@ func (c *Config) Validate() error {
 	if c.LogFormat != "text" && c.LogFormat != "json" {
 		return errors.New("logFormat 只能是 text 或 json")
 	}
-	if c.AdminBaseURL == "" {
-		return errors.New("adminBaseURL 不能为空")
-	}
 	adminPath, err := NormalizeAdminPath(c.AdminPath)
 	if err != nil {
 		return err
 	}
 	c.AdminPath = adminPath
-	if c.SecureCookies() {
-		// 无需额外校验；除非显式强制，Secure 标记跟随 adminBaseURL。
-		_ = tls.VersionTLS12
-	}
 	return nil
 }
 

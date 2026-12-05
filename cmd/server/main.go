@@ -144,7 +144,7 @@ func main() {
 
 	errCh := make(chan error, 2)
 	go func() {
-		log.Info("管理后台已启动", "addr", cfg.AdminAddr, "baseURL", cfg.AdminBaseURL, "version", version)
+		log.Info("管理后台已启动", "addr", cfg.AdminAddr, "version", version)
 		if err := adminServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}

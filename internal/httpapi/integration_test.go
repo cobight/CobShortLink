@@ -56,7 +56,6 @@ func newEnvWithPath(t *testing.T, adminPath string) *env {
 	dir := t.TempDir()
 	cfg := config.Default()
 	cfg.DataDir = dir
-	cfg.AdminBaseURL = "http://example.invalid"
 	cfg.SessionTTLHours = 1
 	cfg.MediaDir = "pic"
 	cfg.MaxUploadMB = 5
@@ -93,7 +92,6 @@ func newEnvWithPath(t *testing.T, adminPath string) *env {
 		SPA: httpapi.NewSPA(cfg.AdminPath),
 	}
 	admin := httptest.NewServer(api.Handler())
-	cfg.AdminBaseURL = admin.URL
 
 	shortSrv := &redirect.Server{
 		Cfg: cfg, Domains: domainSvc, Links: linkSvc, Media: mediaSvc, Geo: geo.Open("", ""),

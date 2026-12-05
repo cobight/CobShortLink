@@ -98,28 +98,53 @@ func (a *API) passwordGate(next http.Handler) http.Handler {
 	})
 }
 
-func (a *API) setSessionCookie(w http.ResponseWriter, token string) {
+func (a *API) setSessionCookie(w http.ResponseWriter, r *http.Request, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
 		Value:    token,
 		Path:     a.Cfg.CookiePath(),
 		HttpOnly: true,
-		Secure:   a.Cfg.SecureCookies(),
+		Secure:   a.secureCookie(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   int(a.Auth.TTL.Seconds()),
 	})
 }
 
-func (a *API) clearSessionCookie(w http.ResponseWriter) {
+func (a *API) clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     cookieName,
 		Value:    "",
 		Path:     a.Cfg.CookiePath(),
 		HttpOnly: true,
-		Secure:   a.Cfg.SecureCookies(),
+		Secure:   a.secureCookie(r),
 		SameSite: http.SameSiteLaxMode,
 		MaxAge:   -1,
 	})
+}
+
+// secureCookie 报告当前请求是否应给会话 Cookie 加 Secure 标记。
+// 显式配置优先；否则按直连 TLS 或可信代理的 X-Forwarded-Proto 判断。
+func (a *API) secureCookie(r *http.Request) bool {
+	if a.Cfg.CookieSecure != nil {
+		return *a.Cfg.CookieSecure
+	}
+	return a.requestScheme(r) == "https"
+}
+
+// requestScheme 返回浏览器实际使用的协议；信任代理时读取 X-Forwarded-Proto。
+func (a *API) requestScheme(r *http.Request) string {
+	if a.Cfg.TrustProxy {
+		if v := r.Header.Get("X-Forwarded-Proto"); v != "" {
+			s := strings.ToLower(strings.TrimSpace(strings.Split(v, ",")[0]))
+			if s == "http" || s == "https" {
+				return s
+			}
+		}
+	}
+	if r.TLS != nil {
+		return "https"
+	}
+	return "http"
 }
 
 // csrf 对所有改变状态的请求强制要求 fetch 标记头，
@@ -139,7 +164,7 @@ func (a *API) csrf(next http.Handler) http.Handler {
 		if origin == "" {
 			origin = r.Referer()
 		}
-		if origin == "" || !sameOrigin(origin, a.Cfg.AdminBaseURL) {
+		if origin == "" || !a.sameOrigin(origin, r) {
 			writeError(w, model.NewError("forbidden", "请求来源不被信任"))
 			return
 		}
@@ -147,16 +172,21 @@ func (a *API) csrf(next http.Handler) http.Handler {
 	})
 }
 
-func sameOrigin(origin, base string) bool {
+// sameOrigin 校验 Origin/Referer 是否与当前请求同源。
+// 不依赖固定域名配置：直连时使用请求自身的 Host 与 TLS，
+// 信任代理时采用 X-Forwarded-Proto/X-Forwarded-Host，避免反代改写 Host 后误判。
+func (a *API) sameOrigin(origin string, r *http.Request) bool {
 	o, err := url.Parse(origin)
-	if err != nil {
+	if err != nil || o.Host == "" {
 		return false
 	}
-	b, err := url.Parse(base)
-	if err != nil {
-		return false
+	host := r.Host
+	if a.Cfg.TrustProxy {
+		if v := r.Header.Get("X-Forwarded-Host"); v != "" {
+			host = strings.TrimSpace(strings.Split(v, ",")[0])
+		}
 	}
-	return strings.EqualFold(o.Host, b.Host) && strings.EqualFold(o.Scheme, b.Scheme)
+	return strings.EqualFold(o.Host, host) && strings.EqualFold(o.Scheme, a.requestScheme(r))
 }
 
 func parseID(r *http.Request, name string) (int64, error) {

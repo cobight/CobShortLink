@@ -308,8 +308,8 @@ CREATE INDEX IF NOT EXISTS idx_visits_country     ON visits(country_code);
 | `GET` | `/auth/me` | 登录 | 当前用户 + 权限 + `mustChangePassword` |
 | `POST` | `/auth/password` | 登录 | `{oldPassword,newPassword}`；成功后踢掉其他会话 |
 
-- Cookie：`cob_short_link_sid`，`HttpOnly`、`Secure`（`adminBaseURL` 为 https 时）、`SameSite=Lax`、`Path` 默认为 `/`，配置 `adminPath` 时为该一级路径、`Max-Age=sessionTTL`。
-- CSRF：所有非 GET 请求要求 `X-Requested-With: fetch`，并校验 `Origin` 与 `adminBaseURL` 同源（缺 Origin 时校验 `Referer` 主机）。跨站表单无法带自定义头，天然挡住。
+- Cookie：`cob_short_link_sid`，`HttpOnly`、`SameSite=Lax`、`Path` 默认为 `/`，配置 `adminPath` 时为该一级路径、`Max-Age=sessionTTL`；`Secure` 按请求协议自动判断（直连 TLS 或可信代理的 `X-Forwarded-Proto: https`），也可用 `COB_SHORT_LINK_COOKIE_SECURE` 显式覆盖。
+- CSRF：所有非 GET 请求要求 `X-Requested-With: fetch`，并校验 `Origin`（缺省时用 `Referer`）与当前请求同源；信任代理时采用 `X-Forwarded-Proto` / `X-Forwarded-Host`。跨站表单无法带自定义头，天然挡住。
 - `must_change_password=1` 时，除 `me`/`password`/`logout` 外一律 `403 {code:"password_change_required"}`。
 
 ### 6.2 用户与角色（仅超管）
@@ -497,8 +497,8 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
 ### 7.8 配置与优先级
 
 ```text
-configVersion, adminAddr, shortAddr, adminBaseURL, adminPath,
-sessionTTLHours(168), cookieSecure(auto), loginMaxAttempts, loginWindowMinutes,
+configVersion, adminAddr, shortAddr, adminPath,
+sessionTTLHours(168), cookieSecure(默认按请求协议判断), loginMaxAttempts, loginWindowMinutes,
 trustProxy, trustedProxies, clientIPHeaders,
 redirectStatus, blockedStatus, defaultExpireDays, codeLength, allowUnknownHost,
 visitRetentionDays, allowLAN, unknownCountryPolicy, defaultCountryAllow,

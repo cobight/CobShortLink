@@ -28,8 +28,6 @@ data:
   # 管理端一级路径；页面、API、静态资源和媒体预览都会挂到该前缀下。
   # 留空表示挂在根路径；修改后应用会自动适配 SPA base、Cookie Path 与前端请求。
   COB_SHORT_LINK_ADMIN_PATH: "/admin"
-  # 通过外部 HTTPS Ingress/Gateway 暴露时，取消注释并改成实际管理端地址：
-  # COB_SHORT_LINK_ADMIN_BASE_URL: "https://admin.example.com"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -136,8 +134,8 @@ metadata:
   namespace: cob-short-link
 spec:
   # 仅集群内访问；本地调试可使用 kubectl port-forward。
-  # 如需外部 HTTPS 暴露，请自行使用 Ingress/Gateway 并配置
-  # COB_SHORT_LINK_ADMIN_BASE_URL 与短链域名相关环境变量。
+  # 如需外部 HTTPS 暴露，请自行使用 Ingress/Gateway，并保留原始 Host
+  # 与 X-Forwarded-Proto，CSRF 同源校验与 Secure Cookie 会据此自动判断。
   type: ClusterIP
   selector:
     app: cob-short-link

@@ -43,20 +43,20 @@ func TestLoadPrecedence(t *testing.T) {
 	}
 }
 
-func TestSecureCookiesAuto(t *testing.T) {
+func TestSecureCookiesExplicit(t *testing.T) {
 	cfg := Default()
-	cfg.AdminBaseURL = "https://admin.example.com"
-	if !cfg.SecureCookies() {
-		t.Fatal("https adminBaseURL should enable Secure")
-	}
-	cfg.AdminBaseURL = "http://localhost:8080"
 	if cfg.SecureCookies() {
-		t.Fatal("http should not enable Secure")
+		t.Fatal("未显式配置时不应强制 Secure")
 	}
-	f := true
+	f := false
 	cfg.CookieSecure = &f
+	if cfg.SecureCookies() {
+		t.Fatal("显式关闭时应生效")
+	}
+	tr := true
+	cfg.CookieSecure = &tr
 	if !cfg.SecureCookies() {
-		t.Fatal("explicit setting should win")
+		t.Fatal("显式开启时应生效")
 	}
 }
 

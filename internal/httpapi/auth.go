@@ -34,7 +34,7 @@ func (a *API) login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	a.setSessionCookie(w, token)
+	a.setSessionCookie(w, r, token)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":               user,
 		"permissions":        user.Permissions(),
@@ -46,7 +46,7 @@ func (a *API) logout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(cookieName); err == nil {
 		_ = a.Auth.Logout(r.Context(), c.Value)
 	}
-	a.clearSessionCookie(w)
+	a.clearSessionCookie(w, r)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

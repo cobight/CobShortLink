@@ -104,7 +104,6 @@ Vite 默认 `http://localhost:5173`，会把 `/api`、`/auth`、`/_media` 代理
 | `COB_SHORT_LINK_INIT_ADMIN_PASSWORD` | **首次启动必填**，不落盘、不打印 |
 | `COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE` | `1` 时首次登录强制改密 |
 | `COB_SHORT_LINK_ADMIN_ADDR` / `COB_SHORT_LINK_SHORT_ADDR` | 两个监听地址 |
-| `COB_SHORT_LINK_ADMIN_BASE_URL` | 管理后台外部地址（Cookie Secure 自动判断） |
 | `COB_SHORT_LINK_ADMIN_PATH` | 管理端一级路径前缀，如 `/admin`；为空表示挂在根路径 |
 | `COB_SHORT_LINK_DEFAULT_DOMAIN` / `_BASE_URL` | 空域名表时创建默认短链域名 |
 | `COB_SHORT_LINK_DATA_DIR` / `COB_SHORT_LINK_CONFIG` | 数据目录 / 配置文件路径 |
@@ -125,7 +124,6 @@ docker build -f deploy/docker/Dockerfile -t cob-short-link:latest .
 docker run -d --name cob-short-link \
   -p 8080:8080 -p 8081:8081 \
   -e COB_SHORT_LINK_INIT_ADMIN_PASSWORD='CHANGE_ME' \
-  -e COB_SHORT_LINK_ADMIN_BASE_URL='https://admin.s.example.com' \
   -v "$PWD/config:/app/config" \
   -v "$PWD/data:/app/data" \
   cob-short-link:latest
@@ -179,7 +177,7 @@ kubectl -n cob-short-link port-forward svc/cob-short-link 8080:8080 8081:8081
 
 管理端地址：`http://localhost:8080/admin`；短链端口为 `8081`。
 
-如果使用自己的 Ingress/Gateway 暴露 HTTPS，需要自行添加路由，并在 ConfigMap 中设置 `COB_SHORT_LINK_ADMIN_BASE_URL`（以及首次初始化时需要的 `COB_SHORT_LINK_DEFAULT_DOMAIN` / `_BASE_URL`）。Data、Config、日志路径已由镜像默认值提供，无需重复设置。创建第一个短链域名可以在后台完成，不必通过环境变量种入。若 GHCR 包是私有的，还需为 Pod 配置 `imagePullSecrets`。
+如果使用自己的 Ingress/Gateway 暴露 HTTPS，需要自行添加路由，并保留原始 `Host` 与 `X-Forwarded-Proto` 头：CSRF 同源校验和 Secure Cookie 会按它们自动判断，无需再配置固定域名。首次初始化仍可通过 `COB_SHORT_LINK_DEFAULT_DOMAIN` / `_BASE_URL` 种入默认短链域名。Data、Config、日志路径已由镜像默认值提供，无需重复设置。创建第一个短链域名可以在后台完成，不必通过环境变量种入。若 GHCR 包是私有的，还需为 Pod 配置 `imagePullSecrets`。
 
 ### nginx 与管理端一级路径
 
@@ -247,7 +245,7 @@ CI（`.github/workflows/ci.yml`）在 push / PR 上执行：
 ## 安全基线
 
 - bcrypt cost 12；登录按 IP + 用户名限流；错误提示不区分账号是否存在
-- 会话 token 32 字节随机，DB 只存 SHA-256；HttpOnly + SameSite=Lax；https 下 Secure
+- 会话 token 32 字节随机，DB 只存 SHA-256；HttpOnly + SameSite=Lax；HTTPS 请求自动加 Secure
 - 非 GET 请求校验 `X-Requested-With: fetch` 与同源 Origin/Referer
 - 每个管理路由显式权限声明；用户/角色接口硬校验超管
 - 短链端口物理隔离，无 `/api`、`/auth`、`/_media`
