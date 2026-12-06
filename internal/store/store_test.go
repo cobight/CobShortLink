@@ -207,6 +207,42 @@ func TestMediaUniqueness(t *testing.T) {
 	}
 }
 
+// TestMigrationBackfillsUserMedia 验证升级时会把已有图片的 created_by 回填为关联。
+func TestMigrationBackfillsUserMedia(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	role := &model.Role{Code: "media_owner", Name: "媒体所有者"}
+	if err := st.CreateRole(ctx, role); err != nil {
+		t.Fatal(err)
+	}
+	user := &model.User{Username: "owner", PasswordHash: "x", RoleID: role.ID, Status: 1}
+	if err := st.CreateUser(ctx, user); err != nil {
+		t.Fatal(err)
+	}
+	m := &model.Media{
+		PublicID: "backfill", RelPath: "2026/01/01/backfill.png", Mime: "image/png",
+		Width: 1, Height: 1, SizeBytes: 1, SHA256: "sha-backfill", CreatedBy: &user.ID,
+	}
+	if err := st.CreateMedia(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	body, err := migrationFS.ReadFile("migrations/007_user_media.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, string(body)); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := st.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM user_media WHERE user_id = ? AND media_id = ? AND deleted_at IS NULL`,
+		user.ID, m.ID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("回填关联数量=%d", n)
+	}
+}
+
 // TestMigrationAddsAdminLinkOperationPermissions 验证升级已有数据库时，
 // 内置管理员角色会补齐新增权限，同时保留原有自定义权限。
 func TestMigrationAddsAdminLinkOperationPermissions(t *testing.T) {

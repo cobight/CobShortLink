@@ -1,1 +1,0 @@
-import{o as e,s as t,w as n}from"./index-CGJa0JVo.js";function r(){return n(t)}function i(t){return n(e)}export{r as n,i as t};

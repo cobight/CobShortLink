@@ -20,7 +20,7 @@ stringData:
   COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE: "0"
   # 可选：媒体预览 URL 签名密钥，至少 16 位随机字符串。
   # 留空时每次启动随机生成，重启后旧预览 URL 会失效。
-  # COB_SHORT_LINK_MEDIA_SIGNING_KEY: "请替换为至少 16 位随机字符串"
+  COB_SHORT_LINK_MEDIA_SIGNING_KEY: "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 ---
 apiVersion: v1
 kind: ConfigMap

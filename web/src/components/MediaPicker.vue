@@ -62,7 +62,7 @@ watch(
 </script>
 
 <template>
-  <el-dialog :model-value="modelValue" title="选择图片" width="900px" top="6vh" @update:model-value="emit('update:modelValue', $event)">
+  <el-dialog :model-value="modelValue" title="选择我的图片" width="900px" top="6vh" @update:model-value="emit('update:modelValue', $event)">
     <ImageDropZone :disabled="uploading > 0" @files="upload" />
     <div v-if="uploading" class="muted" style="margin-top: 10px">正在上传 {{ uploading }} 张图片…</div>
     <div v-loading="loading" style="margin-top: 18px; min-height: 160px">

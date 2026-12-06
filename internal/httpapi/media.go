@@ -13,7 +13,8 @@ import (
 func (a *API) listMedia(w http.ResponseWriter, r *http.Request) {
 	page := queryInt(r, "page", 1)
 	size := queryInt(r, "pageSize", 40)
-	items, total, err := a.Media.List(r.Context(), page, size)
+	actor := currentUser(r)
+	items, total, err := a.Media.List(r.Context(), actor.ID, page, size)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -80,7 +81,7 @@ func (a *API) deleteMedia(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if err := a.Media.Delete(r.Context(), id); err != nil {
+	if err := a.Media.Delete(r.Context(), id, currentUser(r).ID); err != nil {
 		writeError(w, err)
 		return
 	}

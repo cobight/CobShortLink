@@ -75,6 +75,9 @@ func (s *Service) Import(ctx context.Context, r io.Reader, actor int64) (*model.
 	sum := sha256.Sum256(data)
 	sha := hex.EncodeToString(sum[:])
 	if existing, err := s.Store.GetMediaBySHA(ctx, sha); err == nil {
+		if err := s.Store.AttachUserMedia(ctx, actor, existing.ID); err != nil {
+			return nil, false, err
+		}
 		s.Decorate(existing)
 		return existing, true, nil
 	}
@@ -119,12 +122,15 @@ func (s *Service) Import(ctx context.Context, r io.Reader, actor int64) (*model.
 		SHA256:    sha,
 		CreatedBy: &actor,
 	}
-	if err := s.Store.CreateMedia(ctx, m); err != nil {
+	if err := s.Store.CreateMediaForUser(ctx, m, actor); err != nil {
 		os.Remove(abs)
 		os.Remove(thumbAbs)
 		// 并发上传相同图片时可能同时通过 SHA 查询，后写入者会撞唯一约束；
-		// 此时回读已有记录并复用，避免把可恢复的冲突暴露成 500。
+		// 此时回读已有记录、补上当前用户关联并复用。
 		if existing, gerr := s.Store.GetMediaBySHA(ctx, sha); gerr == nil {
+			if aerr := s.Store.AttachUserMedia(ctx, actor, existing.ID); aerr != nil {
+				return nil, false, aerr
+			}
 			s.Decorate(existing)
 			return existing, true, nil
 		}
@@ -134,8 +140,8 @@ func (s *Service) Import(ctx context.Context, r io.Reader, actor int64) (*model.
 	return m, false, nil
 }
 
-func (s *Service) List(ctx context.Context, page, pageSize int) ([]*model.Media, int64, error) {
-	items, total, err := s.Store.ListMedia(ctx, page, pageSize)
+func (s *Service) List(ctx context.Context, userID int64, page, pageSize int) ([]*model.Media, int64, error) {
+	items, total, err := s.Store.ListMediaForUser(ctx, userID, page, pageSize)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -153,38 +159,25 @@ func (s *Service) Get(ctx context.Context, id int64) (*model.Media, error) {
 	return m, err
 }
 
-func (s *Service) Delete(ctx context.Context, id int64) error {
-	n, err := s.Store.CountLinksForMedia(ctx, id)
-	if err != nil {
-		return err
-	}
-	if n > 0 {
-		return model.NewError("in_use", fmt.Sprintf("该图片仍被 %d 条链接引用，无法删除", n))
-	}
-	m, err := s.Store.GetMedia(ctx, id)
-	if err != nil {
-		return err
-	}
-	if err := s.Store.DeleteMedia(ctx, id); err != nil {
-		return err
-	}
-	s.removeFiles(m)
-	return nil
+// Delete 只删除当前用户与图片的关联，不删除全局媒体记录和文件。
+func (s *Service) Delete(ctx context.Context, id, userID int64) error {
+	return s.Store.DeleteUserMedia(ctx, userID, id)
 }
 
 // CleanupOrphan 删除没有被任何链接引用的媒体记录及其
 // 文件。仅手动触发。
 func (s *Service) CleanupOrphan(ctx context.Context) (int, error) {
-	items, err := s.Store.ListAllMedia(ctx)
+	items, err := s.Store.ListOrphanMedia(ctx)
 	if err != nil {
 		return 0, err
 	}
 	removed := 0
 	for _, m := range items {
-		if m.RefCount > 0 {
-			continue
-		}
 		if err := s.Store.DeleteMedia(ctx, m.ID); err != nil {
+			// 清理扫描后可能刚好有人重新关联或建链，跳过即可。
+			if model.Is(err, model.ErrInUse) {
+				continue
+			}
 			return removed, err
 		}
 		s.removeFiles(m)

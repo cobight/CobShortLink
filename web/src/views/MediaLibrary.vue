@@ -59,13 +59,13 @@ async function remove(m: Media) {
   if (busy.value) return
   busy.value = true
   try {
-    await ElMessageBox.confirm(`确定删除图片 ${m.publicId} 吗？被链接引用的图片需先解除引用。`, '删除图片', {
+    await ElMessageBox.confirm(`确定从你的媒体库移除图片 ${m.publicId} 吗？已被短链引用的图片仍会继续正常访问，文件会在无任何关联和引用后由清理任务删除。`, '移除图片', {
       type: 'warning',
-      confirmButtonText: '删除',
+      confirmButtonText: '移除',
       cancelButtonText: '取消',
     })
     await api.delete(`/api/v1/media/${m.id}`)
-    ElMessage.success('已删除')
+    ElMessage.success('已从你的媒体库移除')
     load()
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(e instanceof ApiError ? e.message : '删除失败')
@@ -78,13 +78,13 @@ async function cleanup() {
   if (busy.value) return
   busy.value = true
   try {
-    await ElMessageBox.confirm('将删除所有未被任何链接引用的图片及其文件，此操作不可恢复。', '清理未引用图片', {
+    await ElMessageBox.confirm('将删除所有没有用户关联且未被任何链接引用的图片及其文件，此操作不可恢复。', '清理无主图片', {
       type: 'warning',
       confirmButtonText: '开始清理',
       cancelButtonText: '取消',
     })
     const res = await api.post('/api/v1/media/cleanup')
-    ElMessage.success(`已清理 ${res.removed} 张未引用图片`)
+    ElMessage.success(`已清理 ${res.removed} 张无主图片`)
     load()
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(e instanceof ApiError ? e.message : '清理失败')
@@ -116,9 +116,9 @@ onMounted(load)
     <div class="page-header">
       <div>
         <h1 class="page-title">媒体库</h1>
-        <p class="page-subtitle">上传后的图片可被图片类短链复用；相同内容按 SHA-256 去重。</p>
+        <p class="page-subtitle">只显示当前账号上传的图片；相同内容全局只存一份，图片被短链引用时删除仅解除你的关联。</p>
       </div>
-      <el-button v-if="canDelete" :loading="busy" @click="cleanup"><el-icon><Delete /></el-icon>清理未引用</el-button>
+      <el-button v-if="canDelete" :loading="busy" @click="cleanup"><el-icon><Delete /></el-icon>清理无主图片</el-button>
     </div>
 
     <div v-if="canWrite" class="card" style="margin-bottom: 18px">
@@ -133,7 +133,7 @@ onMounted(load)
           <img :src="appURL(m.previewUrl)" :alt="m.publicId" loading="lazy" style="cursor: zoom-in" @click="preview = m" />
           <div class="media-actions">
             <el-button size="small" circle @click="copy(m)"><el-icon><CopyDocument /></el-icon></el-button>
-            <el-button v-if="canDelete" size="small" circle type="danger" :disabled="m.refCount > 0" @click="remove(m)">
+            <el-button v-if="canDelete" size="small" circle type="danger" @click="remove(m)">
               <el-icon><Delete /></el-icon>
             </el-button>
           </div>

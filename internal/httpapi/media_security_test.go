@@ -48,10 +48,18 @@ func TestMediaUploadPermission(t *testing.T) {
 		t.Fatalf("超管上传=%d", resp.StatusCode)
 	}
 	resp.Body.Close()
+	list := e.getJSON(t, "/api/v1/media", http.StatusOK)
+	if list["total"].(float64) != 1 {
+		t.Fatalf("超管媒体列表 total=%v", list["total"])
+	}
 
 	// 只读角色没有 media:write。
 	e.logout(t)
 	e.login(t, "viewer", "viewerpassword")
+	list = e.getJSON(t, "/api/v1/media", http.StatusOK)
+	if list["total"].(float64) != 0 {
+		t.Fatalf("只读不应看到其他用户的图片: %v", list["total"])
+	}
 	resp = doUpload(t, e, true)
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("只读上传=%d", resp.StatusCode)

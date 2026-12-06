@@ -235,3 +235,31 @@ func TestUpdateOperationLog(t *testing.T) {
 }
 
 func intPtr(v int) *int { return &v }
+
+// TestImageMediaOwnership 验证图片链接只能引用当前账号关联的媒体。
+func TestImageMediaOwnership(t *testing.T) {
+	ctx := context.Background()
+	svc, domain, actorA := newTestService(t)
+	role, err := svc.Store.GetRoleByCode(ctx, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actorB := &model.User{Username: "other", PasswordHash: "x", DisplayName: "B", RoleID: role.ID, Status: 1}
+	if err := svc.Store.CreateUser(ctx, actorB); err != nil {
+		t.Fatal(err)
+	}
+	m := &model.Media{
+		PublicID: "media-own-test", RelPath: "2026/01/01/test.png", Mime: "image/png",
+		Width: 1, Height: 1, SizeBytes: 1, SHA256: "sha-own-test",
+	}
+	if err := svc.Store.CreateMediaForUser(ctx, m, actorA.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.Create(ctx, Input{DomainID: domain.ID, Mode: model.LinkModeImage, MediaID: &m.ID}, actorA); err != nil {
+		t.Fatalf("所有者创建图片链接应成功: %v", err)
+	}
+	if _, err := svc.Create(ctx, Input{DomainID: domain.ID, Mode: model.LinkModeImage, MediaID: &m.ID}, actorB); err == nil {
+		t.Fatal("非所有者引用媒体必须被拒绝")
+	}
+}

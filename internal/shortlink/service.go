@@ -124,6 +124,14 @@ func (s *Service) Create(ctx context.Context, in Input, actor *model.User) (*Bat
 	if err != nil {
 		return nil, err
 	}
+	if base.MediaID != nil {
+		if actor == nil {
+			return nil, model.NewError("forbidden", "无法确认图片归属")
+		}
+		if _, err := s.Store.GetMediaForUser(ctx, actor.ID, *base.MediaID); err != nil {
+			return nil, model.NewError("invalid_argument", "所选图片不存在或不属于当前账号")
+		}
+	}
 	op := newOperation(model.LinkOpCreate, actor)
 	op.DomainID = domain.ID
 	op.DomainHost = domain.Host
@@ -212,6 +220,18 @@ func (s *Service) Update(ctx context.Context, id int64, in Input, actor *model.U
 	link, err := s.build(ctx, in, code)
 	if err != nil {
 		return nil, err
+	}
+	// 图片未变化时允许保留原图（兼容历史链接/共享图）；变更图片必须属于当前账号。
+	if link.MediaID != nil {
+		keepExisting := current.MediaID != nil && *current.MediaID == *link.MediaID
+		if !keepExisting {
+			if actor == nil {
+				return nil, model.NewError("forbidden", "无法确认图片归属")
+			}
+			if _, err := s.Store.GetMediaForUser(ctx, actor.ID, *link.MediaID); err != nil {
+				return nil, model.NewError("invalid_argument", "所选图片不存在或不属于当前账号")
+			}
+		}
 	}
 	link.ID = current.ID
 	link.DomainID = in.DomainID

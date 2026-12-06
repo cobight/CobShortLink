@@ -363,9 +363,9 @@ CREATE INDEX IF NOT EXISTS idx_visits_country     ON visits(country_code);
 | `GET` | `/link-operations/{id}` | `link:audit` |
 | `GET` | `/link-operations/{id}/csv` | `link:audit` |
 | `POST` | `/link-operations/{id}/restore` | `link:restore` |
-| `GET` | `/media` | `media:read` |
+| `GET` | `/media` | `media:read`；仅当前账号关联的图片 |
 | `POST` | `/media` | `media:write` |
-| `DELETE` | `/media/{id}` | `media:delete` |
+| `DELETE` | `/media/{id}` | `media:delete`；仅逻辑删除当前账号关联 |
 | `POST` | `/media/cleanup` | `media:delete` |
 | `GET` | `/_media/{public_id}` | 匿名但不可枚举，仅 admin 端口 |
 | `GET` | `/visits` | `visit:read` |
@@ -438,10 +438,12 @@ ip2region 命中     → country=中国, code=CN
 3. `DecodeConfig` 只收 png/jpeg/gif/webp，拒 SVG；像素 ≤ 50MP，单边 ≤ 12000，避免极端长条图撑爆缩略图内存。
 4. 解码与缩略图生成串行执行；缩略图最长边 ≤ 2048。
 5. 原子落盘 `<mediaDir>/YYYY/MM/DD/<uuid>.<ext>` + `<mediaDir>/thumbs/<uuid>.jpg`。
-6. 写 `media` 行，`public_id` 随机；并发相同图片撞唯一约束时回读已有记录复用。
+6. 写 `media` 行（`sha256` 唯一）与 `user_media` 关联：相同图片多个用户上传时 `media` 不新增，只补关联；同一用户重复上传不会重复建关联。
 7. 管理端预览 `/_media/{public_id}?exp=...&sig=...`：HMAC-SHA256 签名绑定 public_id、原图/缩略图与过期时间，默认 1 小时；无签名或签名错误返回 404。公开面不暴露该路由。
 8. 每个账号每小时最多成功上传 5 张（`uploadLimitPerHour`，0 为不限）；失败上传会归还配额。计数在进程内维护，重启后重置。
-9. 删除先查引用；`cleanup` 手动触发。
+9. `GET /api/v1/media` 只列当前账号有效关联的图片；图片选择器同样只显示自己的图片。
+10. `DELETE /api/v1/media/{id}` 只把 `user_media.deleted_at` 置为当前时间，不删除 `media` 行和文件；已引用该图的短链继续正常访问。
+11. `cleanup` 只物理删除既无有效用户关联、也未被链接引用的图片及其文件。
 
 ### 7.6 账号、角色与权限
 
