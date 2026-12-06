@@ -169,7 +169,7 @@ docker compose up -d --build
 kubectl apply -f deploy/k8s/deployment.yaml
 ```
 
-要点：单副本 + `Recreate`、hostPath 目录 `/data/cob-short-link/config` 与 `/data/cob-short-link/data`、initContainer 修正目录属主为 `10001:10001`、`fsGroup: 10001`、Service 默认 `ClusterIP`、探针 `/healthz` / `/readyz`。示例 Deployment 使用 GHCR 镜像 `ghcr.io/cobight/cob-short-link:0.0.8`，未包含 Ingress。管理端一级路径在 ConfigMap 的 `COB_SHORT_LINK_ADMIN_PATH` 中配置（默认 `/admin`）。
+要点：单副本 + `Recreate`、hostPath 目录 `/data/cob-short-link/config` 与 `/data/cob-short-link/data`、initContainer 修正目录属主为 `10001:10001`、`fsGroup: 10001`、Service 默认 `ClusterIP`、探针 `/healthz` / `/readyz`。示例 Deployment 使用 GHCR 镜像 `ghcr.io/cobight/cob-short-link:0.0.9`，未包含 Ingress。管理端一级路径在 ConfigMap 的 `COB_SHORT_LINK_ADMIN_PATH` 中配置（默认 `/admin`）。
 
 hostPath 与节点绑定：单节点可直接使用；多节点集群需要配合 `nodeSelector`/`affinity` 固定 Pod，或改用 local PV。升级、迁移节点前请备份 `/data/cob-short-link`。
 
