@@ -100,3 +100,38 @@ jobs:
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # 构建并推送镜像成功后，调用 Kuboard 更新 Deployment 镜像标签。
+      # 仓库 Settings → Secrets and variables → Actions 中配置：
+      #   Secrets:   KUBOARD_ACCESS_KEY
+      #   Variables: KUBOARD_CD_URL / KUBOARD_CLUSTER / KUBOARD_NAMESPACE / KUBOARD_DEPLOYMENT
+      # 未配置 KUBOARD_CD_URL 时自动跳过，方便 fork 或本地仓库使用。
+      - name: Trigger Kuboard CD
+        if: ${{ vars.KUBOARD_CD_URL != '' }}
+        env:
+          KUBOARD_CD_URL: ${{ vars.KUBOARD_CD_URL }}
+          KUBOARD_ACCESS_KEY: ${{ secrets.KUBOARD_ACCESS_KEY }}
+          KUBOARD_CLUSTER: ${{ vars.KUBOARD_CLUSTER }}
+          KUBOARD_NAMESPACE: ${{ vars.KUBOARD_NAMESPACE }}
+          KUBOARD_DEPLOYMENT: ${{ vars.KUBOARD_DEPLOYMENT }}
+          IMAGE_REPO: ${{ steps.version.outputs.image }}
+          IMAGE_TAG: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          # 用 jq 生成 JSON，避免镜像名/标签中的特殊字符破坏请求体。
+          body="$(jq -n \
+            --arg cluster "$KUBOARD_CLUSTER" \
+            --arg namespace "$KUBOARD_NAMESPACE" \
+            --arg name "$KUBOARD_DEPLOYMENT" \
+            --arg repo "$IMAGE_REPO" \
+            --arg image "$IMAGE_REPO:$IMAGE_TAG" \
+            '{cluster:$cluster,kind:"deployments",namespace:$namespace,name:$name,images:{($repo):$image}}')"
+
+          echo "调用 Kuboard 更新 ${KUBOARD_NAMESPACE}/${KUBOARD_DEPLOYMENT} -> ${IMAGE_REPO}:${IMAGE_TAG}"
+          curl --fail-with-body --silent --show-error --max-time 30 \
+            -X POST \
+            -H "content-type: application/json" \
+            -H "Kb-Access-Key: ${KUBOARD_ACCESS_KEY}" \
+            -d "$body" \
+            "$KUBOARD_CD_URL"
