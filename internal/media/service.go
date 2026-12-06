@@ -2,6 +2,7 @@ package media
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -10,6 +11,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,10 +30,31 @@ type Service struct {
 	Root  string
 	// sem 串行化图片解码与缩略图生成，避免大图并发时内存峰值叠加。
 	sem chan struct{}
+	// signingKey 用于签发带过期时间的媒体预览 URL。
+	signingKey []byte
+	urlTTL     time.Duration
+	limiter    *uploadLimiter
 }
 
 func New(st *store.Store, cfg *config.Config) *Service {
-	return &Service{Store: st, Cfg: cfg, Root: cfg.MediaPath(), sem: make(chan struct{}, 1)}
+	key := []byte(cfg.MediaSigningKey)
+	if len(key) == 0 {
+		key = make([]byte, 32)
+		if _, err := rand.Read(key); err != nil {
+			// crypto/rand 失效时退回固定的进程内随机串，避免启动失败；
+			// 生产环境应显式配置 COB_SHORT_LINK_MEDIA_SIGNING_KEY。
+			key = []byte(strconv.FormatInt(time.Now().UnixNano(), 10))
+		}
+	}
+	return &Service{
+		Store:      st,
+		Cfg:        cfg,
+		Root:       cfg.MediaPath(),
+		sem:        make(chan struct{}, 1),
+		signingKey: key,
+		urlTTL:     time.Hour,
+		limiter:    newUploadLimiter(cfg.UploadLimitPerHour),
+	}
 }
 
 // Import 校验并持久化图片。返回值中的 bool 表示
@@ -52,7 +75,7 @@ func (s *Service) Import(ctx context.Context, r io.Reader, actor int64) (*model.
 	sum := sha256.Sum256(data)
 	sha := hex.EncodeToString(sum[:])
 	if existing, err := s.Store.GetMediaBySHA(ctx, sha); err == nil {
-		s.decorate(existing)
+		s.Decorate(existing)
 		return existing, true, nil
 	}
 	format, cfg, err := Inspect(data)
@@ -102,12 +125,12 @@ func (s *Service) Import(ctx context.Context, r io.Reader, actor int64) (*model.
 		// 并发上传相同图片时可能同时通过 SHA 查询，后写入者会撞唯一约束；
 		// 此时回读已有记录并复用，避免把可恢复的冲突暴露成 500。
 		if existing, gerr := s.Store.GetMediaBySHA(ctx, sha); gerr == nil {
-			s.decorate(existing)
+			s.Decorate(existing)
 			return existing, true, nil
 		}
 		return nil, false, err
 	}
-	s.decorate(m)
+	s.Decorate(m)
 	return m, false, nil
 }
 
@@ -117,7 +140,7 @@ func (s *Service) List(ctx context.Context, page, pageSize int) ([]*model.Media,
 		return nil, 0, err
 	}
 	for _, m := range items {
-		s.decorate(m)
+		s.Decorate(m)
 	}
 	return items, total, nil
 }
@@ -125,7 +148,7 @@ func (s *Service) List(ctx context.Context, page, pageSize int) ([]*model.Media,
 func (s *Service) Get(ctx context.Context, id int64) (*model.Media, error) {
 	m, err := s.Store.GetMedia(ctx, id)
 	if err == nil {
-		s.decorate(m)
+		s.Decorate(m)
 	}
 	return m, err
 }
@@ -203,12 +226,60 @@ func (s *Service) Open(m *model.Media, thumb bool) (*os.File, error) {
 	return os.Open(full)
 }
 
-func (s *Service) decorate(m *model.Media) {
+// Decorate 为媒体补充带过期时间和 HMAC 签名的预览地址。
+func (s *Service) Decorate(m *model.Media) {
 	if m == nil {
 		return
 	}
-	m.PreviewURL = "/_media/" + m.PublicID
-	m.ThumbURL = "/_media/" + m.PublicID + "/thumb"
+	exp := time.Now().Add(s.urlTTL).Unix()
+	m.PreviewURL = s.signedURL(m.PublicID, false, exp)
+	m.ThumbURL = s.signedURL(m.PublicID, true, exp)
+}
+
+func (s *Service) signedURL(publicID string, thumb bool, exp int64) string {
+	path := "/_media/" + publicID
+	if thumb {
+		path += "/thumb"
+	}
+	return path + "?exp=" + strconv.FormatInt(exp, 10) + "&sig=" + s.signature(publicID, thumb, exp)
+}
+
+func (s *Service) signature(publicID string, thumb bool, exp int64) string {
+	mac := hmac.New(sha256.New, s.signingKey)
+	_, _ = fmt.Fprintf(mac, "%s|%t|%d", publicID, thumb, exp)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyMediaURL 校验媒体预览地址的签名与有效期。
+func (s *Service) VerifyMediaURL(publicID string, thumb bool, exp int64, sig string) bool {
+	if exp < time.Now().Unix() {
+		return false
+	}
+	expected := s.signature(publicID, thumb, exp)
+	return hmac.Equal([]byte(expected), []byte(sig))
+}
+
+// AllowUpload 预占一次每小时上传配额。
+func (s *Service) AllowUpload(userID int64) bool {
+	if s.limiter == nil {
+		return true
+	}
+	return s.limiter.allow(userID)
+}
+
+// RefundUpload 在上传失败时归还配额。
+func (s *Service) RefundUpload(userID int64) {
+	if s.limiter != nil {
+		s.limiter.refund(userID)
+	}
+}
+
+// UploadLimit 返回每小时上传上限；0 表示不限。
+func (s *Service) UploadLimit() int {
+	if s.limiter == nil {
+		return 0
+	}
+	return s.limiter.limit
 }
 
 func writeFileAtomic(path string, data []byte) error {

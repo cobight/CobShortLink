@@ -32,6 +32,7 @@
   "mediaDir": "pic",
   "maxUploadMB": 10,
   "thumbWidth": 480,
+  "uploadLimitPerHour": 5,
   "geoV4Path": "geo/ip2region_v4.xdb",
   "geoV6Path": "",
   "logLevel": "info",

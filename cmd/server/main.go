@@ -76,6 +76,9 @@ func main() {
 
 	authSvc := auth.NewService(st, cfg.SessionTTLHours, cfg.LoginMaxAttempts, cfg.LoginWindowMinutes)
 	linkSvc := shortlink.New(st, cfg)
+	if cfg.MediaSigningKey == "" {
+		log.Warn("未配置 COB_SHORT_LINK_MEDIA_SIGNING_KEY，将在本次启动生成随机媒体预览签名密钥；重启后旧预览 URL 会失效")
+	}
 	mediaSvc := media.New(st, cfg)
 	extractor := visit.NewExtractor(cfg)
 	recorder := visit.NewRecorder(st, log)

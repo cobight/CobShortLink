@@ -111,4 +111,14 @@ func TestValidateUploadBounds(t *testing.T) {
 	if err := cfg.Validate(); err == nil {
 		t.Fatal("thumbWidth 超过 2048 应被拒绝")
 	}
+	cfg = Default()
+	cfg.UploadLimitPerHour = -1
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("uploadLimitPerHour 小于 0 应被拒绝")
+	}
+	cfg = Default()
+	cfg.MediaSigningKey = "short"
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("mediaSigningKey 过短应被拒绝")
+	}
 }

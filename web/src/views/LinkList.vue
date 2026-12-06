@@ -165,7 +165,7 @@ onMounted(load)
         <el-table-column label="目标" min-width="220">
           <template #default="{ row }">
             <div v-if="row.mode === 'image' && row.media" style="display: flex; gap: 10px; align-items: center">
-              <img class="thumb" :src="appURL(row.media.previewUrl || `/_media/${row.media.publicId}`)" alt="" />
+              <img v-if="row.media.previewUrl" class="thumb" :src="appURL(row.media.previewUrl)" alt="" />
               <span class="muted">本地图片 · {{ row.media.width }}×{{ row.media.height }}</span>
             </div>
             <span v-else class="mono" style="word-break: break-all">{{ row.targetUrl }}</span>

@@ -42,7 +42,7 @@ function toLocalInput(unix?: number): string {
 
 function previewUrl(m: Media | null) {
   if (!m) return ''
-  return appURL(m.previewUrl || `/_media/${m.publicId}`)
+  return m.previewUrl ? appURL(m.previewUrl) : ''
 }
 
 watch(

@@ -53,6 +53,7 @@ const groups = computed(() => [
     rows: [
       ['媒体目录', cfg.value.mediaPath],
       ['单张上限（MB）', cfg.value.maxUploadMB],
+      ['每小时上传上限', cfg.value.uploadLimitPerHour || '不限'],
       ['缩略图宽度', cfg.value.thumbWidth],
       ['IPv4 地址库', cfg.value.geoV4Path],
       ['IPv6 地址库', cfg.value.geoV6Path || '未配置'],

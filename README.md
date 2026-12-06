@@ -20,7 +20,7 @@
 - 操作记录：记录链接新增/修改/删除，批量创建可导出 CSV，单条删除可尝试恢复
 - 国家/地区白名单（ip2region 离线库，内网/未知国家策略可配）
 - 访问日志：时间、IP、IP 来源、国家、UA、Referer、结果、返回码、域名
-- 媒体库：拖拽/粘贴上传、SHA-256 去重、缩略图、引用保护、未引用清理
+- 媒体库：拖拽/粘贴上传、SHA-256 去重、缩略图、引用保护、未引用清理；每账号每小时最多 5 张，预览 URL 带签名
 - 失效语义：禁用/过期返回 `410` +「链接已消失 / 图片已消失」占位内容，`Cache-Control: no-store`
 - 图片响应支持 `ETag` / `304` / Range
 - 二维码、CSV 导出、只读设置页
@@ -109,6 +109,8 @@ Vite 默认 `http://localhost:5173`，会把 `/api`、`/auth`、`/_media` 代理
 | `COB_SHORT_LINK_ADMIN_PATH` | 管理端一级路径前缀，如 `/admin`；为空表示挂在根路径 |
 | `COB_SHORT_LINK_DEFAULT_DOMAIN` / `_BASE_URL` | 空域名表时创建默认短链域名 |
 | `COB_SHORT_LINK_DATA_DIR` / `COB_SHORT_LINK_CONFIG` | 数据目录 / 配置文件路径 |
+| `COB_SHORT_LINK_UPLOAD_LIMIT_PER_HOUR` | 每个账号每小时上传上限，默认 `5`，`0` 为不限 |
+| `COB_SHORT_LINK_MEDIA_SIGNING_KEY` | 媒体预览 URL 签名密钥，至少 16 位；留空则每次启动随机生成 |
 | `COB_SHORT_LINK_LOG_FORMAT` | `text` 或 `json` |
 | `COB_SHORT_LINK_INSECURE_NO_AUTH` | 仅本地开发：跳过登录并伪造超管，生产禁用 |
 
@@ -252,7 +254,8 @@ CI（`.github/workflows/ci.yml`）在 push / PR 上执行：
 - 非 GET 请求校验 `X-Requested-With: fetch` 与同源 Origin/Referer
 - 每个管理路由显式权限声明；用户/角色接口硬校验超管
 - 短链端口物理隔离，无 `/api`、`/auth`、`/_media`
-- 上传仅 PNG/JPEG/GIF/WebP，禁 SVG，单张 10MB / 5000 万像素，随机文件名
+- 上传仅 PNG/JPEG/GIF/WebP，禁 SVG，单张 10MB / 5000 万像素，随机文件名；每个账号每小时最多 5 张
+- 媒体预览 `/_media/{publicID}` 必须携带 HMAC 签名与过期时间，默认 1 小时有效
 - 失效链接 `410` + `no-store`；未知短码 `404`
 - 初始超管密码只从环境变量读取，不写入文件、不打印日志
 

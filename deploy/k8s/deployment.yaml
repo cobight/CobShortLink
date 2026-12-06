@@ -18,6 +18,9 @@ stringData:
   # 初次创建超管后，首次登录是否强制修改密码：
   # "1" / "true" 强制改密；"0" / "false" 不强制。仅在 users 表为空时生效。
   COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE: "0"
+  # 可选：媒体预览 URL 签名密钥，至少 16 位随机字符串。
+  # 留空时每次启动随机生成，重启后旧预览 URL 会失效。
+  # COB_SHORT_LINK_MEDIA_SIGNING_KEY: "请替换为至少 16 位随机字符串"
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -28,6 +31,8 @@ data:
   # 管理端一级路径；页面、API、静态资源和媒体预览都会挂到该前缀下。
   # 留空表示挂在根路径；修改后应用会自动适配 SPA base、Cookie Path 与前端请求。
   COB_SHORT_LINK_ADMIN_PATH: "/admin"
+  # 每个账号每小时上传上限；0 表示不限。
+  COB_SHORT_LINK_UPLOAD_LIMIT_PER_HOUR: "5"
 ---
 apiVersion: apps/v1
 kind: Deployment

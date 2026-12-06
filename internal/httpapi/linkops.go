@@ -56,6 +56,7 @@ func (a *API) restoreLinkOperation(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	a.decorateLinkMedia(link)
 	writeJSON(w, http.StatusOK, map[string]any{"link": link})
 }
 

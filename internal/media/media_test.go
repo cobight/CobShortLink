@@ -5,9 +5,12 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
+	"time"
 
 	"github.com/cobight/CobShortLink/internal/model"
 )
@@ -113,5 +116,67 @@ func TestReadAllLimit(t *testing.T) {
 	data, err := readAllLimit(bytes.NewReader(make([]byte, 10)), 10)
 	if err != nil || len(data) != 10 {
 		t.Fatalf("len=%d err=%v", len(data), err)
+	}
+}
+
+func TestUploadLimiter(t *testing.T) {
+	now := time.Now()
+	lim := newUploadLimiter(2)
+	lim.now = func() time.Time { return now }
+	if !lim.allow(1) || !lim.allow(1) {
+		t.Fatal("前两次应允许")
+	}
+	if lim.allow(1) {
+		t.Fatal("超过每小时上限应拒绝")
+	}
+	lim.refund(1)
+	if !lim.allow(1) {
+		t.Fatal("失败归还后应恢复配额")
+	}
+	now = now.Add(61 * time.Minute)
+	if !lim.allow(1) {
+		t.Fatal("窗口过期后应恢复配额")
+	}
+	if !newUploadLimiter(0).allow(1) {
+		t.Fatal("0 表示不限")
+	}
+}
+
+func TestMediaURLSignature(t *testing.T) {
+	svc := &Service{signingKey: []byte("0123456789abcdef"), urlTTL: time.Hour}
+	m := &model.Media{PublicID: "AbC123"}
+	svc.Decorate(m)
+
+	u, err := url.Parse(m.PreviewURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exp, err := strconv.ParseInt(u.Query().Get("exp"), 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig := u.Query().Get("sig")
+	if !svc.VerifyMediaURL("AbC123", false, exp, sig) {
+		t.Fatal("合法签名应通过")
+	}
+	if svc.VerifyMediaURL("Other", false, exp, sig) {
+		t.Fatal("篡改 publicID 应失败")
+	}
+	if svc.VerifyMediaURL("AbC123", true, exp, sig) {
+		t.Fatal("缩略图与原图签名不应混用")
+	}
+	if svc.VerifyMediaURL("AbC123", false, exp+1, sig) {
+		t.Fatal("篡改过期时间应失败")
+	}
+
+	thumb, _ := url.Parse(m.ThumbURL)
+	thumbExp, _ := strconv.ParseInt(thumb.Query().Get("exp"), 10, 64)
+	if !svc.VerifyMediaURL("AbC123", true, thumbExp, thumb.Query().Get("sig")) {
+		t.Fatal("缩略图合法签名应通过")
+	}
+
+	expired := time.Now().Add(-time.Minute).Unix()
+	if svc.VerifyMediaURL("AbC123", false, expired, svc.signature("AbC123", false, expired)) {
+		t.Fatal("过期签名应被拒绝")
 	}
 }

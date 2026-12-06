@@ -439,8 +439,9 @@ ip2region 命中     → country=中国, code=CN
 4. 解码与缩略图生成串行执行；缩略图最长边 ≤ 2048。
 5. 原子落盘 `<mediaDir>/YYYY/MM/DD/<uuid>.<ext>` + `<mediaDir>/thumbs/<uuid>.jpg`。
 6. 写 `media` 行，`public_id` 随机；并发相同图片撞唯一约束时回读已有记录复用。
-7. 管理端预览 `/_media/{public_id}`（admin 端口，`<img>` 可直接用，不需要额外鉴权头）；公开面不暴露该路由。
-8. 删除先查引用；`cleanup` 手动触发。
+7. 管理端预览 `/_media/{public_id}?exp=...&sig=...`：HMAC-SHA256 签名绑定 public_id、原图/缩略图与过期时间，默认 1 小时；无签名或签名错误返回 404。公开面不暴露该路由。
+8. 每个账号每小时最多成功上传 5 张（`uploadLimitPerHour`，0 为不限）；失败上传会归还配额。计数在进程内维护，重启后重置。
+9. 删除先查引用；`cleanup` 手动触发。
 
 ### 7.6 账号、角色与权限
 
@@ -513,8 +514,10 @@ sessionTTLHours(168), cookieSecure(默认按请求协议判断), loginMaxAttempt
 trustProxy, trustedProxies, clientIPHeaders,
 redirectStatus, blockedStatus, defaultExpireDays, codeLength, allowUnknownHost,
 visitRetentionDays, allowLAN, unknownCountryPolicy, defaultCountryAllow,
-mediaDir, maxUploadMB, thumbWidth, geoV4Path, geoV6Path, logLevel, logFormat
+mediaDir, maxUploadMB, thumbWidth, uploadLimitPerHour, geoV4Path, geoV6Path, logLevel, logFormat
 ```
+
+- `mediaSigningKey` 仅从环境变量 `COB_SHORT_LINK_MEDIA_SIGNING_KEY` 读取，不写入配置文件，也不出现在设置页；留空时启动随机生成。
 
 优先级：**flag > `COB_SHORT_LINK_*` env > 文件 > 默认值**。运行期**只读**：没有任何接口能改这些值，改配置必须改文件/环境变量后重启。
 

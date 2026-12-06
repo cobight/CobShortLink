@@ -102,7 +102,7 @@ function fmtSize(n: number) {
 async function copy(m: Media) {
   try {
     await navigator.clipboard.writeText(`${location.origin}${appURL(m.previewUrl)}`)
-    ElMessage.success('已复制预览地址')
+    ElMessage.success('已复制预览地址（签名 1 小时内有效）')
   } catch {
     ElMessage.warning('浏览器不允许自动复制')
   }

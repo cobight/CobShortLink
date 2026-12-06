@@ -3,6 +3,7 @@ package httpapi
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/cobight/CobShortLink/internal/auth"
@@ -31,6 +32,19 @@ func (a *API) uploadMedia(w http.ResponseWriter, r *http.Request) {
 		writeError(w, model.ErrForbidden)
 		return
 	}
+	actor := p.User
+	if !a.Media.AllowUpload(actor.ID) {
+		writeError(w, model.NewError("rate_limited",
+			fmt.Sprintf("每小时最多上传 %d 张图片，请稍后再试", a.Media.UploadLimit())))
+		return
+	}
+	// 只有成功上传才消耗配额；解析/校验失败时归还。
+	refund := true
+	defer func() {
+		if refund {
+			a.Media.RefundUpload(actor.ID)
+		}
+	}()
 	maxBytes := int64(a.Cfg.MaxUploadMB)*1024*1024 + 1024*1024
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	// 只把 1MB 放内存，其余落临时文件；MaxBytesReader 仍限制总大小。
@@ -51,12 +65,12 @@ func (a *API) uploadMedia(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	actor := currentUser(r)
 	m, reused, err := a.Media.Import(r.Context(), file, actor.ID)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
+	refund = false
 	writeJSON(w, http.StatusOK, map[string]any{"media": m, "reused": reused})
 }
 
@@ -85,6 +99,11 @@ func (a *API) cleanupMedia(w http.ResponseWriter, r *http.Request) {
 func (a *API) mediaPreview(thumb bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		publicID := r.PathValue("publicID")
+		exp, err := strconv.ParseInt(r.URL.Query().Get("exp"), 10, 64)
+		if err != nil || !a.Media.VerifyMediaURL(publicID, thumb, exp, r.URL.Query().Get("sig")) {
+			http.NotFound(w, r)
+			return
+		}
 		m, err := a.Store.GetMediaByPublicID(r.Context(), publicID)
 		if err != nil {
 			http.NotFound(w, r)
@@ -104,7 +123,7 @@ func (a *API) mediaPreview(thumb bool) http.HandlerFunc {
 		}
 		w.Header().Set("ETag", etag+`"`)
 		w.Header().Set("Content-Type", contentType)
-		w.Header().Set("Cache-Control", "public, max-age=86400")
+		w.Header().Set("Cache-Control", "private, max-age=300")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		name := fmt.Sprintf("%s-%d", m.PublicID, m.Width)
 		http.ServeContent(w, r, name, time.Unix(m.CreatedAt, 0), file)

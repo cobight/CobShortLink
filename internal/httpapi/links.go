@@ -19,6 +19,7 @@ func (a *API) listLinks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	a.decorateLinkMedia(items...)
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total, "page": page, "pageSize": size})
 }
 
@@ -34,6 +35,7 @@ func (a *API) createLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	a.decorateLinkMedia(res.Links...)
 	var first *model.Link
 	if len(res.Links) > 0 {
 		first = res.Links[0]
@@ -57,6 +59,7 @@ func (a *API) getLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	a.decorateLinkMedia(link)
 	writeJSON(w, http.StatusOK, map[string]any{"link": link})
 }
 
@@ -77,6 +80,7 @@ func (a *API) updateLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	a.decorateLinkMedia(link)
 	writeJSON(w, http.StatusOK, map[string]any{"link": link})
 }
 
@@ -114,6 +118,7 @@ func (a *API) setLinkStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	a.decorateLinkMedia(link)
 	writeJSON(w, http.StatusOK, map[string]any{"link": link})
 }
 
@@ -171,4 +176,13 @@ func (a *API) linkQRCode(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "private, max-age=60")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(png)
+}
+
+// decorateLinkMedia 为链接内嵌的媒体补上带签名和过期时间的预览地址。
+func (a *API) decorateLinkMedia(links ...*model.Link) {
+	for _, l := range links {
+		if l != nil && l.Media != nil {
+			a.Media.Decorate(l.Media)
+		}
+	}
 }

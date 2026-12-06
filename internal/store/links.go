@@ -94,8 +94,6 @@ func scanLink(sc rowScanner) (*model.Link, error) {
 			SizeBytes: sizeBytes.Int64,
 			SHA256:    sha.String,
 		}
-		l.Media.PreviewURL = "/_media/" + l.Media.PublicID
-		l.Media.ThumbURL = "/_media/" + l.Media.PublicID + "/thumb"
 	}
 	return l, nil
 }

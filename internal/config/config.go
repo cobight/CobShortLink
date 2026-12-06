@@ -51,10 +51,14 @@ type Config struct {
 	MediaDir    string `json:"mediaDir"`
 	MaxUploadMB int    `json:"maxUploadMB"`
 	ThumbWidth  int    `json:"thumbWidth"`
-	GeoV4Path   string `json:"geoV4Path"`
-	GeoV6Path   string `json:"geoV6Path"`
-	LogLevel    string `json:"logLevel"`
-	LogFormat   string `json:"logFormat"`
+	// UploadLimitPerHour 是单个账号每小时最多成功上传的图片数；0 表示不限。
+	UploadLimitPerHour int `json:"uploadLimitPerHour"`
+	// MediaSigningKey 仅从环境变量读取，不进入配置文件或设置页，避免密钥泄漏。
+	MediaSigningKey string `json:"-"`
+	GeoV4Path       string `json:"geoV4Path"`
+	GeoV6Path       string `json:"geoV6Path"`
+	LogLevel        string `json:"logLevel"`
+	LogFormat       string `json:"logFormat"`
 
 	// 仅运行时字段（不参与序列化）：解析后的路径。
 	ConfigPath string `json:"-"`
@@ -87,6 +91,7 @@ func Default() *Config {
 		MediaDir:             "pic",
 		MaxUploadMB:          10,
 		ThumbWidth:           480,
+		UploadLimitPerHour:   5,
 		GeoV4Path:            "geo/ip2region_v4.xdb",
 		GeoV6Path:            "",
 		LogLevel:             "info",
@@ -258,6 +263,8 @@ func applyEnv(cfg *Config) {
 	cfg.MediaDir = envString("COB_SHORT_LINK_MEDIA_DIR", cfg.MediaDir)
 	cfg.MaxUploadMB = envInt("COB_SHORT_LINK_MAX_UPLOAD_MB", cfg.MaxUploadMB)
 	cfg.ThumbWidth = envInt("COB_SHORT_LINK_THUMB_WIDTH", cfg.ThumbWidth)
+	cfg.UploadLimitPerHour = envInt("COB_SHORT_LINK_UPLOAD_LIMIT_PER_HOUR", cfg.UploadLimitPerHour)
+	cfg.MediaSigningKey = envString("COB_SHORT_LINK_MEDIA_SIGNING_KEY", cfg.MediaSigningKey)
 	cfg.GeoV4Path = envString("COB_SHORT_LINK_GEO_V4_PATH", cfg.GeoV4Path)
 	cfg.GeoV6Path = envString("COB_SHORT_LINK_GEO_V6_PATH", cfg.GeoV6Path)
 	cfg.LogLevel = envString("COB_SHORT_LINK_LOG_LEVEL", cfg.LogLevel)
@@ -293,6 +300,12 @@ func (c *Config) Validate() error {
 	}
 	if c.ThumbWidth < 16 || c.ThumbWidth > 2048 {
 		return errors.New("thumbWidth 必须在 16 到 2048 之间")
+	}
+	if c.UploadLimitPerHour < 0 || c.UploadLimitPerHour > 1000 {
+		return errors.New("uploadLimitPerHour 必须在 0 到 1000 之间")
+	}
+	if c.MediaSigningKey != "" && len(c.MediaSigningKey) < 16 {
+		return errors.New("mediaSigningKey 至少需要 16 个字符")
 	}
 	if c.UnknownCountryPolicy != "allow" && c.UnknownCountryPolicy != "deny" {
 		return errors.New("unknownCountryPolicy 只能是 allow 或 deny")
