@@ -19,6 +19,8 @@ const filters = reactive({ action: '', keyword: '', domainId: null as number | n
 
 const detail = ref<LinkOperation | null>(null)
 const detailOpen = ref(false)
+const restoringId = ref(0)
+const exportingId = ref(0)
 
 interface Query {
   action?: string
@@ -153,14 +155,20 @@ const diffRows = computed<DiffRow[]>(() => {
 })
 
 async function exportCSV(op: LinkOperation) {
+  if (exportingId.value) return
+  exportingId.value = op.id
   try {
     await download(`/api/v1/link-operations/${op.id}/csv`)
   } catch (e) {
     ElMessage.error(e instanceof ApiError ? e.message : '导出失败')
+  } finally {
+    exportingId.value = 0
   }
 }
 
 async function restore(op: LinkOperation) {
+  if (restoringId.value) return
+  restoringId.value = op.id
   try {
     await ElMessageBox.confirm(
       `将按删除前快照重新创建 ${op.domainHost}/${op.code}。若短码已被占用，恢复会失败且不会覆盖现有链接。`,
@@ -173,6 +181,8 @@ async function restore(op: LinkOperation) {
     load()
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(e instanceof ApiError ? e.message : '恢复失败')
+  } finally {
+    restoringId.value = 0
   }
 }
 
@@ -233,10 +243,10 @@ onMounted(load)
           <template #default="{ row }">
             <div class="table-actions">
               <el-button size="small" text @click="openDetail(row)">详情</el-button>
-              <el-button v-if="row.action === 'create' && row.items?.length" size="small" text type="primary" @click="exportCSV(row)">
+              <el-button v-if="row.action === 'create' && row.items?.length" size="small" text type="primary" :loading="exportingId === row.id" @click="exportCSV(row)">
                 下载 CSV
               </el-button>
-              <el-button v-if="row.canRestore && canRestore" size="small" text type="warning" @click="restore(row)">尝试恢复</el-button>
+              <el-button v-if="row.canRestore && canRestore" size="small" text type="warning" :loading="restoringId === row.id" @click="restore(row)">尝试恢复</el-button>
               <el-tag v-else-if="row.action === 'delete' && row.restoredAt" size="small" type="success" effect="plain">已恢复</el-tag>
             </div>
           </template>
@@ -309,8 +319,8 @@ onMounted(load)
         </template>
       </template>
       <template #footer>
-        <el-button v-if="detail?.action === 'create' && detail.items?.length" @click="exportCSV(detail!)">下载 CSV</el-button>
-        <el-button v-if="detail?.canRestore && canRestore" type="warning" @click="restore(detail!)">尝试恢复</el-button>
+        <el-button v-if="detail?.action === 'create' && detail.items?.length" :loading="exportingId === detail?.id" @click="exportCSV(detail!)">下载 CSV</el-button>
+        <el-button v-if="detail?.canRestore && canRestore" type="warning" :loading="restoringId === detail?.id" @click="restore(detail!)">尝试恢复</el-button>
         <el-button type="primary" @click="detailOpen = false">关闭</el-button>
       </template>
     </el-dialog>

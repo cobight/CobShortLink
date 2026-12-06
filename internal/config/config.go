@@ -288,8 +288,11 @@ func (c *Config) Validate() error {
 	if c.CodeLength < 4 || c.CodeLength > 32 {
 		return errors.New("codeLength 必须在 4 到 32 之间")
 	}
-	if c.MaxUploadMB <= 0 {
-		return errors.New("maxUploadMB 必须大于 0")
+	if c.MaxUploadMB <= 0 || c.MaxUploadMB > 100 {
+		return errors.New("maxUploadMB 必须在 1 到 100 之间")
+	}
+	if c.ThumbWidth < 16 || c.ThumbWidth > 2048 {
+		return errors.New("thumbWidth 必须在 16 到 2048 之间")
 	}
 	if c.UnknownCountryPolicy != "allow" && c.UnknownCountryPolicy != "deny" {
 		return errors.New("unknownCountryPolicy 只能是 allow 或 deny")

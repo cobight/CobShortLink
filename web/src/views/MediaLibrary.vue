@@ -16,6 +16,7 @@ const page = ref(1)
 const pageSize = ref(40)
 const loading = ref(false)
 const uploading = ref(0)
+const busy = ref(false)
 const preview = ref<Media | null>(null)
 
 async function load() {
@@ -32,6 +33,10 @@ async function load() {
 }
 
 async function upload(files: File[]) {
+  if (uploading.value > 0) {
+    ElMessage.warning('正在上传，请等待当前批次完成')
+    return
+  }
   uploading.value += files.length
   let reused = 0
   for (const f of files) {
@@ -51,6 +56,8 @@ async function upload(files: File[]) {
 }
 
 async function remove(m: Media) {
+  if (busy.value) return
+  busy.value = true
   try {
     await ElMessageBox.confirm(`确定删除图片 ${m.publicId} 吗？被链接引用的图片需先解除引用。`, '删除图片', {
       type: 'warning',
@@ -62,10 +69,14 @@ async function remove(m: Media) {
     load()
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(e instanceof ApiError ? e.message : '删除失败')
+  } finally {
+    busy.value = false
   }
 }
 
 async function cleanup() {
+  if (busy.value) return
+  busy.value = true
   try {
     await ElMessageBox.confirm('将删除所有未被任何链接引用的图片及其文件，此操作不可恢复。', '清理未引用图片', {
       type: 'warning',
@@ -77,6 +88,8 @@ async function cleanup() {
     load()
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(e instanceof ApiError ? e.message : '清理失败')
+  } finally {
+    busy.value = false
   }
 }
 
@@ -105,11 +118,11 @@ onMounted(load)
         <h1 class="page-title">媒体库</h1>
         <p class="page-subtitle">上传后的图片可被图片类短链复用；相同内容按 SHA-256 去重。</p>
       </div>
-      <el-button v-if="canDelete" @click="cleanup"><el-icon><Delete /></el-icon>清理未引用</el-button>
+      <el-button v-if="canDelete" :loading="busy" @click="cleanup"><el-icon><Delete /></el-icon>清理未引用</el-button>
     </div>
 
     <div v-if="canWrite" class="card" style="margin-bottom: 18px">
-      <ImageDropZone @files="upload" />
+      <ImageDropZone :disabled="uploading > 0" @files="upload" />
       <div v-if="uploading" class="muted" style="margin-top: 10px">正在上传 {{ uploading }} 张图片…</div>
     </div>
 

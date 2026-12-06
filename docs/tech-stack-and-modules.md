@@ -433,12 +433,14 @@ ip2region 命中     → country=中国, code=CN
 
 ### 7.5 图片
 
-1. `LimitReader` 10MB → 边写边算 sha256（去重）。
-2. `DecodeConfig` 只收 png/jpeg/gif/webp，拒 SVG，像素 ≤ 50MP。
-3. 原子落盘 `<mediaDir>/YYYY/MM/DD/<uuid>.<ext>` + `<mediaDir>/thumbs/<uuid>.jpg`。
-4. 写 `media` 行，`public_id` 随机。
-5. 管理端预览 `/_media/{public_id}`（admin 端口，`<img>` 可直接用，不需要额外鉴权头）；公开面不暴露该路由。
-6. 删除先查引用；`cleanup` 手动触发。
+1. 仅 `media:write` 可上传；处理器内再校验一次权限，并要求 CSRF 标记与同源 Origin。
+2. `MaxBytesReader` + `maxUploadMB`（1-100）限制总大小；multipart 只把 1MB 放内存，其余落临时文件并在请求结束时清理。
+3. `DecodeConfig` 只收 png/jpeg/gif/webp，拒 SVG；像素 ≤ 50MP，单边 ≤ 12000，避免极端长条图撑爆缩略图内存。
+4. 解码与缩略图生成串行执行；缩略图最长边 ≤ 2048。
+5. 原子落盘 `<mediaDir>/YYYY/MM/DD/<uuid>.<ext>` + `<mediaDir>/thumbs/<uuid>.jpg`。
+6. 写 `media` 行，`public_id` 随机；并发相同图片撞唯一约束时回读已有记录复用。
+7. 管理端预览 `/_media/{public_id}`（admin 端口，`<img>` 可直接用，不需要额外鉴权头）；公开面不暴露该路由。
+8. 删除先查引用；`cleanup` 手动触发。
 
 ### 7.6 账号、角色与权限
 

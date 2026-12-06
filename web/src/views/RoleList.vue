@@ -11,6 +11,7 @@ const loading = ref(false)
 const dialogOpen = ref(false)
 const editing = ref<Role | null>(null)
 const saving = ref(false)
+const busy = ref(false)
 const error = ref('')
 
 const form = reactive({ code: '', name: '', description: '', permissions: [] as string[] })
@@ -51,6 +52,7 @@ function openEdit(r: Role) {
 }
 
 async function save() {
+  if (saving.value) return
   error.value = ''
   if (!form.name.trim()) {
     error.value = '角色名称不能为空'
@@ -87,6 +89,8 @@ async function save() {
 }
 
 async function remove(r: Role) {
+  if (busy.value) return
+  busy.value = true
   try {
     await ElMessageBox.confirm(`确定删除角色「${r.name}」吗？仍有用户使用时会被拒绝。`, '删除角色', {
       type: 'warning',
@@ -98,6 +102,8 @@ async function remove(r: Role) {
     load()
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(e instanceof ApiError ? e.message : '删除失败')
+  } finally {
+    busy.value = false
   }
 }
 

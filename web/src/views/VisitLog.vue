@@ -15,6 +15,8 @@ const total = ref(0)
 const page = ref(1)
 const pageSize = ref(20)
 const loading = ref(false)
+const exporting = ref(false)
+const clearing = ref(false)
 const range = ref<[Date, Date] | null>(null)
 const filters = reactive({ domainId: null as number | null, ip: '', country: '', result: '' })
 
@@ -83,6 +85,8 @@ function resultType(r: string) {
 }
 
 async function exportCSV() {
+  if (exporting.value) return
+  exporting.value = true
   try {
     const q: Record<string, unknown> = { ...query() }
     delete q.page
@@ -90,10 +94,14 @@ async function exportCSV() {
     await download('/api/v1/visits/export', q)
   } catch (e) {
     ElMessage.error(e instanceof ApiError ? e.message : '导出失败')
+  } finally {
+    exporting.value = false
   }
 }
 
 async function clear() {
+  if (clearing.value) return
+  clearing.value = true
   try {
     await ElMessageBox.confirm('将删除当前筛选范围内的访问日志，此操作不可恢复。', '清空访问日志', {
       type: 'warning',
@@ -108,6 +116,8 @@ async function clear() {
     load()
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(e instanceof ApiError ? e.message : '清空失败')
+  } finally {
+    clearing.value = false
   }
 }
 
@@ -122,8 +132,8 @@ onMounted(load)
         <p class="page-subtitle">记录每一次短链请求的 IP、来源、国家、UA 与结果；IP 为空时记为“未知”。</p>
       </div>
       <div style="display: flex; gap: 8px">
-        <el-button v-if="canExport" @click="exportCSV"><el-icon><Download /></el-icon>导出 CSV</el-button>
-        <el-button v-if="canClear" type="danger" plain @click="clear"><el-icon><Delete /></el-icon>清空</el-button>
+        <el-button v-if="canExport" :loading="exporting" @click="exportCSV"><el-icon><Download /></el-icon>导出 CSV</el-button>
+        <el-button v-if="canClear" type="danger" plain :loading="clearing" @click="clear"><el-icon><Delete /></el-icon>清空</el-button>
       </div>
     </div>
 

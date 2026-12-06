@@ -92,3 +92,23 @@ func TestPaths(t *testing.T) {
 		t.Fatalf("media path: %s", cfg.MediaPath())
 	}
 }
+
+// TestValidateUploadBounds 验证上传大小与缩略图宽度有明确上限，
+// 避免错误配置导致超大请求或内存占用。
+func TestValidateUploadBounds(t *testing.T) {
+	cfg := Default()
+	cfg.MaxUploadMB = 101
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("maxUploadMB 超过 100 应被拒绝")
+	}
+	cfg = Default()
+	cfg.ThumbWidth = 0
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("thumbWidth 小于 16 应被拒绝")
+	}
+	cfg = Default()
+	cfg.ThumbWidth = 2049
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("thumbWidth 超过 2048 应被拒绝")
+	}
+}

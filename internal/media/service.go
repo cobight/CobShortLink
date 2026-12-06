@@ -26,15 +26,21 @@ type Service struct {
 	Store *store.Store
 	Cfg   *config.Config
 	Root  string
+	// sem 串行化图片解码与缩略图生成，避免大图并发时内存峰值叠加。
+	sem chan struct{}
 }
 
 func New(st *store.Store, cfg *config.Config) *Service {
-	return &Service{Store: st, Cfg: cfg, Root: cfg.MediaPath()}
+	return &Service{Store: st, Cfg: cfg, Root: cfg.MediaPath(), sem: make(chan struct{}, 1)}
 }
 
 // Import 校验并持久化图片。返回值中的 bool 表示
 // 是否已存在完全相同文件。
 func (s *Service) Import(ctx context.Context, r io.Reader, actor int64) (*model.Media, bool, error) {
+	if s.sem != nil {
+		s.sem <- struct{}{}
+		defer func() { <-s.sem }()
+	}
 	max := int64(s.Cfg.MaxUploadMB) * 1024 * 1024
 	data, err := readAllLimit(r, max)
 	if err != nil {
@@ -93,6 +99,12 @@ func (s *Service) Import(ctx context.Context, r io.Reader, actor int64) (*model.
 	if err := s.Store.CreateMedia(ctx, m); err != nil {
 		os.Remove(abs)
 		os.Remove(thumbAbs)
+		// 并发上传相同图片时可能同时通过 SHA 查询，后写入者会撞唯一约束；
+		// 此时回读已有记录并复用，避免把可恢复的冲突暴露成 500。
+		if existing, gerr := s.Store.GetMediaBySHA(ctx, sha); gerr == nil {
+			s.decorate(existing)
+			return existing, true, nil
+		}
 		return nil, false, err
 	}
 	s.decorate(m)

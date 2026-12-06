@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/cobight/CobShortLink/internal/auth"
 	"github.com/cobight/CobShortLink/internal/model"
 )
 
@@ -20,11 +21,29 @@ func (a *API) listMedia(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *API) uploadMedia(w http.ResponseWriter, r *http.Request) {
+	// 路由层已声明 media:write；处理器再校验一次，防止未来改路由时漏掉权限。
+	p := principalFrom(r)
+	if p == nil {
+		writeError(w, model.ErrUnauthorized)
+		return
+	}
+	if !p.Can(auth.PermMediaWrite) {
+		writeError(w, model.ErrForbidden)
+		return
+	}
 	maxBytes := int64(a.Cfg.MaxUploadMB)*1024*1024 + 1024*1024
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
-	if err := r.ParseMultipartForm(maxBytes); err != nil {
+	// 只把 1MB 放内存，其余落临时文件；MaxBytesReader 仍限制总大小。
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
 		writeError(w, model.NewError("invalid_image", "上传内容超过限制或格式不正确"))
 		return
+	}
+	if r.MultipartForm != nil {
+		// 请求结束后清理临时文件，避免 /tmp 被未清理的上传占满。
+		defer r.MultipartForm.RemoveAll()
 	}
 	file, _, err := r.FormFile("file")
 	if err != nil {

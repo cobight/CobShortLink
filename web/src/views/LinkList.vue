@@ -24,6 +24,7 @@ const filters = reactive({ domainId: null as number | null, keyword: '', status:
 const dialogOpen = ref(false)
 const editing = ref<Link | null>(null)
 const qrLink = ref<Link | null>(null)
+const actionBusy = ref(false)
 
 async function load() {
   loading.value = true
@@ -82,16 +83,22 @@ async function copy(text: string) {
 }
 
 async function toggle(link: Link) {
+  if (actionBusy.value) return
+  actionBusy.value = true
   try {
     await api.post(`/api/v1/links/${link.id}/status`, { status: link.status === 1 ? 0 : 1 })
     ElMessage.success(link.status === 1 ? '链接已停用' : '链接已启用')
     load()
   } catch (e) {
     ElMessage.error(e instanceof ApiError ? e.message : '操作失败')
+  } finally {
+    actionBusy.value = false
   }
 }
 
 async function remove(link: Link) {
+  if (actionBusy.value) return
+  actionBusy.value = true
   try {
     await ElMessageBox.confirm(`确定删除短链 ${link.shortUrl} 吗？删除后访问将返回 404，可在「操作记录」中尝试恢复；若短码已被重新占用则无法恢复。`, '删除链接', {
       type: 'warning',
@@ -103,6 +110,8 @@ async function remove(link: Link) {
     load()
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(e instanceof ApiError ? e.message : '删除失败')
+  } finally {
+    actionBusy.value = false
   }
 }
 

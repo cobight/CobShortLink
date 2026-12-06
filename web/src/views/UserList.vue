@@ -18,6 +18,7 @@ const createOpen = ref(false)
 const editOpen = ref(false)
 const editing = ref<User | null>(null)
 const saving = ref(false)
+const busy = ref(false)
 const error = ref('')
 const tempPassword = ref('')
 const tempOpen = ref(false)
@@ -62,6 +63,7 @@ function openCreate() {
 }
 
 async function create() {
+  if (saving.value) return
   error.value = ''
   if (!createForm.username.trim()) {
     error.value = '请输入用户名'
@@ -101,7 +103,7 @@ function openEdit(u: User) {
 }
 
 async function saveEdit() {
-  if (!editing.value) return
+  if (!editing.value || saving.value) return
   error.value = ''
   saving.value = true
   try {
@@ -121,6 +123,8 @@ async function saveEdit() {
 }
 
 async function resetPassword(u: User) {
+  if (busy.value) return
+  busy.value = true
   try {
     await ElMessageBox.confirm(`将为 ${u.username} 生成新的临时密码，其所有会话将立即失效。`, '重置密码', {
       type: 'warning',
@@ -133,16 +137,22 @@ async function resetPassword(u: User) {
     load()
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(e instanceof ApiError ? e.message : '重置失败')
+  } finally {
+    busy.value = false
   }
 }
 
 async function toggleStatus(u: User) {
+  if (busy.value) return
+  busy.value = true
   try {
     await api.patch(`/api/v1/users/${u.id}`, { status: u.status === 1 ? 0 : 1 })
     ElMessage.success(u.status === 1 ? '已停用' : '已启用')
     load()
   } catch (e) {
     ElMessage.error(e instanceof ApiError ? e.message : '操作失败')
+  } finally {
+    busy.value = false
   }
 }
 

@@ -84,6 +84,7 @@ function onSelectMedia(m: Media) {
 }
 
 async function submit() {
+  if (saving.value) return
   error.value = ''
   if (!state.domainId) {
     error.value = '请选择短链域名'

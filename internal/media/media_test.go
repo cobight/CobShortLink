@@ -43,6 +43,19 @@ func TestInspect(t *testing.T) {
 	}
 }
 
+// TestInspectRejectsExtremeDimension 验证极端长条图会被拒绝，
+// 避免缩略图生成时按原始高度分配超大内存。
+func TestInspectRejectsExtremeDimension(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 1, maxDimension+1))
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Inspect(buf.Bytes()); err == nil {
+		t.Fatal("单边超限的图片必须被拒绝")
+	}
+}
+
 func TestMakeThumb(t *testing.T) {
 	img, err := decode(pngBytes(t))
 	if err != nil {
@@ -58,6 +71,22 @@ func TestMakeThumb(t *testing.T) {
 	}
 	if cfg.Width != 4 || cfg.Height != 3 {
 		t.Fatalf("thumb size %dx%d", cfg.Width, cfg.Height)
+	}
+}
+
+// TestMakeThumbTall 验证极端长条图的缩略图高度受上限约束。
+func TestMakeThumbTall(t *testing.T) {
+	img := image.NewRGBA(image.Rect(0, 0, 10, 5000))
+	out, err := makeThumb(img, 480, 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(out))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Height > 2048 || cfg.Width > 480 {
+		t.Fatalf("缩略图尺寸超限: %dx%d", cfg.Width, cfg.Height)
 	}
 }
 

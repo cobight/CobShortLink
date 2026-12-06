@@ -13,7 +13,12 @@ import (
 	_ "golang.org/x/image/webp"
 )
 
-const maxPixels = 50_000_000
+const (
+	maxPixels = 50_000_000
+	// maxDimension 限制单边尺寸，避免 1x50000000 这类极端长条图
+	// 在生成缩略图时占满内存。
+	maxDimension = 12_000
+)
 
 // Inspect 校验图片字节并返回尺寸。拒绝 SVG，因为
 // 同源提供时它可能携带脚本。
@@ -29,6 +34,9 @@ func Inspect(data []byte) (format string, cfg image.Config, err error) {
 	}
 	if cfg.Width <= 0 || cfg.Height <= 0 {
 		return "", image.Config{}, fmt.Errorf("图片尺寸无效")
+	}
+	if cfg.Width > maxDimension || cfg.Height > maxDimension {
+		return "", image.Config{}, fmt.Errorf("图片单边尺寸超过上限")
 	}
 	if int64(cfg.Width)*int64(cfg.Height) > maxPixels {
 		return "", image.Config{}, fmt.Errorf("图片像素数超过上限")

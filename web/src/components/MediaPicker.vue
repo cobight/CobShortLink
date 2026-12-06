@@ -26,6 +26,10 @@ async function load() {
 }
 
 async function upload(files: File[]) {
+  if (uploading.value > 0) {
+    ElMessage.warning('正在上传，请等待当前批次完成')
+    return
+  }
   uploading.value = files.length
   for (const file of files) {
     try {
@@ -59,7 +63,7 @@ watch(
 
 <template>
   <el-dialog :model-value="modelValue" title="选择图片" width="900px" top="6vh" @update:model-value="emit('update:modelValue', $event)">
-    <ImageDropZone @files="upload" />
+    <ImageDropZone :disabled="uploading > 0" @files="upload" />
     <div v-if="uploading" class="muted" style="margin-top: 10px">正在上传 {{ uploading }} 张图片…</div>
     <div v-loading="loading" style="margin-top: 18px; min-height: 160px">
       <div v-if="!items.length" class="empty-hint">媒体库还没有图片，先上传一张吧。</div>

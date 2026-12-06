@@ -13,6 +13,7 @@ const error = ref('')
 const form = reactive({ username: '', password: '' })
 
 async function submit() {
+  if (loading.value) return
   if (!form.username || !form.password) {
     error.value = '请输入用户名和密码'
     return

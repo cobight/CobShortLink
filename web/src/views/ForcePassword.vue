@@ -12,6 +12,7 @@ const error = ref('')
 const form = reactive({ oldPassword: '', newPassword: '', confirm: '' })
 
 async function submit() {
+  if (loading.value) return
   error.value = ''
   if (!form.oldPassword || !form.newPassword) {
     error.value = '请填写当前密码与新密码'

@@ -13,6 +13,7 @@ const loading = ref(false)
 const dialogOpen = ref(false)
 const editing = ref<Domain | null>(null)
 const saving = ref(false)
+const busy = ref(false)
 const error = ref('')
 const state: any = reactive({ host: '', baseUrl: '', name: '', status: 1 })
 
@@ -43,6 +44,7 @@ function openEdit(d: Domain) {
 }
 
 async function save() {
+  if (saving.value) return
   error.value = ''
   if (!state.host.trim() || !state.baseUrl.trim()) {
     error.value = '域名与 baseUrl 不能为空'
@@ -64,16 +66,22 @@ async function save() {
 }
 
 async function setDefault(d: Domain) {
+  if (busy.value) return
+  busy.value = true
   try {
     await api.post(`/api/v1/domains/${d.id}/default`)
     ElMessage.success('已设为默认域名')
     load()
   } catch (e) {
     ElMessage.error(e instanceof ApiError ? e.message : '操作失败')
+  } finally {
+    busy.value = false
   }
 }
 
 async function remove(d: Domain) {
+  if (busy.value) return
+  busy.value = true
   try {
     await ElMessageBox.prompt(`该操作不可恢复。如确认删除，请输入域名 ${d.host}：`, '删除域名', {
       type: 'warning',
@@ -86,6 +94,8 @@ async function remove(d: Domain) {
     load()
   } catch (e: any) {
     if (e !== 'cancel' && e !== 'close') ElMessage.error(e instanceof ApiError ? e.message : '删除失败')
+  } finally {
+    busy.value = false
   }
 }
 
