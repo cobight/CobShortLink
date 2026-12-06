@@ -35,6 +35,37 @@ jobs:
           ref: ${{ github.event.inputs.tag || github.ref }}
           persist-credentials: false
 
+      # 在构建前检查 Kuboard 配置是否完整，避免构建完才发现 Secret/Variable 缺失。
+      - name: Validate Kuboard config
+        if: ${{ vars.KUBOARD_CD_URL != '' }}
+        env:
+          KUBOARD_CD_URL: ${{ vars.KUBOARD_CD_URL }}
+          KUBOARD_ACCESS_KEY: ${{ secrets.KUBOARD_ACCESS_KEY }}
+          KUBOARD_CLUSTER: ${{ vars.KUBOARD_CLUSTER }}
+          KUBOARD_NAMESPACE: ${{ vars.KUBOARD_NAMESPACE }}
+          KUBOARD_DEPLOYMENT: ${{ vars.KUBOARD_DEPLOYMENT }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in KUBOARD_CD_URL KUBOARD_ACCESS_KEY KUBOARD_CLUSTER KUBOARD_NAMESPACE KUBOARD_DEPLOYMENT; do
+            if [ -z "$(printenv "$name" || true)" ]; then
+              missing+=("$name")
+            fi
+          done
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::Kuboard 配置不完整，缺少：${missing[*]}"
+            echo "请在 Settings → Secrets and variables → Actions 中补齐后重试。"
+            exit 1
+          fi
+          case "$KUBOARD_CD_URL" in
+            http://*|https://*) ;;
+            *)
+              echo "::error::KUBOARD_CD_URL 必须以 http:// 或 https:// 开头"
+              exit 1
+              ;;
+          esac
+          echo "Kuboard 配置检查通过：${KUBOARD_NAMESPACE}/${KUBOARD_DEPLOYMENT}"
+
       - name: Resolve version
         id: version
         env:
