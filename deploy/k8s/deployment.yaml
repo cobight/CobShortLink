@@ -66,7 +66,7 @@ spec:
       # 或改用 local PV。
       initContainers:
         - name: prepare-host-dirs
-          image: ghcr.io/cobight/cob-short-link:0.0.10
+          image: ghcr.io/cobight/cob-short-link:0.0.11
           command:
             - /bin/sh
             - -c
@@ -83,8 +83,8 @@ spec:
       containers:
         - name: cob-short-link
           # 镜像由 v* 标签的 Build and Push Image workflow 推送；
-          # 当前版本使用 v0.0.10 对应的镜像标签 0.0.10。
-          image: ghcr.io/cobight/cob-short-link:0.0.10
+          # 当前版本使用 v0.0.11 对应的镜像标签 0.0.11。
+          image: ghcr.io/cobight/cob-short-link:0.0.11
           imagePullPolicy: IfNotPresent
           ports:
             - name: admin
