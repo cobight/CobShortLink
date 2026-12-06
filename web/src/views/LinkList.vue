@@ -128,7 +128,7 @@ onMounted(load)
     <div class="page-header">
       <div>
         <h1 class="page-title">链接</h1>
-        <p class="page-subtitle">按域名管理短链；同一短码可在不同域名下重复使用。</p>
+        <p class="page-subtitle">只显示当前账号创建的链接；同一短码可在不同域名下重复使用。</p>
       </div>
       <el-button v-if="canWrite" type="primary" @click="openCreate"><el-icon><Plus /></el-icon>新建链接</el-button>
     </div>

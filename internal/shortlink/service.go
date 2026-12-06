@@ -181,7 +181,7 @@ func (s *Service) Create(ctx context.Context, in Input, actor *model.User) (*Bat
 }
 
 func (s *Service) Update(ctx context.Context, id int64, in Input, actor *model.User) (*model.Link, error) {
-	current, err := s.Store.GetLink(ctx, id)
+	current, err := s.Store.GetLinkForUser(ctx, id, actorIDValue(actor))
 	if err != nil {
 		return nil, err
 	}
@@ -389,19 +389,20 @@ func (s *Service) conflictsAdminPath(code string) bool {
 	return admin != "" && strings.EqualFold(code, admin)
 }
 
-func (s *Service) Get(ctx context.Context, id int64) (*model.Link, error) {
-	return s.Store.GetLink(ctx, id)
+// GetForUser 只返回当前账号创建的链接。
+func (s *Service) GetForUser(ctx context.Context, id, ownerID int64) (*model.Link, error) {
+	return s.Store.GetLinkForUser(ctx, id, ownerID)
 }
 
-func (s *Service) List(ctx context.Context, domainID int64, keyword, status, mode string, page, pageSize int) ([]*model.Link, int64, error) {
-	return s.Store.ListLinks(ctx, domainID, keyword, status, mode, page, pageSize)
+func (s *Service) List(ctx context.Context, ownerID, domainID int64, keyword, status, mode string, page, pageSize int) ([]*model.Link, int64, error) {
+	return s.Store.ListLinks(ctx, ownerID, domainID, keyword, status, mode, page, pageSize)
 }
 
 func (s *Service) SetStatus(ctx context.Context, id int64, status int, actor *model.User) (*model.Link, error) {
 	if status != 0 {
 		status = 1
 	}
-	current, err := s.Store.GetLink(ctx, id)
+	current, err := s.Store.GetLinkForUser(ctx, id, actorIDValue(actor))
 	if err != nil {
 		return nil, err
 	}
@@ -432,7 +433,7 @@ func (s *Service) SetStatus(ctx context.Context, id int64, status int, actor *mo
 }
 
 func (s *Service) Delete(ctx context.Context, id int64, actor *model.User) error {
-	current, err := s.Store.GetLink(ctx, id)
+	current, err := s.Store.GetLinkForUser(ctx, id, actorIDValue(actor))
 	if err != nil {
 		return err
 	}
@@ -539,11 +540,19 @@ func (s *Service) Resolve(ctx context.Context, domainID int64, code string) (*mo
 	return l, nil
 }
 
-func (s *Service) Stats(ctx context.Context, id int64) (*store.LinkStats, error) {
-	if _, err := s.Store.GetLink(ctx, id); err != nil {
+func (s *Service) Stats(ctx context.Context, id, ownerID int64) (*store.LinkStats, error) {
+	if _, err := s.Store.GetLinkForUser(ctx, id, ownerID); err != nil {
 		return nil, err
 	}
 	return s.Store.LinkStats(ctx, id)
+}
+
+// actorIDValue 返回操作者 ID；缺失时返回 0，用于查询不到任何归属数据。
+func actorIDValue(u *model.User) int64 {
+	if u == nil {
+		return 0
+	}
+	return u.ID
 }
 
 func newOperation(action string, actor *model.User) *model.LinkOperation {

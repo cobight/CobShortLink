@@ -106,6 +106,15 @@ func (s *Store) GetLink(ctx context.Context, id int64) (*model.Link, error) {
 	return l, nil
 }
 
+// GetLinkForUser 只在链接由指定用户创建时返回记录。
+func (s *Store) GetLinkForUser(ctx context.Context, id, ownerID int64) (*model.Link, error) {
+	l, err := scanLink(s.db.QueryRowContext(ctx, linkSelect+` WHERE l.id = ? AND l.created_by = ?`, id, ownerID))
+	if err != nil {
+		return nil, translate(err)
+	}
+	return l, nil
+}
+
 func (s *Store) GetLinkByCode(ctx context.Context, domainID int64, code string) (*model.Link, error) {
 	l, err := scanLink(s.db.QueryRowContext(ctx, linkSelect+` WHERE l.domain_id = ? AND l.code = ?`, domainID, code))
 	if err != nil {
@@ -114,9 +123,13 @@ func (s *Store) GetLinkByCode(ctx context.Context, domainID int64, code string) 
 	return l, nil
 }
 
-func (s *Store) ListLinks(ctx context.Context, domainID int64, keyword, status, mode string, page, pageSize int) ([]*model.Link, int64, error) {
+func (s *Store) ListLinks(ctx context.Context, ownerID, domainID int64, keyword, status, mode string, page, pageSize int) ([]*model.Link, int64, error) {
 	where := []string{"1=1"}
 	args := []any{}
+	if ownerID > 0 {
+		where = append(where, "l.created_by = ?")
+		args = append(args, ownerID)
+	}
 	if domainID > 0 {
 		where = append(where, "l.domain_id = ?")
 		args = append(args, domainID)

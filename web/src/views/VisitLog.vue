@@ -129,7 +129,7 @@ onMounted(load)
     <div class="page-header">
       <div>
         <h1 class="page-title">访问日志</h1>
-        <p class="page-subtitle">记录每一次短链请求的 IP、来源、国家、UA 与结果；IP 为空时记为“未知”。</p>
+        <p class="page-subtitle">只显示当前账号创建的链接的访问记录；IP 为空时记为“未知”。</p>
       </div>
       <div style="display: flex; gap: 8px">
         <el-button v-if="canExport" :loading="exporting" @click="exportCSV"><el-icon><Download /></el-icon>导出 CSV</el-button>

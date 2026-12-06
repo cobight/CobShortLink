@@ -14,7 +14,8 @@ func (a *API) listLinks(w http.ResponseWriter, r *http.Request) {
 	page := queryInt(r, "page", 1)
 	size := queryInt(r, "pageSize", 20)
 	domainID := queryInt64(r, "domainId", 0)
-	items, total, err := a.Links.List(r.Context(), domainID, q.Get("keyword"), q.Get("status"), q.Get("mode"), page, size)
+	actor := currentUser(r)
+	items, total, err := a.Links.List(r.Context(), actor.ID, domainID, q.Get("keyword"), q.Get("status"), q.Get("mode"), page, size)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -54,7 +55,7 @@ func (a *API) getLink(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	link, err := a.Links.Get(r.Context(), id)
+	link, err := a.Links.GetForUser(r.Context(), id, currentUser(r).ID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -140,7 +141,7 @@ func (a *API) linkStats(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	stats, err := a.Links.Stats(r.Context(), id)
+	stats, err := a.Links.Stats(r.Context(), id, currentUser(r).ID)
 	if err != nil {
 		writeError(w, err)
 		return
@@ -154,7 +155,7 @@ func (a *API) linkQRCode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	link, err := a.Links.Get(r.Context(), id)
+	link, err := a.Links.GetForUser(r.Context(), id, currentUser(r).ID)
 	if err != nil {
 		writeError(w, err)
 		return

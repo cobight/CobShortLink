@@ -14,6 +14,7 @@ import (
 func visitFilter(r *http.Request) store.VisitFilter {
 	q := r.URL.Query()
 	return store.VisitFilter{
+		OwnerID:  currentUser(r).ID,
 		DomainID: queryInt64(r, "domainId", 0),
 		LinkID:   queryInt64(r, "linkId", 0),
 		IP:       q.Get("ip"),

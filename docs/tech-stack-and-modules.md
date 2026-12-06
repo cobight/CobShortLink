@@ -376,6 +376,7 @@ CREATE INDEX IF NOT EXISTS idx_visits_country     ON visits(country_code);
 | `GET` | `/server/status` | `settings:read` |
 
 - `POST /links` 支持 `codeLength`（4-32，默认取配置 `codeLength`）与 `count`（1-100）。`count > 1` 时不能指定 `code`，整批链接与操作记录在同一事务内写入。
+- 链接列表、详情、统计、二维码以及访问日志均按 `links.created_by` 隔离；没有创建链接的角色（如 viewer）列表为空。
 - 批量创建合并为一条操作记录，明细保存在 `items`；CSV 导出使用创建时的快照，不受后续删除影响。
 - 单条删除会保存完整快照。恢复时重新校验域名、图片和短码；短码已被占用或记录已恢复过会明确拒绝，不覆盖现有数据。
 

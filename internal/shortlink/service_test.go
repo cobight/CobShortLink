@@ -236,6 +236,53 @@ func TestUpdateOperationLog(t *testing.T) {
 
 func intPtr(v int) *int { return &v }
 
+// TestLinkOwnershipIsolation 验证链接查询与变更都按创建人隔离。
+func TestLinkOwnershipIsolation(t *testing.T) {
+	ctx := context.Background()
+	svc, domain, actorA := newTestService(t)
+	role, err := svc.Store.GetRoleByCode(ctx, "tester")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actorB := &model.User{Username: "owner-b", PasswordHash: "x", DisplayName: "B", RoleID: role.ID, Status: 1}
+	if err := svc.Store.CreateUser(ctx, actorB); err != nil {
+		t.Fatal(err)
+	}
+
+	resA, err := svc.Create(ctx, Input{DomainID: domain.ID, Mode: model.LinkModeRedirect, TargetURL: "https://a.example"}, actorA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resB, err := svc.Create(ctx, Input{DomainID: domain.ID, Mode: model.LinkModeRedirect, TargetURL: "https://b.example"}, actorB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	linkA, linkB := resA.Links[0], resB.Links[0]
+
+	items, total, err := svc.List(ctx, actorA.ID, domain.ID, "", "", "", 1, 10)
+	if err != nil || total != 1 || len(items) != 1 || items[0].ID != linkA.ID {
+		t.Fatalf("A 列表 total=%d items=%d err=%v", total, len(items), err)
+	}
+	if _, err := svc.GetForUser(ctx, linkB.ID, actorA.ID); err == nil {
+		t.Fatal("A 不应读取 B 的链接")
+	}
+	if _, err := svc.Update(ctx, linkB.ID, Input{DomainID: domain.ID, Mode: model.LinkModeRedirect, TargetURL: "https://x.example"}, actorA); err == nil {
+		t.Fatal("A 不应修改 B 的链接")
+	}
+	if _, err := svc.SetStatus(ctx, linkB.ID, 0, actorA); err == nil {
+		t.Fatal("A 不应启停 B 的链接")
+	}
+	if err := svc.Delete(ctx, linkB.ID, actorA); err == nil {
+		t.Fatal("A 不应删除 B 的链接")
+	}
+	if _, err := svc.Stats(ctx, linkB.ID, actorA.ID); err == nil {
+		t.Fatal("A 不应查看 B 的链接统计")
+	}
+	if _, err := svc.GetForUser(ctx, linkB.ID, actorB.ID); err != nil {
+		t.Fatalf("B 应能读取自己的链接: %v", err)
+	}
+}
+
 // TestImageMediaOwnership 验证图片链接只能引用当前账号关联的媒体。
 func TestImageMediaOwnership(t *testing.T) {
 	ctx := context.Background()

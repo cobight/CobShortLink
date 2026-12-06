@@ -8,6 +8,7 @@ import (
 )
 
 type VisitFilter struct {
+	OwnerID  int64
 	DomainID int64
 	LinkID   int64
 	IP       string
@@ -79,6 +80,10 @@ func (s *Store) insertVisitsSkippingOrphans(ctx context.Context, visits []*model
 func (f VisitFilter) where() (string, []any) {
 	where := []string{"1=1"}
 	args := []any{}
+	if f.OwnerID > 0 {
+		where = append(where, "v.link_id IN (SELECT id FROM links WHERE created_by = ?)")
+		args = append(args, f.OwnerID)
+	}
 	if f.DomainID > 0 {
 		where = append(where, "v.domain_id = ?")
 		args = append(args, f.DomainID)
@@ -174,7 +179,8 @@ func (s *Store) ExportVisits(ctx context.Context, f VisitFilter, limit int) ([]*
 
 func (s *Store) ClearVisits(ctx context.Context, f VisitFilter) (int64, error) {
 	clause, args := f.where()
-	res, err := s.db.ExecContext(ctx, `DELETE FROM visits`+clause, args...)
+	// where() 使用 v 别名，删除时用子查询保持条件一致。
+	res, err := s.db.ExecContext(ctx, `DELETE FROM visits WHERE id IN (SELECT v.id FROM visits v`+clause+`)`, args...)
 	if err != nil {
 		return 0, translate(err)
 	}

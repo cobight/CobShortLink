@@ -207,6 +207,55 @@ func TestMediaUniqueness(t *testing.T) {
 	}
 }
 
+// TestVisitOwnerFilter 验证访问日志查询与清空按链接创建人隔离。
+func TestVisitOwnerFilter(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	role := &model.Role{Code: "visit_owner", Name: "访问所有者"}
+	if err := st.CreateRole(ctx, role); err != nil {
+		t.Fatal(err)
+	}
+	a := &model.User{Username: "visit-a", PasswordHash: "x", RoleID: role.ID, Status: 1}
+	b := &model.User{Username: "visit-b", PasswordHash: "x", RoleID: role.ID, Status: 1}
+	if err := st.CreateUser(ctx, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateUser(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	d := &model.Domain{Host: "visit.test", BaseURL: "https://visit.test", Status: 1}
+	if err := st.CreateDomain(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	linkA := &model.Link{DomainID: d.ID, Code: "a", Mode: "redirect", TargetURL: "https://a.example", Status: 1, CreatedBy: &a.ID}
+	linkB := &model.Link{DomainID: d.ID, Code: "b", Mode: "redirect", TargetURL: "https://b.example", Status: 1, CreatedBy: &b.ID}
+	if err := st.CreateLink(ctx, linkA); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateLink(ctx, linkB); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertVisits(ctx, []*model.Visit{
+		{LinkID: linkA.ID, DomainID: d.ID, VisitedAt: 10, Result: "hit", StatusCode: 302},
+		{LinkID: linkB.ID, DomainID: d.ID, VisitedAt: 11, Result: "hit", StatusCode: 302},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	items, total, err := st.ListVisits(ctx, VisitFilter{OwnerID: a.ID, Page: 1, PageSize: 10})
+	if err != nil || total != 1 || len(items) != 1 || items[0].LinkID != linkA.ID {
+		t.Fatalf("A 访问日志 total=%d items=%d err=%v", total, len(items), err)
+	}
+	n, err := st.ClearVisits(ctx, VisitFilter{OwnerID: a.ID})
+	if err != nil || n != 1 {
+		t.Fatalf("清空 A 访问日志 removed=%d err=%v", n, err)
+	}
+	_, totalB, err := st.ListVisits(ctx, VisitFilter{OwnerID: b.ID, Page: 1, PageSize: 10})
+	if err != nil || totalB != 1 {
+		t.Fatalf("B 访问日志应保留 total=%d err=%v", totalB, err)
+	}
+}
+
 // TestMigrationBackfillsUserMedia 验证升级时会把已有图片的 created_by 回填为关联。
 func TestMigrationBackfillsUserMedia(t *testing.T) {
 	st := newTestStore(t)
