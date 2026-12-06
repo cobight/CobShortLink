@@ -104,18 +104,30 @@ spec:
               mountPath: /app/config
             - name: data
               mountPath: /app/data
+          # 启动阶段最多等 60 秒，避免数据库迁移较慢时被 liveness 误杀。
+          startupProbe:
+            httpGet:
+              path: /healthz
+              port: admin
+            periodSeconds: 2
+            failureThreshold: 30
           readinessProbe:
             httpGet:
               path: /readyz
               port: admin
             initialDelaySeconds: 5
             periodSeconds: 10
+            # /readyz 内部最多等待 DB 2 秒，探针超时必须更长。
+            timeoutSeconds: 3
+            failureThreshold: 3
           livenessProbe:
             httpGet:
               path: /healthz
               port: admin
             initialDelaySeconds: 10
             periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
           resources:
             requests:
               cpu: 50m
