@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
+import { appVersionState } from '@/utils/appVersion'
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -110,7 +111,12 @@ async function onLogout() {
           </el-menu-item>
         </template>
       </el-menu>
-      <div class="sidebar-footer">v1 · 单机部署</div>
+      <div
+        class="sidebar-footer"
+        :title="'构建标识：' + (appVersionState.buildId || 'dev')"
+      >
+        {{ appVersionState.version }} · 单机部署
+      </div>
     </el-aside>
 
     <el-container>

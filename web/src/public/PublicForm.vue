@@ -17,6 +17,7 @@ import {
 } from '@/api/publicForms'
 import type { FormSchema, PublicFormPayload, PublicFormSubmission } from '@/types'
 import { formatUnixTime } from '@/utils/format'
+import { appVersionState } from '@/utils/appVersion'
 import {
   buildSubmissionData,
   buildVantRules,
@@ -816,9 +817,10 @@ onMounted(() => {
 <template>
   <div class="public-page">
     <div class="public-shell">
-      <div class="public-brand">
+      <div class="public-brand" :title="'构建标识：' + (appVersionState.buildId || 'dev')">
         <span class="public-brand-mark">C</span>
         <span>CobShortLink 表单</span>
+        <span class="public-version">{{ appVersionState.version }}</span>
       </div>
 
       <div v-if="loading" class="state-card" aria-live="polite">

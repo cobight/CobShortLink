@@ -14,6 +14,7 @@ import (
 
 	"github.com/cobight/CobShortLink/internal/auth"
 	"github.com/cobight/CobShortLink/internal/bootstrap"
+	"github.com/cobight/CobShortLink/internal/buildinfo"
 	"github.com/cobight/CobShortLink/internal/config"
 	"github.com/cobight/CobShortLink/internal/domain"
 	"github.com/cobight/CobShortLink/internal/form"
@@ -27,9 +28,12 @@ import (
 )
 
 var version = "dev"
+var commit = ""
+var buildTime = ""
 
 func main() {
 	started := time.Now()
+	build := buildinfo.Resolve(version, commit, buildTime)
 	cfg, err := config.Load(os.Args)
 	if err != nil {
 		slog.Error("加载配置失败", "error", err)
@@ -108,10 +112,15 @@ func main() {
 		Geo:            loc,
 		Extractor:      extractor,
 		Log:            log,
-		Version:        version,
+		Version:        build.Version,
+		BuildID:        build.BuildID,
+		BuildTime:      build.BuildTime,
 		StartedAt:      started,
 		InsecureNoAuth: insecure,
-		SPA:            httpapi.NewSPA(cfg.AdminPath),
+		SPA: httpapi.NewSPA(cfg.AdminPath, httpapi.SPABuildInfo{
+			Version: build.Version,
+			BuildID: build.BuildID,
+		}),
 	}
 
 	shortSrv := &redirect.Server{
@@ -151,13 +160,13 @@ func main() {
 
 	errCh := make(chan error, 2)
 	go func() {
-		log.Info("管理后台已启动", "addr", cfg.AdminAddr, "version", version)
+		log.Info("管理后台已启动", "addr", cfg.AdminAddr, "version", build.Version, "buildId", build.BuildID)
 		if err := adminServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
 	}()
 	go func() {
-		log.Info("短链服务已启动", "addr", cfg.ShortAddr, "version", version)
+		log.Info("短链服务已启动", "addr", cfg.ShortAddr, "version", build.Version, "buildId", build.BuildID)
 		if err := shortServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}

@@ -5,6 +5,8 @@ import { api } from '@/api'
 export interface ServerStatus {
   status: string
   version: string
+  buildId?: string
+  buildTime?: string
   startedAt: number
   uptimeSec: number
   dbReady: boolean

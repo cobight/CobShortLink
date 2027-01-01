@@ -17,7 +17,9 @@ func (a *API) serverStatus(w http.ResponseWriter, r *http.Request) {
 	dbOK := a.Store.Ping(r.Context()) == nil
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":    "ok",
-		"version":   a.Version,
+		"version":   a.appVersion(),
+		"buildId":   a.appBuildID(),
+		"buildTime": a.BuildTime,
 		"startedAt": a.StartedAt.Unix(),
 		"uptimeSec": int64(time.Since(a.StartedAt).Seconds()),
 		"dbReady":   dbOK,

@@ -1,6 +1,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { appBasePath } from '@/api'
 import { useAuthStore } from '@/stores/auth'
+import { isChunkLoadError, recoverFromChunkLoadFailure } from '@/utils/chunkRecovery'
 
 const router = createRouter({
   history: createWebHistory(appBasePath()),
@@ -61,6 +62,11 @@ router.beforeEach(async (to) => {
     return { path: '/403' }
   }
   return true
+})
+
+// 路由懒加载 chunk 失败时尝试刷新一次恢复；冷却窗口防止循环刷新。
+router.onError((error) => {
+  if (isChunkLoadError(error)) recoverFromChunkLoadFailure()
 })
 
 export default router

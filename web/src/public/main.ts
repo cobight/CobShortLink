@@ -22,8 +22,10 @@ import {
 import formCreateMobile from '@form-create/vant'
 import 'vant/lib/index.css'
 import './public.css'
+import { ensureAppVersion } from '@/utils/appVersion'
 import PublicForm from './PublicForm.vue'
 
+void ensureAppVersion()
 const app = createApp(PublicForm)
 
 // @form-create/vant 渲染动态规则时依赖全局注册的 Vant 组件。

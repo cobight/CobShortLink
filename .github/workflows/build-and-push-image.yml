@@ -90,16 +90,19 @@ jobs:
 
           # 手动触发时 github.sha 是分支提交，不是检出标签的提交，因此直接读取 HEAD。
           revision="$(git rev-parse HEAD)"
+          build_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 
           # GHCR 镜像名必须小写；仓库名 CobShortLink 不适合直接作为镜像名，
           # 统一使用固定的 cob-short-link。
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/cob-short-link"
           {
             echo "version=$version"
+            echo "app_version=$tag"
             echo "revision=$revision"
+            echo "build_time=$build_time"
             echo "image=$image"
           } >> "$GITHUB_OUTPUT"
-          echo "将构建镜像 ${image}:${version}（来源标签 ${tag}，提交 ${revision}）"
+          echo "将构建镜像 ${image}:${version}（来源标签 ${tag}，应用展示版本 ${tag}，提交 ${revision}，构建时间 ${build_time}）"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v4
@@ -123,10 +126,12 @@ jobs:
           push: true
           tags: ${{ steps.version.outputs.image }}:${{ steps.version.outputs.version }}
           build-args: |
-            VERSION=${{ steps.version.outputs.version }}
+            VERSION=${{ steps.version.outputs.app_version }}
+            COMMIT=${{ steps.version.outputs.revision }}
+            BUILD_TIME=${{ steps.version.outputs.build_time }}
           labels: |
             org.opencontainers.image.title=CobShortLink
-            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.version=${{ steps.version.outputs.app_version }}
             org.opencontainers.image.revision=${{ steps.version.outputs.revision }}
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           cache-from: type=gha

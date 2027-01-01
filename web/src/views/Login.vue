@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { ApiError } from '@/api'
+import { appVersionState } from '@/utils/appVersion'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -72,7 +73,19 @@ async function submit() {
       <div class="auth-footer">
         登录失败会按 IP 与用户名限流；忘记密码请联系超级管理员重置。<br />
         首次部署请通过 <span class="mono">COB_SHORT_LINK_INIT_ADMIN_PASSWORD</span> 注入初始密码。
+        <div class="auth-version" :title="'构建标识：' + (appVersionState.buildId || 'dev')">
+          CobShortLink {{ appVersionState.version }} · 单机部署
+        </div>
       </div>
     </div>
   </div>
 </template>
+
+<style scoped>
+.auth-version {
+  margin-top: 8px;
+  font-size: 11px;
+  color: #94a3b8;
+  letter-spacing: 0.02em;
+}
+</style>

@@ -97,8 +97,8 @@ func newEnvWithConfig(t *testing.T, adminPath string, mutate func(*config.Config
 
 	api := &httpapi.API{
 		Cfg: cfg, Store: st, Auth: authSvc, Domains: domainSvc, Links: linkSvc, Media: mediaSvc,
-		Forms: form.New(st), Extractor: extractor, Log: log, Version: "test", StartedAt: time.Now(),
-		SPA: httpapi.NewSPA(cfg.AdminPath),
+		Forms: form.New(st), Extractor: extractor, Log: log, Version: "test", BuildID: "test-build", StartedAt: time.Now(),
+		SPA: httpapi.NewSPA(cfg.AdminPath, httpapi.SPABuildInfo{Version: "test", BuildID: "test-build"}),
 	}
 	admin := httptest.NewServer(api.Handler())
 

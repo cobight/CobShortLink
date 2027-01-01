@@ -26,7 +26,8 @@
 - 图片响应支持 `ETag` / `304` / Range
 - 二维码（API 与链接列表弹窗，支持 PNG 下载）、访问日志 CSV 导出、操作记录 CSV 导出、只读设置页
 - 表单：管理端提供表单模板列表（可直接从启用模板创建表单）、基于 `@form-create/designer` 的表单设计器、完整表单管理（新建并可选密码/短链、编辑元数据与设置、启停、密码设置/清除、二维码与链接弹窗、删除确认）和按提交 schema 动态展示的提交记录页面（路由与权限见文档）；公开移动端填表页位于管理端域名根路径 `/form/{publicId}`（不带 `adminPath` 前缀，Vant 4 + `@form-create/vant` 渲染同一份规则，密码保护、提交/修改、结果汇总与本地 editToken 恢复；独立入口不加载 Element Plus/设计器/后台代码）；后端提供模板/表单/提交管理与公开访问 API（规则白名单校验、可选密码与签名 Cookie、公开提交限流、edit token 修改记录）、表单公开访问基础地址 `publicBaseURL`（留空按请求协议与 Host 推断，支持 `trustProxy` 转发头）、创建表单时可选生成跳转短链以及表单二维码 PNG；停用表单公开页返回 410 且保留短链，删除表单级联清理提交记录与关联短链；隐藏定位字段支持设计器配置与公开页采集/手动降级（见下一条）
-- 隐藏定位（P5）：设计器可开关配置隐藏定位字段（字段标题/说明、经纬度小数位 0-10 默认 6、定位失败时是否允许手动填写）；公开页仅在 HTTPS/localhost 安全上下文请求浏览器 WGS84 定位，定位失败/拒绝/超时/不支持不阻塞提交，按 `source=denied/timeout/unavailable/unsupported` 记录降级对象；允许时提供 Vant 数字输入手动填写经纬度（纬度 -90~90、经度 -180~180，按字段精度四舍五入），不填也可提交；修改记录支持保留原定位、重新采集或手动覆盖；结果页与后台列表/详情展示纬度、经度、±精度米或降级状态
+- 隐藏定位（P5）：设计器可开关配置隐藏定位字段（字段标题/说明、经纬度小数位 0-10 默认 6、定位失败时是否允许手动填写）；公开页仅在 HTTPS/localhost 安全上下文请求浏览器 WGS84 定位，定位失败/拒绝/超时/不支持不阻塞提交，按 `source=denied/timeout/unavailable/unsupported` 记录降级对象；允许时提供 Vant 数字输入手动填写经纬度（纬度 -90~90、经度 -180~180、按字段精度四舍五入），不填也可提交；修改记录支持保留原定位、重新采集或手动覆盖；结果页与后台列表/详情展示纬度、经度、±精度米或降级状态
+- 运行版本与自动更新：服务端构建时注入 `version`/`commit`/`buildTime` 并计算内嵌前端资产摘要，形成 `buildId`（版本、提交、构建时间或前端资产任一变化都会改变）；`/api/v1/ping` 与 `/api/v1/server/status` 返回规范化版本与 `buildId`，SPA 入口页注入版本/构建标识全局变量，侧边栏、登录页、系统状态卡、公开填表页动态展示版本（tag 构建显示 `v1.2.3`，main 分支构建显示短 SHA，本地默认 `dev`）；管理端定时/聚焦/可见性/路由切换检查新版本并展示「发现新版本，点击刷新」提示，无未保存编辑/弹窗/输入焦点时延迟自动刷新，设计器等未保存场景只提示并在刷新后加载新版本；Vite chunk 加载失败自动刷新一次并有冷却防循环；公开填表页不自动刷新打断填写
 - Docker / docker compose / k8s / nginx 样例，空卷自举
 
 ## 技术栈
@@ -157,7 +158,7 @@ docker run -d --name cob-short-link \
 
 ### 预构建镜像
 
-推送带 `v` 前缀的标签（例如 `v1.2.3`）时，GitHub Actions 会自动构建 `linux/amd64` / `linux/arm64` 镜像并推送到 GitHub Packages，镜像版本自动去掉 `v` 前缀：
+推送带 `v` 前缀的标签（例如 `v1.2.3`）时，GitHub Actions 会自动构建 `linux/amd64` / `linux/arm64` 镜像并推送到 GitHub Packages，镜像 tag 自动去掉 `v` 前缀；容器内应用展示版本保留来源标签 `v1.2.3`（同时注入提交 SHA 与构建时间，供自动更新检测 `buildId` 使用）：
 
 ```bash
 git tag v1.2.3
@@ -166,7 +167,7 @@ git push origin v1.2.3
 docker pull ghcr.io/cobight/cob-short-link:1.2.3
 ```
 
-发布工作流为 `.github/workflows/build-and-push-image.yml`；也可以在 Actions 页面手动触发 `Build and Push Image`，输入带 `v` 前缀的标签。若配置了 Kuboard 相关 Secrets/Variables，推送镜像后会调用 Kuboard CD 更新 Deployment 镜像标签；未配置 `KUBOARD_CD_URL` 时自动跳过。若包不可见，可在 GitHub 的 Package settings 中调整可见性。
+发布工作流为 `.github/workflows/build-and-push-image.yml`；也可以在 Actions 页面手动触发 `Build and Push Image`，输入带 `v` 前缀的标签。若配置了 Kuboard 相关 Secrets/Variables，推送镜像后会调用 Kuboard CD 更新 Deployment 镜像标签；未配置 `KUBOARD_CD_URL` 时自动跳过。若包不可见，可在 GitHub 的 Package settings 中调整可见性。CI 的 main 分支单二进制构建使用短提交 SHA 作为展示版本（如 `f6e5722`），`docker compose` 本地构建使用 `VERSION=local`，未注入时默认 `dev`；也可自行用 `-ldflags "-X main.version=v1.2.3 -X main.commit=<sha> -X main.buildTime=<rfc3339>"` 构建。
 
 ### docker compose
 
@@ -208,7 +209,8 @@ kubectl -n cob-short-link port-forward svc/cob-short-link 8080:8080 8081:8081
 - `${COB_SHORT_LINK_ADMIN_PATH}/…`（默认 `/admin`）转发到管理端 `:8080`，包括管理 SPA、API、`/_media` 预览；`/form/` 公开填表页（`/form/{publicId}`）也转发到管理端 `:8080`；模板另含 `s1.example.com` 的短链域名示例 server 块
 - 其余所有一级路径都转发到短链服务 `:8081`
 - 管理端保留原始路径，Go 服务按 `COB_SHORT_LINK_ADMIN_PATH` 去掉前缀后处理，并把 SPA 的 base、API、媒体预览统一挂到该前缀下；公开页 `/form/*` 不带管理端前缀，页面资源与公开 API 仍由管理端前缀提供
-- SPA 入口 `index.html` 返回 `Cache-Control: no-store`，带哈希的 `assets/*` 长期缓存；发版后旧页面加载已删除的 chunk 会自动刷新一次，反向代理/CDN 不应缓存入口 HTML
+- SPA 入口（含 `/admin/`、`/admin/index.html`、任意 history 回退页与 `/form/*`）统一返回 `Cache-Control: no-store`、`Pragma: no-cache`、`Expires: 0`，带内容哈希的 `assets/*` 返回 `Cache-Control: public, max-age=31536000, immutable`（缺失的旧 chunk 返回 404 + `no-store`）；nginx 管理端与 `/form/` 转发均显式 `proxy_cache off` 并透传后端缓存头，避免旧入口 HTML 或被删 chunk 被代理/浏览器长期缓存
+- 管理端检测到新版本时展示「发现新版本，点击刷新」提示，一键刷新加载最新入口；无未保存编辑/弹窗/输入焦点时约 4 秒后自动刷新，表单设计器等场景只提示不强制刷新；发版后旧页面加载已删除 chunk 会按 15 秒冷却自动刷新一次防循环，公开填表页不参与自动刷新
 - 代理会透传 `Host` / `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto`
 
 `docker compose` 会把同一个 `COB_SHORT_LINK_ADMIN_PATH` 同时注入应用与 nginx，因此只需在 `.env` 中设置一次：

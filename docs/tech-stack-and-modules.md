@@ -127,6 +127,7 @@ cob-short-link/
 │   └── docker-compose.yml
 ├── internal/
 │   ├── bootstrap/{bootstrap.go,bootstrap_test.go}  # 目录/配置模板/geo 释放
+│   ├── buildinfo/{buildinfo.go,buildinfo_test.go}  # 版本规范化、资产摘要与 buildId
 │   ├── config/{config.go,config_test.go}
 │   ├── model/{user,role,session,domain,link,linkop,media,visit,form,errors}.go
 │   ├── store/
@@ -151,12 +152,12 @@ cob-short-link/
 │   ├── admin/main.ts           # Element Plus / Pinia / 管理路由
 │   ├── public/{main.ts,PublicForm.vue,LocationPanel.vue,formEngine.ts,location.ts,public.css}
 │   ├── views/{Login,ForcePassword,Forbidden,LinkList,LinkDetail,OperationLog,MediaLibrary,DomainList,VisitLog,FormTemplateList,FormDesigner,FormList,FormSubmissionList,Settings,UserList,RoleList}.vue
-│   ├── components/{LinkFormDialog,FormCreateDialog,FormEditDialog,MediaPicker,ImageDropZone,CountrySelect,DomainSelect,ModeTag,StatCards,PermCheckbox,ServerStatusCard}.vue
+│   ├── components/{LinkFormDialog,FormCreateDialog,FormEditDialog,MediaPicker,ImageDropZone,CountrySelect,DomainSelect,ModeTag,StatCards,PermCheckbox,ServerStatusCard,UpdateNotice}.vue
 │   ├── layouts/AppLayout.vue
 │   ├── stores/{auth,server}.ts
 │   ├── router/index.ts            # meta.perm / meta.public + 守卫
 │   ├── api/{index,forms,publicForms}.ts
-│   ├── utils/{formSchema,form,format}.ts
+│   ├── utils/{formSchema,form,format,appVersion,appUpdate,chunkRecovery}.ts
 │   ├── {App.vue,styles.css,types.ts,env.d.ts}
 │   └── ...
 ├── scripts/{check-permissions.sh,smoke.sh}
@@ -491,8 +492,9 @@ CREATE TABLE IF NOT EXISTS form_submissions (
 | `POST` | `/visits/clear` | `visit:delete`；仅清空当前账号可见链接的访问日志 |
 | `GET` | `/visits/export` | `visit:export`；CSV 导出，带 BOM 与防公式注入转义 |
 | `GET` | `/countries` | 登录即可 |
+| `GET` | `/ping` | 匿名探针与版本接口；返回 `{status,time,version,buildId}`，`Cache-Control: no-store`；权限脚本按 ping 探针白名单放行 |
 | `GET` | `/settings` | `settings:read`；**只读**，无 `PUT`，值来自配置文件与环境变量 |
-| `GET` | `/server/status` | `settings:read`；返回版本、运行时长、DB/geo 就绪状态等 |
+| `GET` | `/server/status` | `settings:read`；返回规范化版本、构建标识 `buildId`、构建时间、运行时长、DB/geo 就绪状态等 |
 
 - `POST /links` 支持 `codeLength`（4-32，默认取配置 `codeLength`）与 `count`（1-100）。`count > 1` 时不能指定 `code`，整批链接与操作记录在同一事务内写入。
 - 链接列表、详情、统计、二维码及修改/删除/启停操作均按 `links.created_by` 隔离：每个账号只能看到/操作自己创建的链接（管理员也受此限制）；没有创建链接的角色（如 viewer）列表为空。访问日志同样按关联链接的 `created_by` 过滤。
@@ -799,6 +801,13 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
 - 访问日志记 `result=disabled|expired|error`、`status_code=410`，仍可在后台排查。
 - 未知短码仍是 `404`（不暴露"曾经存在"）；国家拦截按 `blockedStatus`（404/403）。
 
+### 7.11 版本标识、缓存与自动更新
+
+- 构建元数据：`cmd/server/main.go` 的 `main.version`、`main.commit`、`main.buildTime` 由 `-ldflags -X` 注入；`internal/buildinfo.Resolve` 规范化展示版本（`v1.2.3` 保留；`1.2.3` 等语义化版本自动补 `v`；`dev`、`ci`、`local`、短提交 SHA 保持原样），并在未注入 commit/buildTime 时尝试读取 Go VCS 构建信息；同时遍历内嵌 `web/dist` 计算资产摘要，最终对 `版本 + commit + buildTime + assetHash` 取 SHA-256 前 16 位作为 `buildId`。因此同一 tag 重新构建不同 commit、不同构建时间或不同前端资产都会得到不同 `buildId`。
+- 服务端暴露：`GET /api/v1/ping`（匿名，`Cache-Control: no-store`）返回 `{status,time,version,buildId}`；`GET /api/v1/server/status` 额外返回 `buildId`、`buildTime`。`internal/httpapi/spa.go` 在入口页注入 `window.__COB_SHORT_LINK_VERSION__`、`window.__COB_SHORT_LINK_BUILD_ID__`（与 `__COB_SHORT_LINK_BASE_PATH__` 同一脚本），生产首屏无需额外请求；管理端 `utils/appVersion.ts` 在缺少注入时回退请求 `/api/v1/ping`。侧边栏页脚、登录页页脚、系统状态卡与公开填表页品牌徽标均显示规范化版本，无法获取时显示 `dev`。
+- 缓存策略：入口页（`/admin/`、`/admin/index.html` 直接访问、任意 history 回退页与 `/form/*`）统一 `Cache-Control: no-store`、`Pragma: no-cache`、`Expires: 0`；`assets/` 哈希资源 `Cache-Control: public, max-age=31536000, immutable`；缺失的旧哈希资源返回 404 + `Cache-Control: no-store`。nginx 管理端与 `/form/` 转发显式 `proxy_cache off` 并透传上游缓存头。
+- 自动更新（仅管理端）：`utils/appUpdate.ts` 启动后立即检测，之后每 60 秒、窗口 `focus`、页面 `visibilitychange` 变为可见、路由切换时请求 `/api/v1/ping`（带时间戳且 `cache: no-store`）。`buildId` 变化时 `components/UpdateNotice.vue` 显示固定右下角「发现新版本 vX，点击刷新」提示并可一键 `location.reload()`；若当前不在表单设计器路由、无登记的未保存编辑（`FormDesigner` 通过 `setUnsavedWork` 登记）、无可见 Element Plus 弹窗/消息框且输入框未聚焦，4 秒后自动刷新一次；自动刷新通过 `sessionStorage` 记录目标 `buildId`，同一目标每个会话只自动刷新一次防循环；含未保存编辑或弹窗时只保留提示，由用户手动刷新。公开填表页不启动更新检测，不自动刷新打断填写。
+- chunk 加载失败兜底：`utils/chunkRecovery.ts` 监听 `vite:preloadError` 并拦截路由 `router.onError` 的动态导入失败；15 秒冷却内只自动刷新一次，入口动态加载 `.catch` 在冷却拦截或非 chunk 错误时显示失败占位文案。公开页仅在入口加载阶段复用该机制恢复，不参与版本轮询。
 
 ## 8. 构建与部署
 
@@ -820,7 +829,7 @@ Go/Node 版本要求见 `go.mod` 与 `web/package.json`（`engines`）。`INSECU
 `deploy/docker/Dockerfile` 为多阶段构建（具体基础镜像版本见文件）：
 
 - `web` 阶段：基于 Node 构建 `web/dist`（先 `npm ci`，再 `npm run build`）；
-- `build` 阶段：基于 Go 编译 `./cmd/server`，`CGO_ENABLED=0`，通过 `-ldflags -X main.version=...` 注入版本，支持 `TARGETOS`/`TARGETARCH`；
+- `build` 阶段：基于 Go 编译 `./cmd/server`，`CGO_ENABLED=0`，通过 `-ldflags -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildTime=${BUILD_TIME}` 注入构建信息，支持 `TARGETOS`/`TARGETARCH`；发布工作流把来源 tag（如 `v1.2.3`）传给 `VERSION`（应用展示版本保留 `v` 前缀；镜像 tag 去掉 `v` 为 `1.2.3`，OCI version 标签使用 `v1.2.3`）、把 `HEAD` 提交传给 `COMMIT`、UTC 时间传给 `BUILD_TIME`；CI 单二进制把 `${GITHUB_SHA::7}` 传给 `VERSION` 并注入完整 commit 与构建时间；`deploy/docker-compose.yml` 本地构建使用 `VERSION=local`；
 - 运行阶段：Alpine + ca-certificates/tzdata，创建 UID/GID `10001` 非 root 用户，包含 `docker-entrypoint.sh`（仅 `umask + exec`），声明 `EXPOSE 8080 8081` 与 `/app/config`、`/app/data` 两卷；默认环境变量设置 `COB_SHORT_LINK_ADMIN_PATH=/admin`、`COB_SHORT_LINK_LOG_FORMAT=json`、数据/配置路径等；内置 `HEALTHCHECK`。
 
 ### 8.3 k3s / Kubernetes
@@ -839,8 +848,8 @@ Go/Node 版本要求见 `go.mod` 与 `web/package.json`（`engines`）。`INSECU
 
 - 第一个 `server`（`listen 80`、`server_name _`）：
   - `location = ${COB_SHORT_LINK_ADMIN_PATH}` 308 重定向到带尾斜杠的路径；
-  - `location ^~ ${COB_SHORT_LINK_ADMIN_PATH}/` 转发到管理端 `:8080`（SPA、API、`/_media`），保留原始路径；
-  - `location ^~ /form/` 转发到管理端 `:8080`，用于公开填表页 `/form/{publicId}`（不带 `adminPath` 前缀）；
+  - `location ^~ ${COB_SHORT_LINK_ADMIN_PATH}/` 转发到管理端 `:8080`（SPA、API、`/_media`），保留原始路径并显式 `proxy_cache off`，透传 Go 的入口 `no-store` 与 `/assets/` 一年 `immutable` 缓存头；
+  - `location ^~ /form/` 转发到管理端 `:8080`，用于公开填表页 `/form/{publicId}`（不带 `adminPath` 前缀），同样 `proxy_cache off`；
   - 其余 `location /` 转发到短链端 `:8081`，并关闭代理缓存（`proxy_cache off`）。
 - 模板还包含 `server_name s1.example.com` 的短链域名示例 `server`，`/` 直接转发到 `:8081`。
 - `client_max_body_size 12m`；所有 `location` 透传 `Host`、`X-Real-IP`、`X-Forwarded-For`、`X-Forwarded-Proto`。

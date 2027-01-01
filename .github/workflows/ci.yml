@@ -73,10 +73,14 @@ jobs:
         working-directory: web
         run: npm run build
 
+      - name: Resolve build metadata
+        id: meta
+        run: echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Build single binary
         run: |
           CGO_ENABLED=0 go build -trimpath \
-            -ldflags "-s -w -X main.version=${GITHUB_SHA::7}" \
+            -ldflags "-s -w -X main.version=${GITHUB_SHA::7} -X main.commit=${GITHUB_SHA} -X main.buildTime=${{ steps.meta.outputs.time }}" \
             -o bin/cob-short-link ./cmd/server
 
       - uses: actions/upload-artifact@v7
@@ -99,6 +103,10 @@ jobs:
 
       - uses: docker/setup-buildx-action@v4
 
+      - name: Resolve build metadata
+        id: meta
+        run: echo "time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
       - name: Build image (no push)
         uses: docker/build-push-action@v7
         with:
@@ -106,6 +114,9 @@ jobs:
           file: deploy/docker/Dockerfile
           push: false
           tags: cob-short-link:ci
-          build-args: VERSION=ci
+          build-args: |
+            VERSION=ci
+            COMMIT=${{ github.sha }}
+            BUILD_TIME=${{ steps.meta.outputs.time }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

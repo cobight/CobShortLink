@@ -1,35 +1,24 @@
 // 入口只在运行时按路径决定加载管理端还是公开填表端，
 // 避免公开页面加载 Element Plus、设计器和后台代码。
+import {
+  installChunkRecovery,
+  isChunkLoadError,
+  recoverFromChunkLoadFailure,
+} from '@/utils/chunkRecovery'
 
 function isPublicFormPath(pathname: string): boolean {
   return pathname === '/form' || pathname === '/form/' || pathname.startsWith('/form/')
 }
 
-// Vite 在动态导入的 chunk 加载失败时会派发该事件。常见于发版后旧页面
-// 仍在引用上一版本的哈希资源；此时强制刷新一次以获取新的 index.html。
-const chunkReloadKey = 'cob-short-link:chunk-reload-at'
-window.addEventListener('vite:preloadError', (event) => {
-  event.preventDefault()
-  let last = 0
-  try {
-    last = Number(sessionStorage.getItem(chunkReloadKey) || '0')
-  } catch {
-    // 隐私模式等场景下 sessionStorage 可能不可用，忽略即可。
-  }
-  if (Date.now() - last < 10_000) return
-  try {
-    sessionStorage.setItem(chunkReloadKey, String(Date.now()))
-  } catch {
-    // 无法记录防抖时间时不阻断刷新。
-  }
-  window.location.reload()
-})
+// Vite 在动态导入 chunk 失败时派发 vite:preloadError；自动刷新一次以获取新入口。
+installChunkRecovery()
 
 const loading = isPublicFormPath(window.location.pathname)
   ? import('./public/main')
   : import('./admin/main')
 
-loading.catch(() => {
+loading.catch((error) => {
+  if (isChunkLoadError(error) && recoverFromChunkLoadFailure()) return
   const root = document.getElementById('app')
   if (root && !root.childElementCount) {
     root.textContent = '页面加载失败，请检查网络后刷新重试。'

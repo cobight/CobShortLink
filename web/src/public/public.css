@@ -72,6 +72,17 @@ body {
   font-weight: 800;
 }
 
+.public-version {
+  margin-left: 2px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(100, 116, 139, 0.12);
+  color: #475569;
+  font-size: 11px;
+  line-height: 1.5;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 .form-header {
   padding: 2px 4px 16px;
 }

@@ -31,6 +31,8 @@ type API struct {
 	Extractor      *visit.Extractor
 	Log            *slog.Logger
 	Version        string
+	BuildID        string
+	BuildTime      string
 	StartedAt      time.Time
 	InsecureNoAuth bool
 	SPA            http.Handler
@@ -63,9 +65,7 @@ func (a *API) Handler() http.Handler {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("ok"))
 	})
-	mux.HandleFunc("GET /api/v1/ping", func(w http.ResponseWriter, r *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "time": time.Now().Unix()})
-	})
+	mux.HandleFunc("GET /api/v1/ping", a.ping)
 
 	// 认证接口。
 	mux.HandleFunc("POST /auth/login", a.login)

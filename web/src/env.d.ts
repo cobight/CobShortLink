@@ -2,6 +2,8 @@
 
 interface Window {
   __COB_SHORT_LINK_BASE_PATH__?: string
+  __COB_SHORT_LINK_VERSION__?: string
+  __COB_SHORT_LINK_BUILD_ID__?: string
 }
 
 declare module '*.vue' {

@@ -9,6 +9,7 @@ import { formApi } from '@/api/forms'
 import type { FormSchemaRule, FormTemplate } from '@/types'
 import { errorText, formatUnixTime } from '@/utils/format'
 import { normalizeFormSchema, toDesignerRules } from '@/utils/formSchema'
+import { setUnsavedWork } from '@/utils/appUpdate'
 
 const route = useRoute()
 const router = useRouter()
@@ -200,6 +201,7 @@ function rawSnapshot() {
 function resetSavedSnapshot() {
   savedRawSnapshot = rawSnapshot()
   dirty.value = false
+  setUnsavedWork('form-designer', false)
 }
 
 function isDirtyNow() {
@@ -501,11 +503,13 @@ onMounted(() => {
   dirtyTimer = window.setInterval(() => {
     if (ready.value && !loading.value && !loadError.value) {
       dirty.value = isDirtyNow()
+      setUnsavedWork('form-designer', dirty.value)
     }
   }, 1000)
 })
 
 onBeforeUnmount(() => {
+  setUnsavedWork('form-designer', false)
   window.removeEventListener('beforeunload', onBeforeUnload)
   if (dirtyTimer !== undefined) window.clearInterval(dirtyTimer)
 })

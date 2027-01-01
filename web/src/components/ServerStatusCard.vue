@@ -14,6 +14,7 @@ defineProps<{ status: ServerStatus | null; loading?: boolean }>()
     </div>
     <template v-if="status">
       <div class="kv"><span class="k">版本</span><span class="v mono">{{ status.version }}</span></div>
+      <div class="kv"><span class="k">构建标识</span><span class="v mono">{{ status.buildId || '—' }}</span></div>
       <div class="kv"><span class="k">已运行</span><span class="v">{{ Math.floor(status.uptimeSec / 3600) }} 小时 {{ Math.floor((status.uptimeSec % 3600) / 60) }} 分</span></div>
       <div class="kv"><span class="k">管理端口</span><span class="v mono">{{ status.adminAddr }}</span></div>
       <div class="kv"><span class="k">短链端口</span><span class="v mono">{{ status.shortAddr }}</span></div>

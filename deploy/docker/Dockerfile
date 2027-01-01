@@ -11,6 +11,8 @@ RUN npm run build
 # Go 按目标架构交叉编译，避免在 QEMU 下编译。
 FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS build
 ARG VERSION=dev
+ARG COMMIT=""
+ARG BUILD_TIME=""
 ARG TARGETOS=linux
 ARG TARGETARCH
 WORKDIR /src
@@ -19,7 +21,7 @@ RUN go mod download
 COPY . .
 COPY --from=web /src/web/dist ./web/dist
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
-    -ldflags "-s -w -X main.version=${VERSION}" \
+    -ldflags "-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.buildTime=${BUILD_TIME}" \
     -o /out/cob-short-link ./cmd/server
 
 FROM alpine:3.22
