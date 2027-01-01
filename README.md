@@ -12,7 +12,7 @@
 ## 功能
 
 - 用户名 + 密码登录，DB 会话（HttpOnly Cookie），改密/停用立即踢会话
-- 细粒度权限：`link:*` / `media:*` / `visit:*` / `domain:*` / `settings:read`
+- 细粒度权限：`link:read/write/delete/audit/restore`、`media:read/write/delete`、`visit:read/export/delete`、`domain:read/write`、`settings:read`
 - 内置四套角色：超级管理员、管理员、运营、只读；支持自定义角色
 - 多短链域名：增删改、启停、设默认；同一短码可在不同域名下重复
 - 链接与访问日志按创建人隔离：每个账号只查询自己创建的链接及其访问记录
@@ -21,31 +21,31 @@
 - 操作记录：记录链接新增/修改/删除，批量创建可导出 CSV，单条删除可尝试恢复
 - 国家/地区白名单（ip2region 离线库，内网/未知国家策略可配）
 - 访问日志：时间、IP、IP 来源、国家、UA、Referer、结果、返回码、域名
-- 媒体库：拖拽/粘贴上传、SHA-256 全局去重、缩略图、引用保护、未引用清理；每账号只看自己的图片，每账号每小时最多 5 张，预览 URL 带签名
+- 媒体库：拖拽/粘贴上传、SHA-256 全局去重、缩略图、引用保护、未引用清理；每账号只看自己的图片，上传按账号每小时限流（默认 5 张，可配置），预览 URL 带签名
 - 失效语义：禁用/过期返回 `410` +「链接已消失 / 图片已消失」占位内容，`Cache-Control: no-store`
 - 图片响应支持 `ETag` / `304` / Range
-- 二维码、CSV 导出、只读设置页
+- 二维码（API 与链接列表弹窗，支持 PNG 下载）、访问日志 CSV 导出、操作记录 CSV 导出、只读设置页
 - Docker / docker compose / k8s / nginx 样例，空卷自举
 
 ## 技术栈
 
 | 层 | 选型 |
 | --- | --- |
-| 后端 | Go 1.27、标准库 `net/http`、`log/slog` |
+| 后端 | Go 1.27（精确版本见 `go.mod`）、标准库 `net/http`、`log/slog` |
 | 存储 | SQLite（`modernc.org/sqlite`，纯 Go 无 CGO）+ 手写 SQL + embed 迁移 |
 | 认证 | bcrypt cost 12、随机会话 token（DB 存 SHA-256） |
 | 地理 | `ip2region` 离线 IPv4 库 |
 | 图片 | `golang.org/x/image`（PNG/JPEG/GIF/WebP + 缩略图） |
 | 二维码 | `skip2/go-qrcode` |
-| 前端 | Vue 3.5、TypeScript 5.9、Vite 8、Element Plus 2.14、Pinia 4、Vue Router 4 |
-| 部署 | 多阶段 Dockerfile、alpine 运行镜像、k3s/Docker |
+| 前端 | Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router 5（依赖版本以 `web/package.json` 与 `web/package-lock.json` 为准） |
+| 部署 | 多阶段 Dockerfile（Node 构建 → Go 编译 → Alpine 运行，具体版本见 `deploy/docker/Dockerfile`）、k3s/Docker |
 
 ## 快速开始
 
 ### 环境
 
-- Go **1.27+**
-- Node **22.18+ 或 24.11+**（Vite 8 与 vue-router 5 的依赖要求）
+- Go **1.27+**（见 `go.mod`）
+- Node **22.18+ 或 24.11+**（见 `web/package.json` 的 `engines`，CI 使用 Node 24）
 - 首次启动必须注入初始超管密码（不会写入配置文件）
 
 ### 本地运行
@@ -93,13 +93,14 @@ Vite 默认 `http://localhost:5173`，会把 `/api`、`/auth`、`/_media` 代理
 
 首次启动时：
 
-1. 自动创建 `config/`、`data/`、`data/pic`、`data/geo`、`data/tmp`
-2. `config/config.json` 缺失、0 字节或只有空白 → 从内置模板复制
+1. 自动创建 `config/`、`data/`、数据目录下 `mediaDir`（默认 `data/pic`）、`data/geo`、`data/tmp`
+2. `config/config.json` 缺失、0 字节或只有空白 → 从内置模板复制 `defaults/config.json`
 3. 配置缺少新增键 → 备份为 `config.json.bak-<ts>` 后补全
-4. 坏 JSON → 拒绝启动，不覆盖；需要重建时设置 `COB_SHORT_LINK_RESET_CONFIG=1`
-5. 释放内置 ip2region 库到 `data/geo/`；库损坏则降级到 `unknownCountryPolicy`
+4. 坏 JSON → 拒绝启动，不覆盖；需要重建时设置 `COB_SHORT_LINK_RESET_CONFIG=1`（旧配置会先备份为 `config.json.reset-<ts>`）
+5. 从内嵌的 `assets/ip2region_v4.xdb` 释放到 `data/geo/`；库损坏则降级到 `unknownCountryPolicy`
+6. 打开 SQLite 并执行 embed 迁移；首次启动种入内置角色与初始超管（缺失或弱密码拒绝启动）
 
-常用环境变量：
+常用环境变量（完整映射见 `docs/tech-stack-and-modules.md` 第 7.8 节与 [`defaults/config.json`](./defaults/config.json)）：
 
 | 变量 | 说明 |
 | --- | --- |
@@ -108,12 +109,21 @@ Vite 默认 `http://localhost:5173`，会把 `/api`、`/auth`、`/_media` 代理
 | `COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE` | `1` 时首次登录强制改密 |
 | `COB_SHORT_LINK_ADMIN_ADDR` / `COB_SHORT_LINK_SHORT_ADDR` | 两个监听地址 |
 | `COB_SHORT_LINK_ADMIN_PATH` | 管理端一级路径前缀，如 `/admin`；为空表示挂在根路径 |
-| `COB_SHORT_LINK_DEFAULT_DOMAIN` / `_BASE_URL` | 空域名表时创建默认短链域名 |
+| `COB_SHORT_LINK_DEFAULT_DOMAIN` / `COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL` | 空域名表时创建默认短链域名 |
 | `COB_SHORT_LINK_DATA_DIR` / `COB_SHORT_LINK_CONFIG` | 数据目录 / 配置文件路径 |
-| `COB_SHORT_LINK_UPLOAD_LIMIT_PER_HOUR` | 每个账号每小时上传上限，默认 `5`，`0` 为不限 |
-| `COB_SHORT_LINK_MEDIA_SIGNING_KEY` | 媒体预览 URL 签名密钥，至少 16 位；留空则每次启动随机生成 |
-| `COB_SHORT_LINK_LOG_FORMAT` | `text` 或 `json` |
+| `COB_SHORT_LINK_SESSION_TTL_HOURS` | 会话有效期（小时），默认 168 |
+| `COB_SHORT_LINK_COOKIE_SECURE` | 显式强制会话 Cookie 带 Secure；不设置时按请求协议自动判断 |
+| `COB_SHORT_LINK_LOGIN_MAX_ATTEMPTS` / `COB_SHORT_LINK_LOGIN_WINDOW_MINUTES` | 登录失败上限与时间窗口，默认 5 次 / 5 分钟 |
+| `COB_SHORT_LINK_TRUST_PROXY` / `COB_SHORT_LINK_TRUSTED_PROXIES` / `COB_SHORT_LINK_CLIENT_IP_HEADERS` | 代理信任与客户端 IP 头配置 |
+| `COB_SHORT_LINK_REDIRECT_STATUS` / `COB_SHORT_LINK_BLOCKED_STATUS` | 短链跳转码 / 国家拦截返回码，默认 302 / 404 |
+| `COB_SHORT_LINK_DEFAULT_EXPIRE_DAYS` / `COB_SHORT_LINK_CODE_LENGTH` / `COB_SHORT_LINK_ALLOW_UNKNOWN_HOST` | 默认有效期（0 永久）/ 短码长度 / 未知 Host 回退 |
+| `COB_SHORT_LINK_VISIT_RETENTION_DAYS` / `COB_SHORT_LINK_ALLOW_LAN` / `COB_SHORT_LINK_UNKNOWN_COUNTRY_POLICY` / `COB_SHORT_LINK_DEFAULT_COUNTRY_ALLOW` | 访问日志保留期与地理策略 |
+| `COB_SHORT_LINK_MEDIA_DIR` / `COB_SHORT_LINK_MAX_UPLOAD_MB` / `COB_SHORT_LINK_THUMB_WIDTH` / `COB_SHORT_LINK_UPLOAD_LIMIT_PER_HOUR` | 媒体目录、单张大小上限（MB）、缩略图宽度、每小时上传上限（默认 5，0 不限） |
+| `COB_SHORT_LINK_MEDIA_SIGNING_KEY` | 媒体预览 URL 签名密钥，至少 16 位；留空则每次启动随机生成，重启后旧预览 URL 失效 |
+| `COB_SHORT_LINK_GEO_V4_PATH` / `COB_SHORT_LINK_GEO_V6_PATH` | IP 地址库相对数据目录的路径 |
+| `COB_SHORT_LINK_LOG_LEVEL` / `COB_SHORT_LINK_LOG_FORMAT` | 日志级别（debug/info/warn/error）与格式（`text` / `json`） |
 | `COB_SHORT_LINK_INSECURE_NO_AUTH` | 仅本地开发：跳过登录并伪造超管，生产禁用 |
+| `COB_SHORT_LINK_RESET_CONFIG` | `1` 时启动前备份并重置配置文件模板 |
 
 完整配置项见 [`defaults/config.json`](./defaults/config.json) 与文档第 7.8 节。
 
@@ -149,19 +159,19 @@ git push origin v1.2.3
 docker pull ghcr.io/cobight/cob-short-link:1.2.3
 ```
 
-也可以在 Actions 页面手动触发 `Build and Push Image`，输入带 `v` 前缀的标签。若包不可见，可在 GitHub 的 Package settings 中调整可见性。
+发布工作流为 `.github/workflows/build-and-push-image.yml`；也可以在 Actions 页面手动触发 `Build and Push Image`，输入带 `v` 前缀的标签。若配置了 Kuboard 相关 Secrets/Variables，推送镜像后会调用 Kuboard CD 更新 Deployment 镜像标签；未配置 `KUBOARD_CD_URL` 时自动跳过。若包不可见，可在 GitHub 的 Package settings 中调整可见性。
 
 ### docker compose
 
 ```bash
 cd deploy
-cp .env.example .env 2>/dev/null || true
-# 先编辑 deploy/.env，把 COB_SHORT_LINK_INIT_ADMIN_PASSWORD 换成强密码
+# 仓库未提供 .env.example；请新建 deploy/.env（或导出环境变量），至少设置：
+#   COB_SHORT_LINK_INIT_ADMIN_PASSWORD=<强密码>
 # COB_SHORT_LINK_ADMIN_PATH 默认 /admin，应用与 nginx 会共用该值
 docker compose up -d --build
 ```
 
-启动后通过 `http://localhost/admin/` 访问管理端，其余路径均为短链服务。
+`deploy/docker-compose.yml` 会同时启动应用（映射 `8080`/`8081`）和 nginx（映射 `80`）；通过 nginx 的 `http://localhost/admin/` 访问管理端，其余路径由 nginx 转发到短链服务。`.env` 不应提交到 Git。
 
 ### k3s / Kubernetes
 
@@ -170,7 +180,7 @@ docker compose up -d --build
 kubectl apply -f deploy/k8s/deployment.yaml
 ```
 
-要点：单副本 + `Recreate`、hostPath 目录 `/data/cob-short-link/config` 与 `/data/cob-short-link/data`、initContainer 修正目录属主为 `10001:10001`、`fsGroup: 10001`、Service 默认 `ClusterIP`、探针 `/healthz` / `/readyz`。示例 Deployment 使用 GHCR 镜像 `ghcr.io/cobight/cob-short-link:0.0.12`，未包含 Ingress。管理端一级路径在 ConfigMap 的 `COB_SHORT_LINK_ADMIN_PATH` 中配置（默认 `/admin`）。
+要点：单副本 + `Recreate`、hostPath 目录 `/data/cob-short-link/config` 与 `/data/cob-short-link/data`、initContainer 修正目录属主为 `10001:10001`、`fsGroup: 10001`、Service 默认 `ClusterIP`、探针 `/healthz` / `/readyz`（含 startup/readiness/liveness）。示例 Deployment 的镜像版本见 `deploy/k8s/deployment.yaml`，未包含 Ingress/PVC；Secret 通过 `secretRef` 注入且标记 `optional: true`（仅首次启动真正需要密码，账号建成后可移除）。管理端一级路径在 ConfigMap 的 `COB_SHORT_LINK_ADMIN_PATH` 中配置（默认 `/admin`）。
 
 hostPath 与节点绑定：单节点可直接使用；多节点集群需要配合 `nodeSelector`/`affinity` 固定 Pod，或改用 local PV。升级、迁移节点前请备份 `/data/cob-short-link`。
 
@@ -188,7 +198,7 @@ kubectl -n cob-short-link port-forward svc/cob-short-link 8080:8080 8081:8081
 
 [`deploy/nginx/cob-short-link.conf`](./deploy/nginx/cob-short-link.conf) 是 envsubst 模板，由 nginx 官方镜像在容器启动时渲染。核心规则：
 
-- 只有 `${COB_SHORT_LINK_ADMIN_PATH}/…`（默认 `/admin`）转发到管理端 `:8080`，包括 SPA、API、`/_media` 预览
+- 只有 `${COB_SHORT_LINK_ADMIN_PATH}/…`（默认 `/admin`）转发到管理端 `:8080`，包括 SPA、API、`/_media` 预览；模板另含 `s1.example.com` 的短链域名示例 server 块
 - 其余所有一级路径都转发到短链服务 `:8081`
 - 管理端保留原始路径，Go 服务按 `COB_SHORT_LINK_ADMIN_PATH` 去掉前缀后处理，并把 SPA 的 base、API、媒体预览统一挂到该前缀下
 - SPA 入口 `index.html` 返回 `Cache-Control: no-store`，带哈希的 `assets/*` 长期缓存；发版后旧页面加载已删除的 chunk 会自动刷新一次，反向代理/CDN 不应缓存入口 HTML
@@ -206,7 +216,7 @@ COB_SHORT_LINK_ADMIN_PATH=/admin
 
 ```text
 .
-├── cmd/server/              # main、优雅关闭、访问日志中间件
+├── cmd/server/              # main、优雅关闭、访问日志/安全响应头中间件
 ├── internal/
 │   ├── auth/                # 登录、会话、密码、RBAC、种子
 │   ├── bootstrap/           # 空卷自举、配置模板、geo 释放
@@ -214,18 +224,18 @@ COB_SHORT_LINK_ADMIN_PATH=/admin
 │   ├── domain/              # 域名 CRUD + Host 路由 + TTL 缓存
 │   ├── geo/                 # ip2region、LAN 判定、白名单
 │   ├── httpapi/             # 管理端路由、CSRF、权限中间件、SPA
-│   ├── media/               # 上传、去重、缩略图、存储
+│   ├── media/               # 上传、去重、缩略图、上传限流
 │   ├── model/               # 领域模型与错误
 │   ├── redirect/            # 短链端（无任何管理路由）
-│   ├── shortlink/           # 短码、URL、CRUD、解析缓存
-│   ├── store/               # SQLite + embed 迁移
+│   ├── shortlink/           # 短码、URL、CRUD、解析缓存、操作记录
+│   ├── store/               # SQLite + embed 迁移（001~007）
 │   └── visit/               # IP 提取、批量记录、保留期
-├── web/                     # Vue3 + TS + Vite 管理 SPA（dist 内嵌）
-├── defaults/config.json     # 配置模板（embed）
-├── assets/                  # ip2region_v4.xdb（embed）
-├── deploy/                  # compose / k8s / nginx
+├── web/                     # Vue3 + TS + Vite 管理 SPA（dist 内嵌，dist 已入库）
+├── defaults/                # config.json 配置模板与 embed 包
+├── assets/                  # ip2region_v4.xdb、NOTICE 与 embed 包
+├── deploy/                  # docker / docker-compose.yml / k8s / nginx
 ├── scripts/                 # 权限检查、冒烟脚本
-└── .github/workflows/ci.yml # CI：gofmt/vet/test/前端构建/二进制/Docker
+└── .github/workflows/       # ci.yml（PR/push 校验）与 build-and-push-image.yml（标签发布）
 ```
 
 ## 测试与 CI
@@ -238,15 +248,18 @@ bash scripts/check-permissions.sh
 bash scripts/smoke.sh         # 对已启动实例做端到端冒烟
 ```
 
-CI（`.github/workflows/ci.yml`）在 push / PR 上执行：
+CI（`.github/workflows/ci.yml`）在 push（`main`/`master`）、PR 及手动触发上执行：
 
 1. `gofmt -l` 检查
 2. `go vet ./...`
 3. `go test -race ./...`
-4. 路由权限声明检查
-5. 前端 `npm ci && npm run build`
-6. 编译单二进制并上传 artifact
-7. Docker 多阶段构建（不推送）
+4. `go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...` 漏洞扫描
+5. `bash scripts/check-permissions.sh` 路由权限声明检查
+6. 前端 `npm ci --no-audit --no-fund`、`npm audit --omit=dev --audit-level=high`、`npm run build`（vue-tsc + Vite）
+7. 编译单二进制并上传 artifact
+8. Docker 多阶段构建（不推送）
+
+标签发布与可选 Kuboard CD 由 `.github/workflows/build-and-push-image.yml` 负责，不在 CI 工作流内。
 
 ## 安全基线
 
@@ -255,9 +268,10 @@ CI（`.github/workflows/ci.yml`）在 push / PR 上执行：
 - 非 GET 请求校验 `X-Requested-With: fetch` 与同源 Origin/Referer
 - 每个管理路由显式权限声明；用户/角色接口硬校验超管
 - 短链端口物理隔离，无 `/api`、`/auth`、`/_media`
-- 上传仅 PNG/JPEG/GIF/WebP，禁 SVG，单张 10MB / 5000 万像素，随机文件名；每个账号每小时最多 5 张
-- 媒体预览 `/_media/{publicID}` 必须携带 HMAC 签名与过期时间，默认 1 小时有效
+- 上传仅 PNG/JPEG/GIF/WebP，禁 SVG，随机文件名；默认单张上限 10MB（`maxUploadMB` 可配 1-100）、像素 ≤ 5000 万且单边 ≤ 12000；默认每账号每小时最多 5 张（`uploadLimitPerHour` 可配，0 不限）
+- 媒体预览 `/_media/{publicID}`（含 `/thumb`）必须携带 HMAC 签名与过期时间，默认 1 小时有效；未配置 `COB_SHORT_LINK_MEDIA_SIGNING_KEY` 时每次启动随机生成
 - 失效链接 `410` + `no-store`；未知短码 `404`
+- 响应安全头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`
 - 初始超管密码只从环境变量读取，不写入文件、不打印日志
 
 ## License

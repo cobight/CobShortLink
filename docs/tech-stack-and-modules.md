@@ -1,6 +1,6 @@
 # 技术选型与模块拆分
 
-> 版本：v3.0　适用仓库：`cobight/CobShortLink`　形态：纯服务端 Go + Web，单 Go module，Vue3 前端构建后嵌入二进制，双端口，多用户 RBAC，多短链域名
+> 适用仓库：`cobight/CobShortLink`　形态：纯服务端 Go + Web，单 Go module，Vue3 前端构建后嵌入二进制，双端口，多用户 RBAC，多短链域名。本文档以当前 `main` 分支代码为准，依赖/镜像具体版本见 `go.mod`、`web/package.json` 与 `deploy/docker/Dockerfile`。
 
 ## 1. 运行形态与边界
 
@@ -17,8 +17,8 @@
 
 | 监听 | 默认 | 提供内容 |
 | --- | --- | --- |
-| `adminAddr` | `:8080` | 登录、管理 SPA、`/api/v1/*`、`/_media/{public_id}`、探针 |
-| `shortAddr` | `:8081` | `/{code}`，按 `Host` 匹配 `domains`；探针 |
+| `adminAddr` | `:8080` | 登录、管理 SPA、`/api/v1/*`、`/_media/{publicID}`（含 `/thumb` 缩略图）、探针 |
+| `shortAddr` | `:8081` | `GET/HEAD /{code}`，按 `Host` 匹配 `domains`；探针 |
 
 两个监听独立 `http.Server` / mux / 中间件，共享 service 与 DB：
 
@@ -35,9 +35,9 @@
 **关键约束**：
 
 1. 单模块，容器只编译 `./cmd/server`。
-2. 依赖 ≤ 6 个：sqlite、ip2region、x/image、x/crypto、go-qrcode。
+2. 直接 Go 依赖保持精简：sqlite、ip2region、x/image、x/crypto、go-qrcode（精确版本见 `go.mod`）。
 3. 管理面与短链面端口物理隔离。
-4. 所有管理接口默认需要登录 + 权限，新增接口必须显式声明权限。
+4. 所有管理接口默认需要登录 + 权限，新增接口必须显式声明权限（`scripts/check-permissions.sh` 在 CI 中静态检查）。
 5. 访问日志一等公民：IP 取不到也正常响应。
 6. 部署即代码：`config/`、`data/` 两卷，空卷自举。
 
@@ -67,19 +67,20 @@
 │           │ SQLite     │         │ ip2region   │                       │
 │           └────────────┘         └─────────────┘                       │
 │                                                                        │
-│  bootstrap.Ensure：目录 → 默认配置 → 权限/超管种入 → 校验 → 迁移         │
+│  main：load config → bootstrap.Ensure（目录/配置/geo）→ store.Open 迁移  │
+│        → auth.Seed（角色/超管）→ 默认域名种子 → 服务与监听器             │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
 - `auth` 是独立领域包：会话、密码、权限判断都在这里，`httpapi` 只挂中间件。
 - `domain` 与 `shortlink` 分开：域名 CRUD 与 Host 路由不混进链接逻辑。
-- 短链解析二级缓存：`domainID` → 域名（60s）、`domainID:code` → 链接（TTL）。
+- 短链解析二级缓存：`domainID` → 域名（60s）、`domainID:code` → 链接（5 分钟）；域名/链接写操作会清空对应缓存。
 
 ## 3. 技术选型
 
 | 项 | 选择 | 理由 |
 | --- | --- | --- |
-| 语言 | Go 1.27 | 静态编译、单二进制 |
+| 语言 | Go 1.27（见 `go.mod`） | 静态编译、单二进制 |
 | HTTP | 标准库 `net/http` | `GET /{code}` + `ServeContent`（ETag/Range）够用 |
 | 存储 | SQLite `modernc.org/sqlite` | 纯 Go 无 CGO |
 | 数据访问 | `database/sql` + 手写 SQL + embed 迁移 | 表不多，ORM 是负担 |
@@ -90,66 +91,76 @@
 | 会话 | 随机 32 字节 token，DB 存 SHA-256，HttpOnly Cookie | 可撤销、无 JWT 密钥轮换问题 |
 | IP 库 | `ip2region`（`service` 包，BufferCache） | 离线、微秒级、自带 ISO 码 |
 | 图片 | `golang.org/x/image`（webp + draw） | 官方扩展 |
-| 二维码 | `skip2/go-qrcode` | M4 |
-| 前端 | Vue3 + TS + Vite + Element Plus + Pinia | 熟悉、组件全 |
-| 前端托管 | `//go:embed all:web/dist` | 单二进制 |
-| 镜像 | `alpine:3.20` + tzdata | 可排查，体积可控 |
+| 二维码 | `skip2/go-qrcode` | 链接二维码 PNG 生成与下载已实现 |
+| 前端 | Vue3 + TypeScript + Vite + Element Plus + Pinia + Vue Router 5 | 熟悉、组件全；版本见 `web/package.json` |
+| 前端托管 | `//go:embed all:web/dist` | 单二进制（`web/dist` 随仓库提交） |
+| 镜像 | 多阶段构建，Alpine 运行镜像 + tzdata（版本见 `deploy/docker/Dockerfile`） | 可排查，体积可控 |
 
 **为什么用 DB 会话而不是 JWT**：单实例、要能"停用用户立即生效"、要能"改密踢掉其他会话"。DB 会话一条 `DELETE` 就够；JWT 还得维护黑名单。
 
-### 3.1 依赖清单（≤ 6）
+### 3.1 依赖清单
+
+直接依赖（精确版本见 `go.mod`；间接依赖由 `go.sum` 锁定）：
 
 ```text
 modernc.org/sqlite
 github.com/lionsoul2014/ip2region/binding/golang
 golang.org/x/image
-golang.org/x/crypto          # bcrypt
-github.com/skip2/go-qrcode   # M4
+golang.org/x/crypto
+github.com/skip2/go-qrcode
 ```
 
 ## 4. 代码结构（单模块）
 
 ```text
 cob-short-link/
-├── cmd/server/main.go
+├── cmd/server/{main.go,middleware.go,middleware_test.go}
 ├── Makefile
-├── assets/ip2region_v4.xdb
-├── defaults/config.json
+├── assets/{assets.go,ip2region_v4.xdb,NOTICE}
+├── defaults/{defaults.go,config.json}
 ├── deploy/
 │   ├── docker/{Dockerfile,docker-entrypoint.sh}
-│   ├── k8s/
-│   ├── nginx/
+│   ├── k8s/deployment.yaml
+│   ├── nginx/cob-short-link.conf
 │   └── docker-compose.yml
 ├── internal/
-│   ├── bootstrap/bootstrap.go     # 目录/默认配置/种子/权限自检/迁移
-│   ├── config/config.go
-│   ├── model/{user,role,session,domain,link,media,visit,errors}.go
-│   ├── store/{store.go,sqlite.go,migrations/*.sql}
+│   ├── bootstrap/{bootstrap.go,bootstrap_test.go}  # 目录/配置模板/geo 释放
+│   ├── config/{config.go,config_test.go}
+│   ├── model/{user,role,session,domain,link,linkop,media,visit,errors}.go
+│   ├── store/
+│   │   ├── {store.go,clock.go,domains.go,links.go,linkops.go,media.go,sessions.go,users.go,visits.go,store_test.go}
+│   │   └── migrations/001_rbac.sql ... 007_user_media.sql
 │   ├── auth/
 │   │   ├── service.go            # 登录/登出/改密/会话
 │   │   ├── password.go           # bcrypt、策略、临时密码
-│   │   ├── rbac.go               # 权限注册表、requirePerm/requireSuper
+│   │   ├── rbac.go               # 权限注册表、内置角色
 │   │   └── seed.go               # 内置角色 + 超管种入
 │   ├── domain/{service.go,router.go,cache.go}
-│   ├── shortlink/{service.go,code.go,url.go}
-│   ├── geo/{locator.go,allowlist.go,countries.go}
-│   ├── media/{service.go,inspect.go,thumb.go,storage.go}
-│   ├── visit/{recorder.go,ip.go,retention.go}
-│   ├── httpapi/{router.go,session.go,auth.go,users.go,roles.go,domains.go,links.go,media.go,visits.go,settings.go,spa.go}
-│   └── redirect/{server.go,short.go}
+│   ├── shortlink/{service.go,code.go,url.go,service_test.go,shortlink_test.go}
+│   ├── geo/{locator.go,allowlist.go,countries.go,geo_test.go}
+│   ├── media/{service.go,inspect.go,thumb.go,limiter.go,media_test.go,user_media_test.go}
+│   ├── visit/{recorder.go,ip.go,retention.go,ip_test.go}
+│   ├── httpapi/{router.go,session.go,auth.go,respond.go,users.go,roles.go,domains.go,links.go,linkops.go,media.go,visits.go,settings.go,spa.go}
+│   ├── httpapi/{integration_test.go,session_test.go,linkops_test.go,link_isolation_test.go,media_security_test.go,spa_test.go}
+│   └── redirect/{server.go,gone.html,gone-image.svg}
 ├── web/src/
-│   ├── views/{Login,ForcePassword,LinkList,LinkDetail,MediaLibrary,DomainList,VisitLog,Settings,UserList,RoleList}.vue
-│   ├── components/{LinkFormDialog,MediaPicker,ImageDropZone,CountrySelect,DomainSelect,ModeTag,StatCards,PermCheckbox}.vue
-│   ├── stores/{auth,settings,server}.ts
+│   ├── views/{Login,ForcePassword,Forbidden,LinkList,LinkDetail,OperationLog,MediaLibrary,DomainList,VisitLog,Settings,UserList,RoleList}.vue
+│   ├── components/{LinkFormDialog,MediaPicker,ImageDropZone,CountrySelect,DomainSelect,ModeTag,StatCards,PermCheckbox,ServerStatusCard}.vue
+│   ├── layouts/AppLayout.vue
+│   ├── stores/{auth,server}.ts
 │   ├── router/index.ts            # meta.perm + 守卫
-│   └── api/index.ts
+│   ├── api/index.ts
+│   ├── {App.vue,main.ts,styles.css,types.ts,env.d.ts}
+│   └── ...
+├── scripts/{check-permissions.sh,smoke.sh}
+├── .github/workflows/{ci.yml,build-and-push-image.yml}
 └── docs/
 ```
 
 分层规则：
 
-1. 业务只写在 `auth`/`domain`/`shortlink`/`media`/`visit`，`httpapi` 与 `redirect` 只做适配。
-2. `httpapi` 每个路由必须显式挂 `requirePerm(...)` 或 `requireSuper()`，评审卡这条；无权限声明的路由视为 bug。
+1. 业务只写在 `auth`/`domain`/`shortlink`/`media`/`visit`/`geo`，`httpapi` 与 `redirect` 只做适配。
+2. `httpapi` 每个 `/api/v1` 路由必须显式挂 `requirePerm(...)`、`requireSuper(...)` 或 `loginRequired(...)`，评审卡这条；无权限声明的路由视为 bug。
 3. `redirect` 的 mux 不允许出现 `/api`、`/auth`、`/_media`。
 4. `bootstrap` 不 import 领域包（种子逻辑放 `auth/seed.go`，由 main 调用）。
 
@@ -284,6 +295,53 @@ CREATE INDEX IF NOT EXISTS idx_visits_ip          ON visits(ip);
 CREATE INDEX IF NOT EXISTS idx_visits_country     ON visits(country_code);
 ```
 
+```sql
+-- 006_link_operations.sql
+-- 链接增删改操作记录；link_id/domain_id 不加外键，删除后审计记录仍保留
+CREATE TABLE IF NOT EXISTS link_operations (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  batch_id      TEXT    NOT NULL DEFAULT '',
+  action        TEXT    NOT NULL CHECK (action IN ('create','update','delete','restore')),
+  actor_id      INTEGER REFERENCES users(id),
+  actor_name    TEXT    NOT NULL DEFAULT '',
+  link_id       INTEGER,
+  domain_id     INTEGER NOT NULL DEFAULT 0,
+  domain_host   TEXT    NOT NULL DEFAULT '',
+  code          TEXT    NOT NULL DEFAULT '',
+  mode          TEXT    NOT NULL DEFAULT '',
+  title         TEXT    NOT NULL DEFAULT '',
+  target_url    TEXT    NOT NULL DEFAULT '',
+  status        INTEGER NOT NULL DEFAULT 0,
+  item_count    INTEGER NOT NULL DEFAULT 1,
+  items_json    TEXT    NOT NULL DEFAULT '[]',
+  before_json   TEXT    NOT NULL DEFAULT '',
+  after_json    TEXT    NOT NULL DEFAULT '',
+  source_id     INTEGER,
+  restored_at   INTEGER,
+  restore_op_id INTEGER,
+  created_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_link_ops_created ON link_operations(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_link_ops_action  ON link_operations(action, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_link_ops_batch   ON link_operations(batch_id);
+CREATE INDEX IF NOT EXISTS idx_link_ops_actor   ON link_operations(actor_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_link_ops_link    ON link_operations(link_id);
+-- 同时对已有内置 admin 角色补齐 link:audit / link:restore 权限
+
+-- 007_user_media.sql
+CREATE TABLE IF NOT EXISTS user_media (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id    INTEGER NOT NULL REFERENCES users(id),
+  media_id   INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
+  created_at INTEGER NOT NULL,
+  deleted_at INTEGER,
+  UNIQUE (user_id, media_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_media_user  ON user_media(user_id, deleted_at, id DESC);
+CREATE INDEX IF NOT EXISTS idx_user_media_media ON user_media(media_id, deleted_at);
+-- 并用 media.created_by 回填历史 user_media 关联
+```
+
 约定：
 
 - 时间 unix 秒；前端格式化。
@@ -292,8 +350,9 @@ CREATE INDEX IF NOT EXISTS idx_visits_country     ON visits(country_code);
 - `links` 唯一键是 `(domain_id, code)`，不是 `code`。
 - `visits.domain_id` 冗余存一份，按域名统计不必 join。
 - 删域名前必须无链接；默认域名只有在设置新默认后才能删。
-- 删 media 前查引用；被引用拒绝。
-- 迁移用 `embed` + `schema_migrations(version)`。
+- 图片资源全局按 SHA-256 去重（`media.sha256` 唯一）；用户与图片的可见关系在 `user_media`，删除当前账号图片只把 `user_media.deleted_at` 置位（逻辑删除），不删 `media` 行和文件；`cleanup` 只物理删除既无有效用户关联也未被任何链接引用的媒体及其文件；被链接引用的媒体不可清理。
+- 链接操作记录（`link_operations`）保存创建/修改/删除/恢复快照；批量创建合并为一条记录，`items_json` 保存明细；只有单条删除可恢复。
+- 迁移使用 `embed` + `schema_migrations(version)`，按文件名序号执行；当前已有 `001_rbac` ~ `007_user_media`。**不要修改已执行的历史迁移，新增迁移按序号追加**；迁移内可用 `UPDATE roles` 为已有内置角色补充权限。
 
 ## 6. 接口清单
 
@@ -303,7 +362,7 @@ CREATE INDEX IF NOT EXISTS idx_visits_country     ON visits(country_code);
 
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
-| `POST` | `/auth/login` | 匿名 | `{username,password}` → 种 Cookie，返回 `{user,permissions}` |
+| `POST` | `/auth/login` | 匿名 | `{username,password}` → 种 Cookie，返回 `{user,permissions,mustChangePassword}` |
 | `POST` | `/auth/logout` | 登录 | 删除当前会话 |
 | `GET` | `/auth/me` | 登录 | 当前用户 + 权限 + `mustChangePassword` |
 | `POST` | `/auth/password` | 登录 | `{oldPassword,newPassword}`；成功后踢掉其他会话 |
@@ -321,17 +380,17 @@ CREATE INDEX IF NOT EXISTS idx_visits_country     ON visits(country_code);
 | `PATCH` | `/users/{id}` | 改显示名、角色、状态 |
 | `POST` | `/users/{id}/reset-password` | 生成临时密码回显一次，置 `must_change_password=1` |
 | `GET` | `/roles` | 角色列表 + 可用权限注册表 |
-| `POST` | `/roles` | `{code,name,description,permissions[]}` |
-| `PATCH` | `/roles/{id}` | 内置角色只允许改 name/description，不允许改 code/permissions？—— 见下 |
+| `POST` | `/roles` | `{code,name,description,permissions[]}`；code 为 2-32 位小写字母、数字或下划线且以字母开头 |
+| `PATCH` | `/roles/{id}` | 可改 name/description/permissions；角色 code 创建后不可改；`super_admin` 不可改权限 |
 | `DELETE` | `/roles/{id}` | 有用户引用或 `is_system=1` 时拒绝 |
 
 约束（服务端强制，不只是 UI）：
 
 - 不能改自己的角色/状态，不能停用最后一个超管。
-- 内置角色 `super_admin` 不可删、不可改权限；`admin`/`operator`/`viewer` 可改权限但不能删（`is_system=1`）。
+- 内置角色 `super_admin` 不可删、不可改权限；`admin`/`operator`/`viewer` 属于系统角色（`is_system=1`）不可删除，但允许在角色管理中修改名称/说明/权限（`super_admin` 权限固定为通配）。
 - 新用户默认 `must_change_password=1`。
 - 不提供删除用户接口，只停用。
-- `permissions` 必须来自注册表，出现未知 code 直接 400。
+- `permissions` 必须来自注册表，出现未知 code 直接 400；通配符 `*` 仅限内置超级管理员。
 
 ### 6.3 域名
 
@@ -359,46 +418,54 @@ CREATE INDEX IF NOT EXISTS idx_visits_country     ON visits(country_code);
 | `POST` | `/links/{id}/status` | `link:write` |
 | `GET` | `/links/check?domainId=&code=` | `link:read` |
 | `GET` | `/links/{id}/stats` | `link:read` |
+| `GET` | `/links/{id}/qrcode?size=512` | `link:read`；仅链接创建人；返回二维码 PNG，size 限制 128-1024 |
 | `GET` | `/link-operations` | `link:audit` |
 | `GET` | `/link-operations/{id}` | `link:audit` |
-| `GET` | `/link-operations/{id}/csv` | `link:audit` |
-| `POST` | `/link-operations/{id}/restore` | `link:restore` |
+| `GET` | `/link-operations/{id}/csv` | `link:audit`；仅创建类操作可导出 |
+| `POST` | `/link-operations/{id}/restore` | `link:restore`；仅单条删除记录可恢复 |
 | `GET` | `/media` | `media:read`；仅当前账号关联的图片 |
-| `POST` | `/media` | `media:write` |
+| `POST` | `/media` | `media:write`；按账号每小时限流（默认 5 张），成功后返回签名预览地址 |
 | `DELETE` | `/media/{id}` | `media:delete`；仅逻辑删除当前账号关联 |
 | `POST` | `/media/cleanup` | `media:delete` |
-| `GET` | `/_media/{public_id}` | 匿名但不可枚举，仅 admin 端口 |
-| `GET` | `/visits` | `visit:read` |
-| `POST` | `/visits/clear` | `visit:delete` |
-| `GET` | `/visits/export` | `visit:export` |
+| `GET` | `/_media/{publicID}` | 匿名但不可枚举，仅 admin 端口；需 `exp`/`sig` 签名 |
+| `GET` | `/_media/{publicID}/thumb` | 同上，返回 JPEG 缩略图 |
+| `GET` | `/visits` | `visit:read`；按当前账号创建的链接隔离 |
+| `POST` | `/visits/clear` | `visit:delete`；仅清空当前账号可见链接的访问日志 |
+| `GET` | `/visits/export` | `visit:export`；CSV 导出，带 BOM 与防公式注入转义 |
 | `GET` | `/countries` | 登录即可 |
 | `GET` | `/settings` | `settings:read`；**只读**，无 `PUT`，值来自配置文件与环境变量 |
-| `GET` | `/server/status` | `settings:read` |
+| `GET` | `/server/status` | `settings:read`；返回版本、运行时长、DB/geo 就绪状态等 |
 
 - `POST /links` 支持 `codeLength`（4-32，默认取配置 `codeLength`）与 `count`（1-100）。`count > 1` 时不能指定 `code`，整批链接与操作记录在同一事务内写入。
-- 链接列表、详情、统计、二维码以及访问日志均按 `links.created_by` 隔离；没有创建链接的角色（如 viewer）列表为空。
+- 链接列表、详情、统计、二维码及修改/删除/启停操作均按 `links.created_by` 隔离：每个账号只能看到/操作自己创建的链接（管理员也受此限制）；没有创建链接的角色（如 viewer）列表为空。访问日志同样按关联链接的 `created_by` 过滤。
+- 链接操作记录（`link-operations`）是全局审计视图，不按创建人隔离，仅持有 `link:audit` 的角色（内置仅管理员/超管）可查看；恢复操作需要 `link:restore`，恢复后的链接 `created_by` 记为执行恢复的当前账号。
 - 批量创建合并为一条操作记录，明细保存在 `items`；CSV 导出使用创建时的快照，不受后续删除影响。
-- 单条删除会保存完整快照。恢复时重新校验域名、图片和短码；短码已被占用或记录已恢复过会明确拒绝，不覆盖现有数据。
+- 单条删除会保存完整快照。恢复时重新校验域名、图片和短码；短码已被占用、原记录已恢复过或来源不属于当前账号时会明确拒绝，不覆盖现有数据。
+- 媒体预览签名使用 HMAC-SHA256 绑定 `publicID`、是否缩略图与过期时间；默认 1 小时有效，签名错误/过期按 404 处理。上传配额按进程内维护，重启后重置；只有成功上传才消耗配额，失败会归还。
 
 ### 6.5 short 端口（:8081）
 
 | 路由 | 行为 |
 | --- | --- |
-| `GET /{code}` | 按 `Host` 选域名 → 查 `(domain_id, code)`；通过则 302 / 图片字节；停用/过期 404；国家不符 404/403 |
+| `GET /{code}` | 按 `Host` 选域名 → 查 `(domain_id, code)`；通过则 302 / 图片字节；停用/过期/图片丢失返回 `410 Gone`；未知短码 404；国家/地区不符返回 `blockedStatus`（默认 404，可配 403） |
 | `HEAD /{code}` | 同上，不写 body |
 | `GET /healthz` | 200 |
-| `GET /readyz` | DB ping |
-| 其他 | 404 |
+| `GET /readyz` | DB ping，失败 503 |
+| 非 GET/HEAD 请求 | 405 Method Not Allowed |
+| 其他未知路径 | 404 |
 
 - 未知 `Host`：默认 404；`allowUnknownHost=true` 时回退到默认域名（仅本地调试）。
 - 短码大小写敏感；`Host` 大小写不敏感。
-- 响应头与 302 语义同前：`ETag`、`Cache-Control: public, max-age=300`、`nosniff`。
+- 302/图片响应头：`ETag`（图片）、`Cache-Control: public, max-age=300`、`X-Content-Type-Options: nosniff`；410 响应带 `Cache-Control: no-store`。
+- 国家/地区拦截为 2xx 之外错误响应时带 `Cache-Control: no-store` 和 `nosniff`，访问日志记录 `blocked`、对应状态码、国家信息。
 
 ## 7. 关键实现约定
 
 ### 7.1 短码
 
-7 位 `[0-9a-zA-Z]`，同域名内冲突重试 5 次。自定义码 `^[0-9A-Za-z_-]{3,32}$`，撞保留字（`_media`、`healthz`、`readyz`、`api`、`assets`）拒绝。不同域名可用同一短码。
+- 自动生成长度取配置 `codeLength`（默认 7，可配 4-32），字符集 `[0-9a-zA-Z]`；批量创建时可在请求中指定 `codeLength`（4-32）。
+- 自定义码必须匹配 `^[0-9A-Za-z_-]{3,32}$`，且不能命中保留字：`_media`、`healthz`、`readyz`、`api`、`assets`、`auth`、`favicon.ico`、`robots.txt`；也不能与 `adminPath`（去掉 `/` 后，不区分大小写）相同。
+- 同域名内冲突会重试（外层最多 3 轮，每轮生成最多尝试 10 次）；不同域名可用同一短码。
 
 ### 7.2 目标 URL
 
@@ -435,13 +502,13 @@ ip2region 命中     → country=中国, code=CN
 ### 7.5 图片
 
 1. 仅 `media:write` 可上传；处理器内再校验一次权限，并要求 CSRF 标记与同源 Origin。
-2. `MaxBytesReader` + `maxUploadMB`（1-100）限制总大小；multipart 只把 1MB 放内存，其余落临时文件并在请求结束时清理。
-3. `DecodeConfig` 只收 png/jpeg/gif/webp，拒 SVG；像素 ≤ 50MP，单边 ≤ 12000，避免极端长条图撑爆缩略图内存。
-4. 解码与缩略图生成串行执行；缩略图最长边 ≤ 2048。
-5. 原子落盘 `<mediaDir>/YYYY/MM/DD/<uuid>.<ext>` + `<mediaDir>/thumbs/<uuid>.jpg`。
+2. `MaxBytesReader` + `maxUploadMB`（默认 10，可配 1-100）限制总大小；multipart 只把 1MB 放内存，其余落临时文件并在请求结束时清理。
+3. `DecodeConfig` 只收 png/jpeg/gif/webp，拒 SVG；像素 ≤ 5000 万、单边 ≤ 12000，避免极端长条图撑爆缩略图内存。
+4. 解码与缩略图生成串行执行；缩略图按 `thumbWidth`（默认 480，可配 16-2048）等比缩放且最长边 ≤ 2048，输出 JPEG（质量 85）。
+5. 原子落盘 `<mediaDir>/YYYY/MM/DD/<16位随机base62>.<ext>` + `<mediaDir>/thumbs/<id>.jpg`。
 6. 写 `media` 行（`sha256` 唯一）与 `user_media` 关联：相同图片多个用户上传时 `media` 不新增，只补关联；同一用户重复上传不会重复建关联。
-7. 管理端预览 `/_media/{public_id}?exp=...&sig=...`：HMAC-SHA256 签名绑定 public_id、原图/缩略图与过期时间，默认 1 小时；无签名或签名错误返回 404。公开面不暴露该路由。
-8. 每个账号每小时最多成功上传 5 张（`uploadLimitPerHour`，0 为不限）；失败上传会归还配额。计数在进程内维护，重启后重置。
+7. 管理端预览 `/_media/{publicID}?exp=...&sig=...` 与缩略图 `/_media/{publicID}/thumb`：HMAC-SHA256 签名绑定 `publicID`、原图/缩略图与过期时间，默认 1 小时；无签名或签名错误返回 404。公开面不暴露该路由。
+8. 每个账号每小时最多成功上传 `uploadLimitPerHour` 张（默认 5，0 为不限）；失败上传会归还配额。计数在进程内维护，重启后重置。
 9. `GET /api/v1/media` 只列当前账号有效关联的图片；图片选择器同样只显示自己的图片。
 10. `DELETE /api/v1/media/{id}` 只把 `user_media.deleted_at` 置为当前时间，不删除 `media` 行和文件；已引用该图的短链继续正常访问。
 11. `cleanup` 只物理删除既无有效用户关联、也未被链接引用的图片及其文件。
@@ -466,8 +533,8 @@ settings:read
 | --- | --- | --- |
 | `super_admin` | 超级管理员 | `["*"]` |
 | `admin` | 管理员 | 除用户/角色外的全部业务权限，含 `link:delete`、`link:audit`、`link:restore`、`media:delete`、`domain:write`、`settings:read` |
-| `operator` | 运营 | `link:read/write`、`media:read/write`、`visit:read`、`domain:read`。**无 `link:delete`、无 `media:delete`**，只能禁用链接 |
-| `viewer` | 只读 | 所有 `:read` |
+| `operator` | 运营 | `link:read/write`、`media:read/write`、`visit:read`、`domain:read`。**无 `link:delete`、无 `media:delete`、无 `link:audit`/`link:restore`**，只能禁用链接 |
+| `viewer` | 只读 | `link:read`、`media:read`、`visit:read`、`domain:read`；**无 `link:audit`/`link:restore`、无 `settings:read`** |
 
 - 运营点"删除"在 UI 上不可见，直接调 `DELETE /links/{id}` 返回 403；禁用（`POST /links/{id}/status`）走 `link:write`，允许。
 
@@ -480,7 +547,7 @@ settings:read
 
 **登录流程**：
 
-1. 校验用户名/密码（bcrypt），失败计数（IP 10 次/5 分钟，用户名 5 次/5 分钟）→ 429。
+1. 校验用户名/密码（bcrypt），失败计数按 IP 与用户名两个 key 分别累计，达到 `loginMaxAttempts`（默认 5 次）/`loginWindowMinutes`（默认 5 分钟）→ 429。
 2. 生成 32 字节随机 token，`sha256` 存 `sessions`，明文只进 Cookie。
 3. 更新 `last_login_at`；若 `must_change_password=1`，前端强制跳改密页。
 4. 每次请求 `session` 中间件：查 `token_hash` → 校验 `expires_at` → 加载 user + role（停用/角色不存在即 401），刷新 `last_seen_at`（节流：每分钟最多写一次）。
@@ -503,60 +570,85 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
 → 查 (domainID, code) 缓存 → DB
 ```
 
-- 缓存 key：`domainID` → Domain、`domainID:code` → Link；域名增删改时主动失效。
+- 缓存 key：`domainID` → Domain（TTL 60s）、`domainID:code` → Link（TTL 5 分钟）；域名/链接增删改时主动清空对应缓存。
 - `link.shortURL = domain.base_url + "/" + code`，由后端拼，前端不拼。
 - 同一 `code` 在不同域名互不影响；改域名 `host/base_url` 后所有短链立即指向新地址（DB 只存关系）。
 - 域名列表页显示每个域名的链接数；默认域名有唯一索引保证只有一个。
-- Ingress/nginx 每个短链域名一条规则，全部指向 `:8081`。
+- nginx/Ingress 每个短链域名一条 server/rule，全部指向 `:8081`（`deploy/nginx` 模板含通配 server 与 `s1.example.com` 示例）。
 
 ### 7.8 配置与优先级
 
-```text
-configVersion, adminAddr, shortAddr, adminPath,
-sessionTTLHours(168), cookieSecure(默认按请求协议判断), loginMaxAttempts, loginWindowMinutes,
-trustProxy, trustedProxies, clientIPHeaders,
-redirectStatus, blockedStatus, defaultExpireDays, codeLength, allowUnknownHost,
-visitRetentionDays, allowLAN, unknownCountryPolicy, defaultCountryAllow,
-mediaDir, maxUploadMB, thumbWidth, uploadLimitPerHour, geoV4Path, geoV6Path, logLevel, logFormat
-```
+配置文件结构见 `defaults/config.json` 与 `internal/config/config.go`（`Config` 结构体）。配置项、默认值与环境变量映射：
 
-- `mediaSigningKey` 仅从环境变量 `COB_SHORT_LINK_MEDIA_SIGNING_KEY` 读取，不写入配置文件，也不出现在设置页；留空时启动随机生成。
+| 配置项（JSON） | 默认值 | 环境变量 | 说明/校验 |
+| --- | --- | --- | --- |
+| `configVersion` | `1` | — | 配置模板版本 |
+| `adminAddr` | `:8080` | `COB_SHORT_LINK_ADMIN_ADDR` | 管理端监听地址；flag `--admin-addr` |
+| `shortAddr` | `:8081` | `COB_SHORT_LINK_SHORT_ADDR` | 短链端监听地址；flag `--short-addr` |
+| `adminPath` | `""` | `COB_SHORT_LINK_ADMIN_PATH` | 管理端一级路径（如 `/admin`）；单级路径，禁止 `api/auth/assets/_media/healthz/readyz/favicon.ico`；flag `--admin-path` |
+| `sessionTTLHours` | `168` | `COB_SHORT_LINK_SESSION_TTL_HOURS` | 会话有效期（小时），必须 > 0 |
+| `cookieSecure` | 未设置 | `COB_SHORT_LINK_COOKIE_SECURE` | 显式强制会话 Cookie 带 Secure；未设置时按请求协议（TLS 或可信代理 `X-Forwarded-Proto`）自动判断 |
+| `loginMaxAttempts` | `5` | `COB_SHORT_LINK_LOGIN_MAX_ATTEMPTS` | 登录失败上限（IP 与用户名分别计数） |
+| `loginWindowMinutes` | `5` | `COB_SHORT_LINK_LOGIN_WINDOW_MINUTES` | 登录失败统计窗口（分钟） |
+| `trustProxy` | `true` | `COB_SHORT_LINK_TRUST_PROXY` | 是否信任代理头 |
+| `trustedProxies` | 回环/私网/`fc00::/7`/`fe80::/10` | `COB_SHORT_LINK_TRUSTED_PROXIES` | 逗号分隔 CIDR 列表；覆盖默认值 |
+| `clientIPHeaders` | `X-Real-IP`, `X-Forwarded-For` | `COB_SHORT_LINK_CLIENT_IP_HEADERS` | 逗号分隔 IP 头优先级 |
+| `redirectStatus` | `302` | `COB_SHORT_LINK_REDIRECT_STATUS` | 短链跳转状态码 |
+| `blockedStatus` | `404` | `COB_SHORT_LINK_BLOCKED_STATUS` | 国家/地区拦截返回码（404/403） |
+| `defaultExpireDays` | `0`（永久） | `COB_SHORT_LINK_DEFAULT_EXPIRE_DAYS` | 未显式设置有效期时的默认天数 |
+| `codeLength` | `7` | `COB_SHORT_LINK_CODE_LENGTH` | 自动短码长度，4-32 |
+| `allowUnknownHost` | `false` | `COB_SHORT_LINK_ALLOW_UNKNOWN_HOST` | 未知 Host 是否回退默认域名（仅本地调试） |
+| `visitRetentionDays` | `90` | `COB_SHORT_LINK_VISIT_RETENTION_DAYS` | 访问日志保留天数 |
+| `allowLAN` | `true` | `COB_SHORT_LINK_ALLOW_LAN` | 内网/回环 IP 是否放行 |
+| `unknownCountryPolicy` | `deny` | `COB_SHORT_LINK_UNKNOWN_COUNTRY_POLICY` | 未知国家策略：`allow` 或 `deny` |
+| `defaultCountryAllow` | `""` | `COB_SHORT_LINK_DEFAULT_COUNTRY_ALLOW` | 默认国家白名单（逗号分隔） |
+| `mediaDir` | `pic` | `COB_SHORT_LINK_MEDIA_DIR` | 媒体目录（相对 `dataDir` 或绝对路径） |
+| `maxUploadMB` | `10` | `COB_SHORT_LINK_MAX_UPLOAD_MB` | 单张上传大小上限（MB），1-100 |
+| `thumbWidth` | `480` | `COB_SHORT_LINK_THUMB_WIDTH` | 缩略图目标宽度（px），16-2048；最长边同时受 2048 限制 |
+| `uploadLimitPerHour` | `5` | `COB_SHORT_LINK_UPLOAD_LIMIT_PER_HOUR` | 每账号每小时上传上限，0 为不限，0-1000 |
+| `mediaSigningKey` | 未配置 | `COB_SHORT_LINK_MEDIA_SIGNING_KEY` | 仅环境变量；至少 16 位；不写入配置文件、不出现在设置页；留空时启动随机生成（重启后旧预览 URL 失效） |
+| `geoV4Path` | `geo/ip2region_v4.xdb` | `COB_SHORT_LINK_GEO_V4_PATH` | IPv4 地址库路径（相对 `dataDir` 或绝对路径） |
+| `geoV6Path` | `""` | `COB_SHORT_LINK_GEO_V6_PATH` | IPv6 地址库路径（默认未配置） |
+| `logLevel` | `info` | `COB_SHORT_LINK_LOG_LEVEL` | `debug`/`info`/`warn`/`error`；flag `--log-level` |
+| `logFormat` | `text` | `COB_SHORT_LINK_LOG_FORMAT` | `text` 或 `json`；flag `--log-format` |
+| `configPath`（运行期） | `config/config.json` | `COB_SHORT_LINK_CONFIG` | 配置文件路径；flag `--config` |
+| `dataDir`（运行期） | `data` | `COB_SHORT_LINK_DATA_DIR` | 数据目录；flag `--data-dir` |
 
-优先级：**flag > `COB_SHORT_LINK_*` env > 文件 > 默认值**。运行期**只读**：没有任何接口能改这些值，改配置必须改文件/环境变量后重启。
+其他启动/运行时环境变量：
 
-- 首次启动相关 env：`COB_SHORT_LINK_INIT_ADMIN_USERNAME`（默认 `admin`）、`COB_SHORT_LINK_INIT_ADMIN_PASSWORD`（**必填**）、`COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE`、`COB_SHORT_LINK_DEFAULT_DOMAIN`、`COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL`。
-- 会话相关：`COB_SHORT_LINK_SESSION_TTL_HOURS`、`COB_SHORT_LINK_COOKIE_SECURE`。
-- 管理端路径：`COB_SHORT_LINK_ADMIN_PATH`（如 `/admin`，空值表示根路径；必须与 nginx 模板使用同一个值）。
-- 配置文件**不含任何密码或密钥**；`INIT_ADMIN_PASSWORD` 只从环境变量读取，不写入文件、不打印。
-- 配置写回仅用于"补缺失键"：临时文件 + fsync + rename。
-- SQLite DSN 开 WAL / busy_timeout / foreign_keys，`SetMaxOpenConns(1)`。
+- 首次启动与种子：`COB_SHORT_LINK_INIT_ADMIN_USERNAME`（默认 `admin`）、`COB_SHORT_LINK_INIT_ADMIN_PASSWORD`（**首次无用户时必填**，不写入文件、不打印）、`COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE`、`COB_SHORT_LINK_DEFAULT_DOMAIN`、`COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL`。
+- 配置自愈：`COB_SHORT_LINK_RESET_CONFIG=1` 时启动前把已有配置备份为 `config.json.reset-<ts>` 并从模板重建。
+- 仅本地开发：`COB_SHORT_LINK_INSECURE_NO_AUTH=1` 跳过登录并伪造超管身份，启动日志警告，生产禁用。
+- 优先级：**命令行 flag > `COB_SHORT_LINK_*` 环境变量 > 配置文件 > 内置默认值**。
+- 运行期**只读**：没有任何接口能修改这些值；设置页只展示生效值；修改必须改配置文件/环境变量后重启。
+- 配置文件**不含任何密码或密钥**；配置写回仅用于补齐缺失键（临时文件 + fsync + rename，改前备份 `config.json.bak-<ts>`）。
+- SQLite DSN 开启 WAL / busy_timeout / foreign_keys / synchronous(NORMAL)，`SetMaxOpenConns(1)`。
 
-### 7.9 启动引导（`bootstrap.Ensure`）
+### 7.9 启动引导
 
 ```text
 /app
-├── cob-short-link
-├── defaults/{config.json, geo/ip2region_v4.xdb}
-├── config/                 # 卷
-└── data/                   # 卷：cob-short-link.db、pic/、geo/、tmp/
+├── cob-short-link            # 内嵌 config 模板与 geo 库（defaults、assets 包）
+├── docker-entrypoint.sh      # 仅 umask + exec
+├── config/                   # 卷：config.json（不存在时从内嵌模板生成）
+└── data/                     # 卷：cob-short-link.db、pic/（mediaDir）、geo/、tmp/
 ```
 
-每次启动顺序执行，幂等：
+启动顺序（`cmd/server/main.go`，每步幂等，失败即退出码 1）：
 
-1. 解析路径（flag > env > 默认）。
-2. 建目录：`config/`、`data/`、`data/pic`、`data/geo`、`data/tmp`，模式 0755；**`config/` 不存在就自动创建**。
-3. 配置文件：
-   - 目标 `config/config.json` **不存在、0 字节或只有空白** → 从 `defaults/config.json` **复制模板**（复制而非软链，模板保持原样），经临时文件 + fsync + rename 落位，日志记录"已从模板初始化配置"。
-   - `config/` 存在但不可写且文件缺失 → 退出码 1，提示检查卷挂载与 UID/GID。
-   - 存在但 JSON 非法 → **不覆盖**，退出码 1，提示备份或 `COB_SHORT_LINK_RESET_CONFIG=1` 重建。
-   - 存在且合法 → 与默认值深合并补缺失键（升级新增项自动出现），改前备份 `config.json.bak-<ts>`。
-4. 写权限自检（`data/`、`pic/`），失败提示 UID/GID 与 `fsGroup`。
-5. geo 库：缺失则从 `defaults/geo/` 复制；`VerifyFromFile` 失败则 `geoReady=false` 降级。
-6. 打开 DB，跑迁移。
-7. 种子：内置角色 upsert；`users` 为空时读取 `COB_SHORT_LINK_INIT_ADMIN_USERNAME/PASSWORD` 建超管（**密码必填**，缺失或弱密码直接退出）；域名表为空且 env 有默认域名时创建（角色/超管在 `auth/seed.go`，默认域名在 `domain`）。
-8. 启动两个 listener。
+1. `config.Load`：先解析配置文件路径与数据目录（flag/env），读取 JSON（缺失时用内置默认值继续，随后由 bootstrap 落盘），应用环境变量与 flag，校验并规范化配置。
+2. `bootstrap.Ensure(cfg, log)`（**不打开 DB、不种入角色**）：
+   - 创建目录：配置目录、`data/`、`data/<mediaDir>`（默认 `pic`）、`data/geo/`、`data/tmp/`，权限 0755；目录不可创建/不可写时报错并提示卷挂载与 UID/GID。
+   - 配置初始化：`COB_SHORT_LINK_RESET_CONFIG=1` 时先把旧配置重命名为 `config.json.reset-<ts>`；`config/config.json` 不存在、0 字节或只有空白 → 从 `defaults.ConfigJSON()` 复制（经临时文件 + fsync + rename）；存在但 JSON 非法 → **拒绝启动、不覆盖**；存在且合法 → 与内嵌模板做键补齐（缺失键从模板复制并备份为 `config.json.bak-<ts>`）。
+   - 写权限自检：`data/`、`data/<mediaDir>`、`data/tmp/`。
+   - geo 库：目标路径不存在且内嵌 `assets/ip2region_v4.xdb` 非空 → 原子释放；随后校验库文件，损坏时仅告警，运行时 geo 降级为 `geoReady=false`。
+3. `store.Open(cfg.DBPath())`：创建/打开 SQLite，执行 `migrations/001~007`（按 `schema_migrations` 记录跳过已执行项），启用 WAL 等 PRAGMA，`SetMaxOpenConns(1)`。
+4. `auth.Seed`：内置角色按 code 仅在不存在时插入；`users` 表为空时读取 `COB_SHORT_LINK_INIT_ADMIN_USERNAME/PASSWORD` 创建超管（密码缺失/弱密码直接返回错误退出，不打印明文）。
+5. `domain.SeedDefault`：`domains` 表为空且配置了 `COB_SHORT_LINK_DEFAULT_DOMAIN` 时创建默认短链域名。
+6. 初始化 `geo`、`auth.Service`、`shortlink.Service`、`media.Service`、`visit` 提取/批量记录/保留期清理。
+7. 启动 admin `:8080` 与 short `:8081` 两个 listener；访问日志中间件记录请求摘要（不记录 Cookie/密码/请求体），安全头中间件统一下发。
 
-`deploy/docker/docker-entrypoint.sh` 只做 `umask + exec`，`SIGTERM` 直达进程；关闭顺序：停两个 listener → flush 日志 → 关 DB → 关 geo。
+`deploy/docker/docker-entrypoint.sh` 只做 `umask 022 + exec`，`SIGTERM` 直达进程；收到 `SIGINT/SIGTERM` 后并行关闭两个 listener（15 秒超时），等待处理完成，取消后台任务并关闭 recorder/DB/geo。
 
 ### 7.10 失效链接的呈现（410）
 
@@ -569,7 +661,7 @@ mediaDir, maxUploadMB, thumbWidth, uploadLimitPerHour, geoV4Path, geoV6Path, log
 
 - 响应头 `Cache-Control: no-store`、`X-Content-Type-Options: nosniff`，避免重新启用后浏览器/代理仍显示旧状态。
 - 页面与占位图**内嵌在二进制**（`//go:embed`），不依赖外部资源，也不含目标地址等敏感信息。
-- 访问日志记 `result=disabled|expired`、`status_code=410`，仍可在后台排查。
+- 访问日志记 `result=disabled|expired|error`、`status_code=410`，仍可在后台排查。
 - 未知短码仍是 `404`（不暴露"曾经存在"）；国家拦截按 `blockedStatus`（404/403）。
 
 
@@ -578,34 +670,45 @@ mediaDir, maxUploadMB, thumbWidth, uploadLimitPerHour, geoV4Path, geoV6Path, log
 ### 8.1 本地
 
 ```bash
-# 后端（本地可不验密码，但仍需给初始账号密码以完成种子）
+# 后端（首次空库仍需提供初始超管密码完成种子）
 COB_SHORT_LINK_INSECURE_NO_AUTH=1 \
 COB_SHORT_LINK_INIT_ADMIN_PASSWORD=devpassword123 \
 go run ./cmd/server --config ./dev/config.json --data-dir ./dev/data
-# 前端（Vite 代理 /api、/_media 到 :8080）
-cd web && npm run dev
+# 前端（Vite 开发服务器默认 5173，代理 /api、/auth、/_media 到 :8080 并改写 Origin）
+cd web && npm install && npm run dev
 ```
 
-`INSECURE_NO_AUTH` 仅本地开发：跳过登录校验并伪造超管身份，启动日志醒目警告，生产禁用。
+Go/Node 版本要求见 `go.mod` 与 `web/package.json`（`engines`）。`INSECURE_NO_AUTH` 仅本地开发：跳过登录校验并伪造超管身份，启动日志醒目警告，生产禁用。也可用 `make dev`、`make build`、`make check`、`make test`。
 
 ### 8.2 镜像
 
-多阶段：`node` 构建 `web/dist` → `golang` 编译 `./cmd/server` → `alpine` 运行；`CGO_ENABLED=0`、非 root、`EXPOSE 8080 8081`、两卷、entrypoint `exec`。
+`deploy/docker/Dockerfile` 为多阶段构建（具体基础镜像版本见文件）：
 
-### 8.3 k3s
+- `web` 阶段：基于 Node 构建 `web/dist`（先 `npm ci`，再 `npm run build`）；
+- `build` 阶段：基于 Go 编译 `./cmd/server`，`CGO_ENABLED=0`，通过 `-ldflags -X main.version=...` 注入版本，支持 `TARGETOS`/`TARGETARCH`；
+- 运行阶段：Alpine + ca-certificates/tzdata，创建 UID/GID `10001` 非 root 用户，包含 `docker-entrypoint.sh`（仅 `umask + exec`），声明 `EXPOSE 8080 8081` 与 `/app/config`、`/app/data` 两卷；默认环境变量设置 `COB_SHORT_LINK_ADMIN_PATH=/admin`、`COB_SHORT_LINK_LOG_FORMAT=json`、数据/配置路径等；内置 `HEALTHCHECK`。
 
-- `Service` 两个端口：`admin:8080`、`short:8081`。
-- `Ingress`：管理域名 → 8080；每个短链域名 → 8081（一条 rule）。
-- `replicas: 1` + `Recreate`；两个 PVC（config、data）；`fsGroup: 10001`；探针 `/healthz`、`/readyz`。
-- 多域名 TLS 用 cert-manager，按 host 签证书。
-- **首次启动必须注入** `COB_SHORT_LINK_INIT_ADMIN_USERNAME` / `COB_SHORT_LINK_INIT_ADMIN_PASSWORD`（来自 Secret）；缺失时 Pod 启动失败，日志给出明确提示。账号建成后 Secret 可保留或删除，后续启动不再读取。
+### 8.3 k3s / Kubernetes
+
+`deploy/k8s/deployment.yaml` 包含 Namespace、Secret（`cob-short-link-init-admin`）、ConfigMap（`cob-short-link-config`，含 `COB_SHORT_LINK_ADMIN_PATH` 与 `COB_SHORT_LINK_UPLOAD_LIMIT_PER_HOUR`）、Deployment 与 Service：
+
+- `replicas: 1` + `strategy: Recreate`；`securityContext` 非 root（`runAsUser/runAsGroup/fsGroup: 10001`）。
+- 存储为宿主机 `hostPath`：`/data/cob-short-link/config` 与 `/data/cob-short-link/data`（`DirectoryOrCreate`），由 `initContainers` 以 root 创建并 `chown -R 10001:10001`；**不是 PVC**。多节点集群需配合 `nodeSelector`/`affinity` 固定 Pod，或改用 local PV。
+- 容器 `envFrom` 引用 ConfigMap 与 Secret（`secretRef.optional: true`）；首次启动仍必须提供初始超管密码 Secret，账号创建后可移除/保留。
+- 探针：`startupProbe`（`/healthz`，2s×30）、`readinessProbe`（`/readyz`，5s 后每 10s）、`livenessProbe`（`/healthz`，10s 后每 20s），均在 admin 端口。
+- `Service` 为 `ClusterIP`，暴露 `admin:8080`、`short:8081`。**清单不包含 Ingress/PVC**；示例镜像版本见 `deployment.yaml`。如需外部 HTTPS 暴露，请自行配置 Ingress/Gateway，并保留原始 `Host` 与 `X-Forwarded-Proto`（CSRF 同源校验和 Secure Cookie 依赖它们），短链域名规则指向 `short:8081`。
 
 ### 8.4 nginx
 
-- 管理域名：`proxy_pass :8080`，`client_max_body_size 12m`。
-- 短链域名：每个 `server_name` 一条，`proxy_pass :8081`。
-- 两边都必须透传 `Host`、`X-Real-IP`、`X-Forwarded-For`、`X-Forwarded-Proto`。
-- 同域名部署时只把 `COB_SHORT_LINK_ADMIN_PATH`（如 `/admin`）下的一级路径交给管理端，其余路径全部交给短链服务；nginx 模板由 envsubst 渲染，应用与 nginx 必须使用同一个路径值。
+`deploy/nginx/cob-short-link.conf` 是 `envsubst` 模板（compose 用 nginx 官方镜像启动时渲染），所需变量：`COB_SHORT_LINK_ADMIN_PATH`、`COB_SHORT_LINK_ADMIN_UPSTREAM`、`COB_SHORT_LINK_SHORT_UPSTREAM`。
+
+- 第一个 `server`（`listen 80`、`server_name _`）：
+  - `location = ${COB_SHORT_LINK_ADMIN_PATH}` 308 重定向到带尾斜杠的路径；
+  - `location ^~ ${COB_SHORT_LINK_ADMIN_PATH}/` 转发到管理端 `:8080`（SPA、API、`/_media`），保留原始路径；
+  - 其余 `location /` 转发到短链端 `:8081`，并关闭代理缓存（`proxy_cache off`）。
+- 模板还包含 `server_name s1.example.com` 的短链域名示例 `server`，`/` 直接转发到 `:8081`。
+- `client_max_body_size 12m`；所有 `location` 透传 `Host`、`X-Real-IP`、`X-Forwarded-For`、`X-Forwarded-Proto`。
+- 应用与 nginx 必须使用同一个 `COB_SHORT_LINK_ADMIN_PATH` 值；Go 服务收到带前缀请求后去掉前缀再交给内部 mux，并据此注入 SPA 的 `<base>`、API 基础路径和 Cookie `Path`；探针 `/healthz`、`/readyz` 仍允许直接访问根路径方便容器/K8s 检查。
 
 ## 9. 安全
 
@@ -616,31 +719,35 @@ cd web && npm run dev
 | CSRF | 非 GET 要求 `X-Requested-With` + Origin 校验；不用 Cookie 做权限载体之外的事 |
 | 越权 | 每个路由显式 `requirePerm`；用户/角色接口 `requireSuper`；服务端再校验"不能改自己/最后一个超管" |
 | 端口隔离 | 短链端口无管理路由 |
-| 上传 | 四格式、禁 SVG、10MB、50MP、随机文件名、目录不在静态根 |
-| 预览 | `public_id` 不可枚举；仅 admin 端口 |
+| 上传 | 仅 PNG/JPEG/GIF/WebP、禁 SVG、默认 10MB（可配 1-100）、≤50MP 且单边 ≤12000、随机文件名、目录不在静态根 |
+| 上传配额 | 每账号每小时默认 5 张（可配 0-1000，0 不限），失败归还配额；计数进程内、重启重置 |
+| 预览 | `publicID` 不可枚举；仅 admin 端口；HMAC 签名 + 过期时间；缩略图独立签名 |
+| 响应头 | 全局 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()` |
 | 配置 | 运行期只读，无写接口；配置文件不含密钥；超管初始密码只从 env 读取、不打印、不落盘 |
 | 敏感信息 | 密码哈希、token 明文、临时密码都不进日志/响应（临时密码仅创建时回显一次） |
-| 暴力破解 | 登录限流 + 会话过期 + 密码策略 |
+| 暴力破解 | 登录限流（IP 与用户名分别计数）+ 会话过期 + 密码策略 |
+| 操作审计 | 链接新增/修改/删除（含批量）写入 `link_operations` 快照，恢复前重新校验且不覆盖现有数据 |
 
 ## 10. 风险与取舍
 
 | 风险 | 影响 | 应对 |
 | --- | --- | --- |
-| 权限漏配 | 越权 | 路由必须显式声明；CI 里加"新增路由未声明权限"的静态检查（M4）；单测覆盖 403 |
-| 超管锁死 | 无法管理 | 禁止停用/降级最后一个超管；`COB_SHORT_LINK_RESET_ADMIN_PASSWORD` 应急（M4） |
+| 权限漏配 | 越权 | 路由必须显式声明；`scripts/check-permissions.sh` 在 CI 中静态检查新增 `/api/v1` 路由是否声明权限；单测覆盖 403 |
+| 超管锁死 | 无法管理 | 禁止停用/降级最后一个超管；当前未实现 `RESET_ADMIN_PASSWORD` 应急变量，恢复需通过数据库/部署侧人工处理 |
 | 首次启动缺 env | 起不来 | 启动失败并给明确提示；部署时先建 Secret |
-| 410 被缓存 | 重新启用后仍显示"已消失" | 响应 `Cache-Control: no-store`；文档提示 nginx/CDN 不要缓存 410 |
-| 运营误删 | 链接/图片丢失 | 运营角色无 `link:delete`/`media:delete`；UI 隐藏；后端 403 兜底 |
+| 410 被缓存 | 重新启用后仍显示"已消失" | 响应 `Cache-Control: no-store`；nginx 短链代理关闭缓存，CDN 不应缓存 410 |
+| 运营误删 | 链接/图片丢失 | 运营角色无 `link:delete`/`media:delete`；UI 隐藏；后端 403 兜底；删除走操作记录快照可尝试恢复 |
 | 配置被线上改动 | 行为漂移、无法审计 | 无写接口；只读页面展示生效值；改配置走 Git/ConfigMap + 重启 |
 | 多域名配置错 | 短链指向错域名 | `base_url` 与 `host` 一致性校验；列表页展示实际短链；单测 |
 | 未知 Host | 短链 404 | `allowUnknownHost` 可回退默认域名；启动日志打印已加载域名 |
 | 域名被删 | 链接全挂 | 有链接禁止删除；删除前二次确认 + 输入域名 |
 | IP 头缺失/伪造 | 记录失真 | 只信任可信网段；缺失记 `none` 不报错；直连忽略头 |
-| 空卷/坏配置 | 起不来/配置被重置 | 空文件才初始化；坏 JSON 退出；补键前备份 |
+| 空卷/坏配置 | 起不来/配置被重置 | 空文件才初始化；坏 JSON 退出；补键前备份；`RESET_CONFIG=1` 显式重建 |
 | SQLite 单写者 | 不能水平扩 | 单副本 + Recreate；扩容换 MySQL |
 | IP 归属误判 | 正常用户被拦 | 默认 404；日志可查；策略可调 |
 | 会话表膨胀 | 磁盘 | 每日清理过期会话 |
-| 图片盗链/磁盘 | 带宽、存储 | 10MB、去重、清理、统计；M5 签名/Referer |
+| 图片盗链/磁盘 | 带宽、存储 | 默认 10MB 上限、SHA-256 去重、上传限额、清理、统计；媒体预览已加 HMAC 签名，短链图片防盗链 Referer 白名单仍在后续可选范围 |
+| 媒体预览签名密钥未配置 | 重启后旧预览 URL 失效 | 生产通过 `COB_SHORT_LINK_MEDIA_SIGNING_KEY` 注入固定密钥（≥16 位） |
 
 ## 11. v1 完成定义（DoD）
 
@@ -665,18 +772,20 @@ cd web && npm run dev
 
 **核心功能**
 
-14. 链接增删改查/搜索/分页/启停；重启数据仍在。
-15. `redirect` 302 正确；`image` 返回 `200 image/*` + ETag + 304。
-16. 禁用/过期：`redirect` 返回 `410` +「链接已消失」页；`image` 返回 `410` +「图片已消失」占位图；两者都带 `Cache-Control: no-store`，重新启用后立即恢复。
-17. 上传/拖拽/粘贴、去重、缩略图、引用保护、未引用清理。
+14. 链接增删改查/搜索/分页/启停/批量创建；重启数据仍在；批量创建单次可指定 1-100 条与 4-32 位短码长度。
+15. `redirect` 按 `redirectStatus`（默认 302）跳转；`image` 返回 `200 image/*` + ETag + 304/Range。
+16. 禁用/过期：`redirect` 返回 `410` +「链接已消失/已过期」页；`image` 返回 `410` +「图片已消失/已过期」占位图；两者都带 `Cache-Control: no-store`，重新启用后立即恢复；未知短码 404。
+17. 上传/拖拽/粘贴、四格式校验（禁 SVG）、去重、缩略图、账号隔离、每小时限额、签名预览、未引用清理。
 18. 国家白名单：境外 IP 被拦、日志 `blocked`、本机可访问、空白名单不查库。
-19. 访问日志含 IP、IP 来源、国家、UA、Referer、域名、结果、返回码。
+19. 访问日志含 IP、IP 来源、国家、UA、Referer、域名、结果、返回码，支持筛选、单链统计、CSV 导出、清空与保留期清理。
+20. 操作记录：链接新增/修改/删除/恢复写入 `link_operations`，批量创建可导出 CSV，单条删除可恢复（不覆盖现有数据）。
+21. 二维码：有权限且属于当前账号的链接可生成 PNG（size 128-1024），前端支持查看与下载。
 
 **部署与质量**
 
-20. 空 `config/` + 空 `data/` 启动：自动创建 `config/`、从 `defaults/` 复制 `config.json`、建库、建 `pic/`。
-21. 删配置自愈（重新复制模板）；坏 JSON 退出不覆盖；配置目录只读且缺文件时提示权限。
-22. `docker compose up -d` 与 k8s apply 均通；两个端口、多个短链域名的 Ingress 都通；探针通过。
-23. `SIGTERM` 优雅退出；镜像非 root；卷可写。
-24. `gofmt -l`、`go vet ./...`、`go test ./...`、`npm run build` 全绿。
-25. 关键单测：短码（按域名）、URL、两种响应、410 页/占位图与 no-store、IP 提取 7 类、白名单四态、上传、bootstrap（含模板复制）、权限矩阵（每角色×每接口的允许/拒绝）、Host 路由、会话过期。
+22. 空 `config/` + 空 `data/` 启动：自动创建 `config/`、从内嵌 `defaults/config.json` 复制、释放内嵌 geo 库、建库、建 `mediaDir`（默认 `pic/`）。
+23. 删配置自愈（重新复制模板）；坏 JSON 退出不覆盖；配置目录只读且缺文件时提示权限；`RESET_CONFIG=1` 可显式备份重建。
+24. `docker compose up -d` 与 k8s apply 均通（k8s 样例使用 hostPath，不含 Ingress/PVC，自行配置 Ingress/Gateway 暴露多域名）；探针通过。
+25. `SIGTERM` 优雅退出；镜像非 root；卷可写。
+26. `gofmt -l`、`go vet ./...`、`go test ./...`、`bash scripts/check-permissions.sh`、`npm run build` 全绿；CI 另跑 `go test -race ./...`、govulncheck、`npm audit --omit=dev --audit-level=high`。
+27. 关键单测：短码（按域名/保留字）、URL、两种响应、410 页/占位图与 no-store、IP 提取 7 类、白名单四态、上传/签名/配额、bootstrap（含模板复制与坏 JSON）、权限矩阵（每角色×每接口的允许/拒绝）、操作记录与恢复、链接/日志隔离、Host 路由、会话过期。
