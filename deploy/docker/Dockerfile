@@ -9,7 +9,7 @@ COPY web/ ./
 RUN npm run build
 
 # Go 按目标架构交叉编译，避免在 QEMU 下编译。
-FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.5-alpine AS build
 ARG VERSION=dev
 ARG TARGETOS=linux
 ARG TARGETARCH
