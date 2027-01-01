@@ -45,6 +45,18 @@
 >
 > 系统设置**没有写接口**：端口、域名策略、信任代理、保留期等一律由部署时的 `config.json` 与环境变量决定，改完重启生效。后台只能看，不能改，避免线上配置被随手改掉。
 
+管理端表单页面路由与所需权限：
+
+| 路由 | 页面 | 所需权限 |
+| --- | --- | --- |
+| `/forms/templates` | 表单模板列表（查看、删除确认、进入设计） | `form:template:read`；新建/设计/删除需 `form:template:write` |
+| `/forms/templates/new` | 新建表单模板 | `form:template:write` |
+| `/forms/templates/:id/design` | 表单模板设计器（懒加载） | `form:template:write` |
+| `/forms` | 表单管理列表 | `form:read` |
+| `/forms/:id/submissions` | 表单提交记录 | `form:submission:read`；删除记录需 `form:submission:delete` |
+
+没有 `form:template:write` 权限时，模板列表隐藏新建、设计、删除入口，直接访问设计器路由由前端守卫跳转到 `/403`；页面显隐只是体验，后端接口仍逐请求校验权限。
+
 ## 范围基线（v1）
 
 **账号与权限**
@@ -71,7 +83,7 @@
 - ✅ 二维码生成与 PNG 下载（链接列表弹窗）
 - ✅ 运营可禁用链接但**不可删除**；删除只对管理员/超管开放
 
-**表单后端（P1A + P1B）**
+**表单（P1A + P1B 后端 + P2 管理端页面）**
 
 - ✅ 表单模板/表单/提交记录表与 008 迁移（fields_json 存 form-create 规则包装 JSON）
 - ✅ 整数版本迁移表与启动时按版本差顺序执行；旧库迁移表升级/无版本表基线化/失败回滚
@@ -79,7 +91,8 @@
 - ✅ 表单模板/表单/提交 store CRUD、分页、模板快照、密码设置/清除、编辑凭证与领域服务
 - ✅ 管理端表单/模板/提交 API 与密码接口；公开表单读取、密码校验 Cookie、提交与 edit token 查询/修改 API
 - ✅ 公开接口显式 `a.public(...)` 包装、CSRF/同源校验、IP+表单限流、请求体限制与 no-store
-- ⬜ 表单前端页面、表单短链/二维码联动与 publicBaseURL（后续阶段）
+- ✅ 管理端「表单」菜单与路由：模板列表、懒加载表单设计器（`@form-create/designer` 中文界面、规则规范化、预览、未保存离开提示）、表单管理列表、提交记录页
+- ⬜ 公开移动端填表页面（P3，已预留 Vant 与 `@form-create/vant` 依赖）、表单短链/二维码联动与 publicBaseURL（后续阶段）
 
 **图片与日志**
 

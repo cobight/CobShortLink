@@ -160,3 +160,80 @@ export interface Paged<T> {
   page: number
   pageSize: number
 }
+
+export interface FormOption {
+  label: string
+  value: string | number | boolean
+  disabled?: boolean
+}
+
+export interface FormSchemaRule {
+  type: string
+  field: string
+  title?: string
+  info?: string
+  props?: Record<string, any>
+  validate?: Record<string, any>[]
+  options?: FormOption[]
+  hidden?: boolean
+  display?: boolean
+  className?: string
+  style?: Record<string, string | number | boolean>
+  native?: boolean
+  children?: any[]
+  [key: string]: any
+}
+
+export interface FormSchema {
+  version: number
+  rules: FormSchemaRule[]
+  settings: Record<string, any>
+}
+
+export interface FormTemplate {
+  id: number
+  name: string
+  description: string
+  schema: FormSchema
+  status: number
+  formCount?: number
+  createdBy?: number
+  updatedBy?: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface FormItem {
+  id: number
+  templateId?: number
+  templateName?: string
+  name: string
+  description: string
+  publicId: string
+  schema: FormSchema
+  version: number
+  status: number
+  hasPassword: boolean
+  passwordVersion: number
+  allowEdit: boolean
+  domainId?: number
+  linkId?: number
+  submissionCount?: number
+  createdBy?: number
+  updatedBy?: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface FormSubmission {
+  id: number
+  formId: number
+  formVersion: number
+  schema: FormSchema
+  data: Record<string, any>
+  revision: number
+  ip?: string
+  ua?: string
+  createdAt: number
+  updatedAt: number
+}

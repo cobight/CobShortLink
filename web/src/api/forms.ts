@@ -1,0 +1,108 @@
+import { api } from '@/api'
+import type { FormItem, FormSchema, FormSubmission, FormTemplate, Paged } from '@/types'
+
+export interface FormTemplateQuery {
+  keyword?: string
+  status?: string
+  page?: number
+  pageSize?: number
+}
+
+export interface FormTemplatePayload {
+  name?: string
+  description?: string
+  schema?: FormSchema
+  status?: number
+}
+
+export interface FormQuery {
+  keyword?: string
+  status?: string
+  templateId?: number
+  page?: number
+  pageSize?: number
+}
+
+export interface FormCreatePayload {
+  templateId?: number
+  name?: string
+  description?: string
+  schema?: FormSchema
+  password?: string
+  allowEdit?: boolean
+  status?: number
+  domainId?: number
+  linkId?: number
+}
+
+export interface FormUpdatePayload {
+  name?: string
+  description?: string
+  schema?: FormSchema
+  status?: number
+  allowEdit?: boolean
+  domainId?: number
+  linkId?: number
+}
+
+export interface FormSubmissionQuery {
+  keyword?: string
+  from?: number
+  to?: number
+  page?: number
+  pageSize?: number
+}
+
+// 管理端表单接口封装，路径与 internal/httpapi/router.go 中的声明保持一致。
+export const formApi = {
+  listTemplates(query: FormTemplateQuery = {}) {
+    return api.get<Paged<FormTemplate>>('/api/v1/form-templates', query as Record<string, unknown>)
+  },
+  createTemplate(payload: FormTemplatePayload) {
+    return api.post<{ template: FormTemplate }>('/api/v1/form-templates', payload)
+  },
+  getTemplate(id: number) {
+    return api.get<{ template: FormTemplate }>(`/api/v1/form-templates/${id}`)
+  },
+  updateTemplate(id: number, payload: FormTemplatePayload) {
+    return api.patch<{ template: FormTemplate }>(`/api/v1/form-templates/${id}`, payload)
+  },
+  deleteTemplate(id: number) {
+    return api.delete<{ ok: boolean }>(`/api/v1/form-templates/${id}`)
+  },
+  listForms(query: FormQuery = {}) {
+    return api.get<Paged<FormItem>>('/api/v1/forms', query as Record<string, unknown>)
+  },
+  createForm(payload: FormCreatePayload) {
+    return api.post<{ form: FormItem }>('/api/v1/forms', payload)
+  },
+  getForm(id: number) {
+    return api.get<{ form: FormItem }>(`/api/v1/forms/${id}`)
+  },
+  updateForm(id: number, payload: FormUpdatePayload) {
+    return api.patch<{ form: FormItem }>(`/api/v1/forms/${id}`, payload)
+  },
+  deleteForm(id: number) {
+    return api.delete<{ ok: boolean }>(`/api/v1/forms/${id}`)
+  },
+  setFormPassword(id: number, password: string) {
+    return api.put<{ form: FormItem }>(`/api/v1/forms/${id}/password`, { password })
+  },
+  clearFormPassword(id: number) {
+    return api.delete<{ form: FormItem }>(`/api/v1/forms/${id}/password`)
+  },
+  listSubmissions(formId: number, query: FormSubmissionQuery = {}) {
+    return api.get<Paged<FormSubmission>>(
+      `/api/v1/forms/${formId}/submissions`,
+      query as Record<string, unknown>,
+    )
+  },
+  getSubmission(formId: number, submissionId: number) {
+    return api.get<{ submission: FormSubmission }>(
+      `/api/v1/forms/${formId}/submissions/${submissionId}`,
+    )
+  },
+  deleteSubmission(formId: number, submissionId: number) {
+    return api.delete<{ ok: boolean }>(`/api/v1/forms/${formId}/submissions/${submissionId}`)
+  },
+}

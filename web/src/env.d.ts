@@ -9,3 +9,8 @@ declare module '*.vue' {
   const component: DefineComponent<{}, {}, any>
   export default component
 }
+
+declare module '@form-create/designer/locale/zh-cn.es.js' {
+  const locale: Record<string, any>
+  export default locale
+}

@@ -1,0 +1,8 @@
+{
+  "name": "@form-create/component-wangeditor",
+  "version": "3.3.0",
+  "description": "CobShortLink 本地桩包：仅用于替换设计器未使用的富文本组件依赖，避免引入存在高危漏洞的 wangeditor",
+  "main": "./index.js",
+  "module": "./index.js",
+  "license": "MIT"
+}

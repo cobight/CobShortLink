@@ -92,7 +92,7 @@
 | IP 库 | `ip2region`（`service` 包，BufferCache） | 离线、微秒级、自带 ISO 码 |
 | 图片 | `golang.org/x/image`（webp + draw） | 官方扩展 |
 | 二维码 | `skip2/go-qrcode` | 链接二维码 PNG 生成与下载已实现 |
-| 前端 | Vue3 + TypeScript + Vite + Element Plus + Pinia + Vue Router 5 | 熟悉、组件全；版本见 `web/package.json` |
+| 前端 | Vue3 + TypeScript + Vite + Element Plus + Pinia + Vue Router 5；表单设计器 `@form-create/designer` + `@form-create/element-ui`；公开移动端预留 `vant` + `@form-create/vant` | 熟悉、组件全；版本见 `web/package.json` |
 | 前端托管 | `//go:embed all:web/dist` | 单二进制（`web/dist` 随仓库提交） |
 | 镜像 | 多阶段构建，Alpine 运行镜像 + tzdata（版本见 `deploy/docker/Dockerfile`） | 可排查，体积可控 |
 
@@ -109,6 +109,8 @@ golang.org/x/image
 golang.org/x/crypto
 github.com/skip2/go-qrcode
 ```
+
+前端表单设计器依赖说明：`@form-create/designer` 未启用的富文本组件会传递引入存在高危公告且无修复版本的 `wangeditor`；`web/package.json` 的 `overrides` 将其替换为本地最小桩包 `web/vendor/component-wangeditor-stub`，并升级传递依赖 `glob`、`editorconfig`、`minimatch`，以满足 `npm audit --omit=dev --audit-level=high`。设计器左菜单隐藏富文本等后端不支持的组件。
 
 ## 4. 代码结构（单模块）
 
@@ -145,12 +147,13 @@ cob-short-link/
 │   ├── httpapi/{integration_test.go,session_test.go,linkops_test.go,link_isolation_test.go,media_security_test.go,spa_test.go,form_admin_test.go,form_public_test.go,form_security_test.go}
 │   └── redirect/{server.go,gone.html,gone-image.svg}
 ├── web/src/
-│   ├── views/{Login,ForcePassword,Forbidden,LinkList,LinkDetail,OperationLog,MediaLibrary,DomainList,VisitLog,Settings,UserList,RoleList}.vue
+│   ├── views/{Login,ForcePassword,Forbidden,LinkList,LinkDetail,OperationLog,MediaLibrary,DomainList,VisitLog,FormTemplateList,FormDesigner,FormList,FormSubmissionList,Settings,UserList,RoleList}.vue
 │   ├── components/{LinkFormDialog,MediaPicker,ImageDropZone,CountrySelect,DomainSelect,ModeTag,StatCards,PermCheckbox,ServerStatusCard}.vue
 │   ├── layouts/AppLayout.vue
 │   ├── stores/{auth,server}.ts
 │   ├── router/index.ts            # meta.perm + 守卫
-│   ├── api/index.ts
+│   ├── api/{index,forms}.ts
+│   ├── utils/{formSchema,format}.ts
 │   ├── {App.vue,main.ts,styles.css,types.ts,env.d.ts}
 │   └── ...
 ├── scripts/{check-permissions.sh,smoke.sh}
@@ -627,7 +630,7 @@ form:submission:read  form:submission:delete
 | `operator` | 运营 | `link:read/write`、`media:read/write`、`visit:read`、`domain:read`、`form:template:read`、`form:read`、`form:write`、`form:submission:read`。**无 `link:delete`、无 `media:delete`、无 `link:audit`/`link:restore`、无 `form:template:write`、无 `form:submission:delete`**，只能禁用链接 |
 | `viewer` | 只读 | `link:read`、`media:read`、`visit:read`、`domain:read`、`form:template:read`、`form:read`；**无 `link:audit`/`link:restore`、无 `settings:read`、无 `form:write`、无 `form:submission:read`/`delete`** |
 
-> 表单模块已完成 P1A/P1B 后端（表/迁移/权限/规则与提交校验/store/领域服务、管理端 API 与公开填表 API）；表单前端页面、表单短链/二维码联动与 publicBaseURL 在后续阶段接入。
+> 表单模块已完成 P1A/P1B 后端（表/迁移/权限/规则与提交校验/store/领域服务、管理端 API 与公开填表 API）与 P2 管理端页面（模板列表、`@form-create/designer` 设计器、表单管理列表、提交记录）；公开移动端填表页面（已预留 Vant 与 `@form-create/vant` 依赖）、表单短链/二维码联动与 publicBaseURL 在后续阶段接入。
 
 - 运营点"删除"在 UI 上不可见，直接调 `DELETE /links/{id}` 返回 403；禁用（`POST /links/{id}/status`）走 `link:write`，允许。
 
@@ -650,6 +653,19 @@ form:submission:read  form:submission:delete
 **权限判断**：`requirePerm("link:write")` 读中间件注入的 `Principal`，超管直接通过；否则查 `permissions` 集合。无权限返 403（不是 404，便于排查）。
 
 **菜单**：`/auth/me` 返回 `permissions`，前端 `router` 的 `meta.perm` 与侧边栏 `v-if` 都基于它；超管显示全部。菜单隐藏只是体验，**后端仍然逐接口校验**。
+
+**表单页面路由与权限**：
+
+| 路由 | 页面 | 路由 `meta.perm` |
+| --- | --- | --- |
+| `/forms/templates` | 表单模板列表 | `form:template:read` |
+| `/forms/templates/new` | 新建表单模板 | `form:template:write` |
+| `/forms/templates/:id/design` | 表单模板设计器（懒加载） | `form:template:write` |
+| `/forms` | 表单管理列表 | `form:read` |
+| `/forms/:id/submissions` | 表单提交记录 | `form:submission:read` |
+
+- 侧边栏一级「表单」目录包含「表单模板」「表单管理」，按权限过滤子项；无 `form:template:write` 时模板列表不显示新建、设计、删除入口，直接访问设计器路由由路由守卫跳转 `/403`。
+- 设计器加载/保存后端 `{version,rules,settings}`，规则经前端白名单清洗后提交；预览使用 `@form-create/element-ui` 渲染，保存失败与未保存离开均有提示。
 
 **密码策略**：≥10 位、≤72 字节（bcrypt 上限）、不能等于用户名；bcrypt cost 12；重置生成 16 位随机临时密码，仅回显一次。
 
@@ -741,7 +757,7 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
    - 配置初始化：`COB_SHORT_LINK_RESET_CONFIG=1` 时先把旧配置重命名为 `config.json.reset-<ts>`；`config/config.json` 不存在、0 字节或只有空白 → 从 `defaults.ConfigJSON()` 复制（经临时文件 + fsync + rename）；存在但 JSON 非法 → **拒绝启动、不覆盖**；存在且合法 → 与内嵌模板做键补齐（缺失键从模板复制并备份为 `config.json.bak-<ts>`）。
    - 写权限自检：`data/`、`data/<mediaDir>`、`data/tmp/`。
    - geo 库：目标路径不存在且内嵌 `assets/ip2region_v4.xdb` 非空 → 原子释放；随后校验库文件，损坏时仅告警，运行时 geo 降级为 `geoReady=false`。
-3. `store.Open(cfg.DBPath())`：创建/打开 SQLite，执行 `migrations/001~007`（按 `schema_migrations` 记录跳过已执行项），启用 WAL 等 PRAGMA，`SetMaxOpenConns(1)`。
+3. `store.Open(cfg.DBPath())`：创建/打开 SQLite，执行 `migrations/001~008`（按 `schema_migrations` 记录跳过已执行项），启用 WAL 等 PRAGMA，`SetMaxOpenConns(1)`。
 4. `auth.Seed`：内置角色按 code 仅在不存在时插入；`users` 表为空时读取 `COB_SHORT_LINK_INIT_ADMIN_USERNAME/PASSWORD` 创建超管（密码缺失/弱密码直接返回错误退出，不打印明文）。
 5. `domain.SeedDefault`：`domains` 表为空且配置了 `COB_SHORT_LINK_DEFAULT_DOMAIN` 时创建默认短链域名。
 6. 初始化 `geo`、`auth.Service`、`shortlink.Service`、`media.Service`、`visit` 提取/批量记录/保留期清理。

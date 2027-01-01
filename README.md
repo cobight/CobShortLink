@@ -25,7 +25,7 @@
 - 失效语义：禁用/过期返回 `410` +「链接已消失 / 图片已消失」占位内容，`Cache-Control: no-store`
 - 图片响应支持 `ETag` / `304` / Range
 - 二维码（API 与链接列表弹窗，支持 PNG 下载）、访问日志 CSV 导出、操作记录 CSV 导出、只读设置页
-- 表单后端：模板/表单/提交管理与公开访问 API（form-create 规则白名单校验、可选密码与签名 Cookie、公开提交限流、edit token 修改记录）；前端页面与短链/二维码联动待后续阶段
+- 表单：管理端提供表单模板列表、基于 `@form-create/designer` 的表单设计器、表单管理列表与提交记录页面（路由与权限见文档）；后端提供模板/表单/提交管理与公开访问 API（规则白名单校验、可选密码与签名 Cookie、公开提交限流、edit token 修改记录）；公开移动端页面、表单短链/二维码联动与 publicBaseURL 待后续阶段
 - Docker / docker compose / k8s / nginx 样例，空卷自举
 
 ## 技术栈
@@ -38,7 +38,7 @@
 | 地理 | `ip2region` 离线 IPv4 库 |
 | 图片 | `golang.org/x/image`（PNG/JPEG/GIF/WebP + 缩略图） |
 | 二维码 | `skip2/go-qrcode` |
-| 前端 | Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router 5（依赖版本以 `web/package.json` 与 `web/package-lock.json` 为准） |
+| 前端 | Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router 5；表单设计器使用 `@form-create/designer` + `@form-create/element-ui`；公开移动端预留 `vant` + `@form-create/vant`（依赖版本以 `web/package.json` 与 `web/package-lock.json` 为准） |
 | 部署 | 多阶段 Dockerfile（Node 构建 → Go 编译 → Alpine 运行，具体版本见 `deploy/docker/Dockerfile`）、k3s/Docker |
 
 ## 快速开始
@@ -233,7 +233,7 @@ COB_SHORT_LINK_ADMIN_PATH=/admin
 │   ├── model/               # 领域模型与错误
 │   ├── redirect/            # 短链端（无任何管理路由）
 │   ├── shortlink/           # 短码、URL、CRUD、解析缓存、操作记录
-│   ├── store/               # SQLite + embed 迁移（001~007）
+│   ├── store/               # SQLite + embed 迁移（001~008）
 │   └── visit/               # IP 提取、批量记录、保留期
 ├── web/                     # Vue3 + TS + Vite 管理 SPA（dist 内嵌，dist 已入库）
 ├── defaults/                # config.json 配置模板与 embed 包

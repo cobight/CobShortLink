@@ -7,29 +7,62 @@ const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 
-interface NavItem {
-  path: string
+interface NavEntry {
+  key: string
   label: string
   icon: string
+  path?: string
   perm?: string
   superOnly?: boolean
+  children?: NavEntry[]
 }
 
-const navItems: NavItem[] = [
-  { path: '/links', label: '链接', icon: 'Link', perm: 'link:read' },
-  { path: '/operations', label: '操作记录', icon: 'Document', perm: 'link:audit' },
-  { path: '/media', label: '媒体库', icon: 'Picture', perm: 'media:read' },
-  { path: '/visits', label: '访问日志', icon: 'DataLine', perm: 'visit:read' },
-  { path: '/domains', label: '短链域名', icon: 'Connection', perm: 'domain:read' },
-  { path: '/settings', label: '系统设置', icon: 'Setting', perm: 'settings:read' },
-  { path: '/users', label: '用户管理', icon: 'User', superOnly: true },
-  { path: '/roles', label: '角色管理', icon: 'Avatar', superOnly: true },
+const navEntries: NavEntry[] = [
+  { key: 'links', path: '/links', label: '链接', icon: 'Link', perm: 'link:read' },
+  { key: 'operations', path: '/operations', label: '操作记录', icon: 'Document', perm: 'link:audit' },
+  { key: 'media', path: '/media', label: '媒体库', icon: 'Picture', perm: 'media:read' },
+  { key: 'visits', path: '/visits', label: '访问日志', icon: 'DataLine', perm: 'visit:read' },
+  { key: 'domains', path: '/domains', label: '短链域名', icon: 'Connection', perm: 'domain:read' },
+  {
+    key: 'forms',
+    label: '表单',
+    icon: 'Collection',
+    children: [
+      { key: 'form-templates', path: '/forms/templates', label: '表单模板', icon: 'Files', perm: 'form:template:read' },
+      { key: 'forms', path: '/forms', label: '表单管理', icon: 'Tickets', perm: 'form:read' },
+    ],
+  },
+  { key: 'settings', path: '/settings', label: '系统设置', icon: 'Setting', perm: 'settings:read' },
+  { key: 'users', path: '/users', label: '用户管理', icon: 'User', superOnly: true },
+  { key: 'roles', path: '/roles', label: '角色管理', icon: 'Avatar', superOnly: true },
 ]
 
-const visibleItems = computed(() => navItems.filter((n) => (n.superOnly ? auth.isSuper : auth.can(n.perm || ''))))
+function canSeeNav(entry: NavEntry) {
+  if (entry.superOnly) return auth.isSuper
+  return auth.can(entry.perm || '')
+}
+
+const visibleNav = computed<NavEntry[]>(() => {
+  const out: NavEntry[] = []
+  for (const entry of navEntries) {
+    if (entry.children?.length) {
+      const children = entry.children.filter(canSeeNav)
+      if (children.length) out.push({ ...entry, children })
+    } else if (canSeeNav(entry)) {
+      out.push(entry)
+    }
+  }
+  return out
+})
+
+const openMenus = computed(() =>
+  visibleNav.value.some((entry) => entry.key === 'forms') ? ['forms'] : [],
+)
 
 const activePath = computed(() => {
   if (route.path.startsWith('/links')) return '/links'
+  if (route.path.startsWith('/forms/templates')) return '/forms/templates'
+  if (route.path === '/forms' || /^\/forms\/\d+\/submissions$/.test(route.path)) return '/forms'
   return route.path
 })
 
@@ -51,11 +84,31 @@ async function onLogout() {
           <div class="brand-sub">短链管理后台</div>
         </div>
       </div>
-      <el-menu :default-active="activePath" router class="side-menu" background-color="transparent" text-color="#cbd5e1" active-text-color="#ffffff">
-        <el-menu-item v-for="item in visibleItems" :key="item.path" :index="item.path">
-          <el-icon><component :is="item.icon" /></el-icon>
-          <span>{{ item.label }}</span>
-        </el-menu-item>
+      <el-menu
+        :default-active="activePath"
+        :default-openeds="openMenus"
+        router
+        class="side-menu"
+        background-color="transparent"
+        text-color="#cbd5e1"
+        active-text-color="#ffffff"
+      >
+        <template v-for="entry in visibleNav" :key="entry.key">
+          <el-sub-menu v-if="entry.children && entry.children.length" :index="entry.key">
+            <template #title>
+              <el-icon><component :is="entry.icon" /></el-icon>
+              <span>{{ entry.label }}</span>
+            </template>
+            <el-menu-item v-for="child in entry.children" :key="child.key" :index="child.path || ''">
+              <el-icon><component :is="child.icon" /></el-icon>
+              <span>{{ child.label }}</span>
+            </el-menu-item>
+          </el-sub-menu>
+          <el-menu-item v-else :index="entry.path || ''">
+            <el-icon><component :is="entry.icon" /></el-icon>
+            <span>{{ entry.label }}</span>
+          </el-menu-item>
+        </template>
       </el-menu>
       <div class="sidebar-footer">v1 · 单机部署</div>
     </el-aside>
@@ -123,7 +176,8 @@ async function onLogout() {
   flex: 1;
 }
 
-.side-menu :deep(.el-menu-item) {
+.side-menu :deep(.el-menu-item),
+.side-menu :deep(.el-sub-menu__title) {
   border-radius: 8px;
   margin-bottom: 4px;
   height: 44px;
@@ -133,8 +187,18 @@ async function onLogout() {
   background: linear-gradient(90deg, rgba(37, 99, 235, 0.95), rgba(37, 99, 235, 0.7));
 }
 
-.side-menu :deep(.el-menu-item:hover) {
+.side-menu :deep(.el-menu-item:hover),
+.side-menu :deep(.el-sub-menu__title:hover) {
   background: rgba(255, 255, 255, 0.06);
+}
+
+.side-menu :deep(.el-sub-menu .el-menu) {
+  background: transparent;
+}
+
+.side-menu :deep(.el-sub-menu .el-menu-item) {
+  padding-left: 44px;
+  height: 40px;
 }
 
 .sidebar-footer {
@@ -191,7 +255,8 @@ async function onLogout() {
   }
   .sidebar-brand > div:last-child,
   .sidebar-footer,
-  .side-menu :deep(.el-menu-item span) {
+  .side-menu :deep(.el-menu-item span),
+  .side-menu :deep(.el-sub-menu__title span) {
     display: none;
   }
 }
