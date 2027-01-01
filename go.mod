@@ -1,6 +1,6 @@
 module github.com/cobight/CobShortLink
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/lionsoul2014/ip2region/binding/golang v0.0.0-20261202041647-ac864b6e1901
