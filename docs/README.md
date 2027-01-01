@@ -120,6 +120,7 @@
 - ✅ 管理面 Session 鉴权 + CSRF 防护；安全响应头（nosniff、X-Frame-Options、Referrer-Policy、Permissions-Policy：`geolocation=(self)` 仅允许同源公开填表页定位，`camera/microphone/payment` 仍禁用）
 - ✅ 版本标识与展示：tag 构建注入真实版本（如 `v1.2.3`，自动补全/保留 `v` 前缀）、main 分支短 SHA、本地 `dev`；结合提交、构建时间与内嵌前端资产摘要生成 `buildId`，`/api/v1/ping` 与 `/api/v1/server/status` 暴露版本与构建标识，SPA 入口注入全局变量；侧边栏、登录页、系统状态卡、公开页版本徽标统一动态显示，去除硬编码 `v1`
 - ✅ 自动更新与缓存：SPA 入口（含直接访问 `index.html`）`no-store` + `Pragma: no-cache` + `Expires: 0`，哈希资源一年 `immutable`，缺失旧 chunk 404 `no-store`，nginx 管理端与 `/form/` 显式 `proxy_cache off`；管理端启动后每 60 秒、窗口聚焦、页面可见与路由切换检查新版本，展示「发现新版本，点击刷新」，无编辑/弹窗/输入焦点时自动刷新，设计器等未保存场景只提示不强制刷新；`vite:preloadError` 与路由 chunk 加载失败自动刷新一次并有冷却，公开填表页不自动刷新
+- ✅ Windows 本地开发脚本 `scripts/dev.ps1`：app 模式复用/自动构建 `web/dist` 并前台运行 Go 服务，dev 模式后台 Go + 前台 Vite（`/api`、`/auth`、`/_media` 代理），支持 `-RebuildWeb`、`-Version`、账号/端口/公开地址参数与 `-NoOpen`，自动生成并忽略 `dev/` 本地数据，退出时清理 Go 进程树
 - ✅ CI 覆盖 gofmt、go vet、go test -race、govulncheck、权限路由检查、前端审计/类型检查/构建、二进制与 Docker 构建
 
 **不做**

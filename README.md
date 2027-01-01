@@ -80,6 +80,25 @@ make check          # gofmt + go vet + go test + 前端类型检查/构建
 COB_SHORT_LINK_INIT_ADMIN_PASSWORD=devpassword123 make dev
 ```
 
+### Windows PowerShell 一键启动（推荐）
+
+本机 Windows 可直接使用 `scripts/dev.ps1`（优先 PowerShell 7 `pwsh`；若执行策略限制脚本，可加 `-ExecutionPolicy Bypass`）：
+
+```powershell
+# app 模式（默认）：复用/自动构建 web/dist，前台启动 Go 服务
+pwsh -ExecutionPolicy Bypass -File .\scripts\dev.ps1
+# 不自动打开浏览器，强制重建前端资源，指定页面版本
+pwsh -ExecutionPolicy Bypass -File .\scripts\dev.ps1 -Mode app -NoOpen -RebuildWeb -Version v1.2.3
+
+# dev 模式：后台启动 Go 服务（:8080/:8081）+ 前台 Vite 开发服务器（:5173，代理 /api、/auth、/_media 到 :8080）
+pwsh -ExecutionPolicy Bypass -File .\scripts\dev.ps1 -Mode dev
+```
+
+- 默认地址：app 模式 `http://localhost:8080/`，dev 模式 `http://localhost:5173/`；默认初始账号 `admin / devpassword123`（仅首次空库创建超管时使用）。
+- 首次运行自动由 Go 服务生成 `dev/config.json` 与 `dev/data`（SQLite、媒体、geo 等本地数据）；`dev/` 已在 `.gitignore` 中忽略，清理本地数据可执行 `Remove-Item -Recurse -Force .\dev`。
+- 常用参数：`-Mode app|dev`、`-RebuildWeb`（强制构建前端：缺少 `web/node_modules` 时先 `npm ci`，再 `npm run build`）、`-Version`（写入 `-ldflags "-X main.version=..."`，默认 `local`，页面动态显示）、`-AdminUser`/`-AdminPassword`、`-AdminAddr`（默认 `:8080`）、`-ShortAddr`（默认 `:8081`）、`-PublicBaseUrl`（默认 `http://127.0.0.1:8080`，用于公开表单链接/二维码）、`-AdminPath`（默认空路径；传如 `/admin` 时管理端挂到该前缀）、`-NoOpen`（不自动打开浏览器）。
+- app 模式默认复用已有 `web/dist`（不存在时自动构建）；dev 模式确保已有 `web/dist` 供 Go 启动并自动安装缺失的 `web/node_modules`；后台 Go 日志写入系统临时目录 `cob-short-link-dev-logs/go-server.err.log`，不污染仓库；退出时（含 Ctrl+C）会终止 Go 子进程树避免端口占用，Vite 代理目标会按 `-AdminAddr` 自动注入 `VITE_API_TARGET`。
+
 ### 前端联调
 
 ```bash
@@ -88,7 +107,7 @@ npm install
 npm run dev
 ```
 
-Vite 默认 `http://localhost:5173`，会把 `/api`、`/auth`、`/_media` 代理到 `http://localhost:8080`，并改写 Origin 通过 CSRF 同源校验。
+Vite 默认 `http://localhost:5173`，会把 `/api`、`/auth`、`/_media` 代理到 `http://localhost:8080`，并改写 Origin 通过 CSRF 同源校验。`scripts/dev.ps1 -Mode dev` 已自动完成 Go 后端 + Vite 的联动启动与退出清理。
 
 ## 配置
 
@@ -243,7 +262,7 @@ COB_SHORT_LINK_ADMIN_PATH=/admin
 ├── defaults/                # config.json 配置模板与 embed 包
 ├── assets/                  # ip2region_v4.xdb、NOTICE 与 embed 包
 ├── deploy/                  # docker / docker-compose.yml / k8s / nginx
-├── scripts/                 # 权限检查、冒烟脚本
+├── scripts/                 # 权限检查、冒烟脚本、PowerShell 本地启动脚本（dev.ps1）
 └── .github/workflows/       # ci.yml（PR/push 校验）与 build-and-push-image.yml（标签发布）
 ```
 

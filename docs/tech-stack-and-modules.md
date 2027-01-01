@@ -160,7 +160,7 @@ cob-short-link/
 │   ├── utils/{formSchema,form,format,appVersion,appUpdate,chunkRecovery}.ts
 │   ├── {App.vue,styles.css,types.ts,env.d.ts}
 │   └── ...
-├── scripts/{check-permissions.sh,smoke.sh}
+├── scripts/{check-permissions.sh,smoke.sh,dev.ps1}
 ├── .github/workflows/{ci.yml,build-and-push-image.yml}
 └── docs/
 ```
@@ -823,6 +823,12 @@ cd web && npm install && npm run dev
 ```
 
 Go/Node 版本要求见 `go.mod` 与 `web/package.json`（`engines`）。`INSECURE_NO_AUTH` 仅本地开发：跳过登录校验并伪造超管身份，启动日志醒目警告，生产禁用。也可用 `make dev`、`make build`、`make check`、`make test`。
+
+Windows 本机推荐 `scripts/dev.ps1`（PowerShell 7 `pwsh`，执行策略受限时可加 `-ExecutionPolicy Bypass`）：
+
+- `-Mode app`（默认）：检查 `go`/`node`/`npm`；`-RebuildWeb` 或缺少 `web/dist/index.html` 时自动 `npm ci`（仅缺 `node_modules`）/`npm run build`，否则复用已有 dist；设置 `COB_SHORT_LINK_INIT_ADMIN_USERNAME/PASSWORD`、`COB_SHORT_LINK_PUBLIC_BASE_URL`（默认 `http://127.0.0.1:8080`）与 `COB_SHORT_LINK_ADMIN_PATH`（默认空），用 `go run -ldflags "-X main.version=<Version>" ./cmd/server --config ./dev/config.json --data-dir ./dev/data --admin-addr :8080 --short-addr :8081 --log-level debug` 前台运行；默认版本参数 `local`；`-NoOpen` 不自动打开浏览器，否则等待 `/healthz` 就绪后打开管理端地址；`dev/` 自动生成并被 `.gitignore` 忽略。
+- `-Mode dev`：后台通过 `Start-Process` 启动同一 Go 服务（标准输出/错误重定向到系统临时目录 `cob-short-link-dev-logs/`，避免污染仓库），等待 `/healthz` 后在前台 `web/` 执行 `npm run dev`，并按 `-AdminAddr` 设置 `VITE_API_TARGET` 供 Vite 代理 `/api`、`/auth`、`/_media`；输出管理端 `http://localhost:5173/`；退出或 Ctrl+C 时在 `finally` 中用 `taskkill /T /F` 终止 Go 进程树并恢复环境变量。
+- 其余参数：`-Version`、`-AdminUser`（默认 `admin`）、`-AdminPassword`（默认 `devpassword123`）、`-AdminAddr`（默认 `:8080`）、`-ShortAddr`（默认 `:8081`）、`-PublicBaseUrl`、`-AdminPath`、`-NoOpen`；本地数据清理直接删除 `dev/` 目录。
 
 ### 8.2 镜像
 
