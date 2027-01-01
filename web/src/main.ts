@@ -1,21 +1,8 @@
-import { createApp } from 'vue'
-import { createPinia } from 'pinia'
-import ElementPlus from 'element-plus'
-import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import * as ElementPlusIconsVue from '@element-plus/icons-vue'
-import 'element-plus/dist/index.css'
-import App from './App.vue'
-import router from './router'
-import { useAuthStore } from './stores/auth'
-import './styles.css'
+// 入口只在运行时按路径决定加载管理端还是公开填表端，
+// 避免公开页面加载 Element Plus、设计器和后台代码。
 
-const app = createApp(App)
-app.use(createPinia())
-app.use(router)
-app.use(ElementPlus, { locale: zhCn })
-
-for (const [key, component] of Object.entries(ElementPlusIconsVue)) {
-  app.component(key, component)
+function isPublicFormPath(pathname: string): boolean {
+  return pathname === '/form' || pathname === '/form/' || pathname.startsWith('/form/')
 }
 
 // Vite 在动态导入的 chunk 加载失败时会派发该事件。常见于发版后旧页面
@@ -38,18 +25,13 @@ window.addEventListener('vite:preloadError', (event) => {
   window.location.reload()
 })
 
-window.addEventListener('cob-short-link:unauthorized', () => {
-  const auth = useAuthStore()
-  auth.reset()
-  if (router.currentRoute.value.path !== '/login') {
-    router.push({ path: '/login', query: { redirect: router.currentRoute.value.fullPath } })
+const loading = isPublicFormPath(window.location.pathname)
+  ? import('./public/main')
+  : import('./admin/main')
+
+loading.catch(() => {
+  const root = document.getElementById('app')
+  if (root && !root.childElementCount) {
+    root.textContent = '页面加载失败，请检查网络后刷新重试。'
   }
 })
-
-window.addEventListener('cob-short-link:force-password', () => {
-  if (router.currentRoute.value.path !== '/force-password') {
-    router.push('/force-password')
-  }
-})
-
-app.mount('#app')

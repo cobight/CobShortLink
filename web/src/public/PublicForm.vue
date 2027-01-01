@@ -1,0 +1,783 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue'
+import {
+  Button as VanButton,
+  Field as VanField,
+  Icon as VanIcon,
+  Loading as VanLoading,
+} from 'vant'
+import formCreateMobile from '@form-create/vant'
+import {
+  PublicFormApiError,
+  createPublicSubmission,
+  getPublicForm,
+  getPublicSubmission,
+  updatePublicSubmission,
+  verifyPublicFormPassword,
+} from '@/api/publicForms'
+import type { FormSchema, PublicFormPayload, PublicFormSubmission } from '@/types'
+import { formatUnixTime } from '@/utils/format'
+import {
+  buildSubmissionData,
+  buildVantRules,
+  summarizeSubmission,
+  validateFormData,
+} from './formEngine'
+import { collectPublicLocations, type PublicLocationValue } from './location'
+
+const FormRenderer = formCreateMobile
+
+interface LoadErrorState {
+  status: number
+  code: string
+  title: string
+  message: string
+  icon: string
+  retry: boolean
+}
+
+function resolvePublicId(): string {
+  const path = window.location.pathname
+  const prefix = '/form/'
+  if (!path.startsWith(prefix)) return ''
+  const first = path.slice(prefix.length).split('/')[0] || ''
+  try {
+    return decodeURIComponent(first)
+  } catch {
+    return first
+  }
+}
+
+function isPlainObject(value: any): value is Record<string, any> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function createFormOption() {
+  return {
+    submitBtn: { show: false },
+    resetBtn: { show: false },
+    form: {
+      labelAlign: 'left',
+      inputAlign: 'right',
+      errorMessageAlign: 'right',
+      showErrorMessage: true,
+      validateTrigger: ['onBlur', 'onChange'],
+    },
+    row: { show: true },
+  }
+}
+
+const publicId = resolvePublicId()
+const loading = ref(true)
+const loadError = ref<LoadErrorState | null>(null)
+const form = ref<PublicFormPayload | null>(null)
+const passwordGate = ref(false)
+const password = ref('')
+const verifying = ref(false)
+const passwordError = ref('')
+
+const viewMode = ref<'form' | 'result' | 'edit'>('form')
+const submission = ref<PublicFormSubmission | null>(null)
+const editToken = ref('')
+const editBlockedReason = ref('')
+const fillNotice = ref('')
+const resultError = ref('')
+const resultNotice = ref('')
+const storageWarning = ref('')
+const submitError = ref('')
+const submitting = ref(false)
+const formApi = ref<any>(null)
+const formRules = ref<Record<string, any>[]>([])
+const formOption = ref<Record<string, any>>(createFormOption())
+const formKey = ref(0)
+const currentSchema = ref<FormSchema | null>(null)
+const currentSettings = ref<Record<string, any>>({})
+
+const schema = computed<FormSchema | null>(() => {
+  const data = form.value
+  if (!data || !Array.isArray(data.rules)) return null
+  if (data.schema && Array.isArray(data.schema.rules)) return data.schema
+  return {
+    version: data.schemaVersion || data.schema?.version || 1,
+    rules: data.rules,
+    settings: data.settings || {},
+  }
+})
+
+const settings = computed<Record<string, any>>(() => {
+  const data = form.value
+  if (!data) return {}
+  if (data.settings && isPlainObject(data.settings)) return data.settings
+  if (data.schema?.settings && isPlainObject(data.schema.settings)) return data.schema.settings
+  return {}
+})
+
+const formTitle = computed(() => form.value?.title || form.value?.name || '填写表单')
+const submitText = computed(() => {
+  const text = settings.value.submitText
+  return typeof text === 'string' && text.trim() !== '' ? text.trim() : '提交'
+})
+const summaryItems = computed(() => {
+  if (!submission.value) return []
+  const sch = submission.value.schema && Array.isArray(submission.value.schema.rules)
+    ? submission.value.schema
+    : currentSchema.value || schema.value
+  return summarizeSubmission(sch, submission.value.data || {})
+})
+const canEdit = computed(() => {
+  return (
+    !!form.value &&
+    form.value.allowEdit === true &&
+    !!submission.value &&
+    !!editToken.value &&
+    !editBlockedReason.value
+  )
+})
+const editHint = computed(() => {
+  if (!submission.value || !form.value) return ''
+  if (form.value.allowEdit !== true) return '该表单提交后不可修改。'
+  if (editBlockedReason.value) return editBlockedReason.value
+  if (!editToken.value) return '本机未保存编辑凭证，无法修改本次提交；如需修改请重新提交。'
+  return ''
+})
+
+const storagePrefix = 'cob-short-link:public-form:'
+
+function latestKey(pid: string) {
+  return `${storagePrefix}${pid}:latest-submission`
+}
+
+function tokenKey(pid: string, submissionId: number) {
+  return `${storagePrefix}${pid}:submission:${submissionId}:edit-token`
+}
+
+function readStorage(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function writeStorage(key: string, value: string): boolean {
+  try {
+    window.localStorage.setItem(key, value)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function removeStorage(key: string) {
+  try {
+    window.localStorage.removeItem(key)
+  } catch {
+    // 隐私模式等场景下 localStorage 不可用时忽略清理失败。
+  }
+}
+
+function readStoredLatest(pid: string): number | null {
+  const raw = readStorage(latestKey(pid))
+  if (!raw) return null
+  const id = Number(raw)
+  return Number.isInteger(id) && id > 0 ? id : null
+}
+
+function readStoredToken(pid: string, submissionId: number): string {
+  return readStorage(tokenKey(pid, submissionId)) || ''
+}
+
+function saveStoredSubmission(pid: string, submissionId: number, token: string): boolean {
+  const tokenSaved = writeStorage(tokenKey(pid, submissionId), token)
+  const latestSaved = writeStorage(latestKey(pid), String(submissionId))
+  return tokenSaved && latestSaved
+}
+
+function clearStoredSubmission(pid: string, submissionId?: number) {
+  if (submissionId !== undefined) {
+    removeStorage(tokenKey(pid, submissionId))
+  }
+  const latest = readStoredLatest(pid)
+  if (submissionId === undefined || latest === submissionId) {
+    removeStorage(latestKey(pid))
+  }
+}
+
+function describeLoadError(e: unknown): LoadErrorState {
+  if (e instanceof PublicFormApiError) {
+    if (e.status === 404) {
+      return {
+        status: 404,
+        code: e.code || 'not_found',
+        title: '表单不存在',
+        message: '链接可能已失效，或表单已被删除。',
+        icon: 'warning-o',
+        retry: false,
+      }
+    }
+    if (e.status === 410 || e.code === 'form_unavailable') {
+      return {
+        status: 410,
+        code: e.code || 'form_unavailable',
+        title: '表单已停用',
+        message: '该表单已停用或已删除，暂时无法填写。',
+        icon: 'warning-o',
+        retry: true,
+      }
+    }
+    if (e.status === 429) {
+      return {
+        status: 429,
+        code: e.code || 'rate_limited',
+        title: '访问过于频繁',
+        message: '请稍后再试。',
+        icon: 'warning-o',
+        retry: true,
+      }
+    }
+    if (e.status === 0) {
+      return {
+        status: 0,
+        code: '',
+        title: '网络异常',
+        message: '无法连接服务器，请检查网络后重试。',
+        icon: 'warning-o',
+        retry: true,
+      }
+    }
+    return {
+      status: e.status,
+      code: e.code,
+      title: '加载失败',
+      message: e.message || '请稍后重试。',
+      icon: 'warning-o',
+      retry: true,
+    }
+  }
+  return {
+    status: 0,
+    code: '',
+    title: '网络异常',
+    message: '无法连接服务器，请检查网络后重试。',
+    icon: 'warning-o',
+    retry: true,
+  }
+}
+
+function passwordErrorMessage(e: unknown): string {
+  if (e instanceof PublicFormApiError) {
+    if (e.status === 401 || e.code === 'invalid_credentials') return '密码错误，请重试'
+    if (e.status === 429 || e.code === 'rate_limited') return '密码尝试次数过多，请稍后再试'
+    if (e.status === 0) return '网络异常，请检查网络后重试'
+    return e.message || '验证失败，请稍后重试'
+  }
+  return '验证失败，请稍后重试'
+}
+
+function submissionErrorMessage(e: unknown): string {
+  if (e instanceof PublicFormApiError) {
+    if (e.status === 0) return '网络异常，请检查网络后重试。'
+    if (e.status === 429 || e.code === 'rate_limited') return '提交过于频繁，请稍后再试。'
+    if (e.status === 403 && e.code === 'form_password_required') {
+      return '访问密码验证已失效，请刷新页面重新输入密码后再提交。'
+    }
+    if (e.status === 403) return '当前操作无权执行或表单已关闭提交。'
+    if (e.status === 410 || e.code === 'form_unavailable') return '表单已停用或已删除，无法提交。'
+    if (e.status === 404) return '表单不存在或已删除，无法提交。'
+    if (e.status === 400) return e.message || '提交内容校验失败，请检查后重试。'
+    return e.message || '提交失败，请稍后重试。'
+  }
+  return '提交失败，请检查网络后重试。'
+}
+
+function prepareForm(
+  sch: FormSchema,
+  initialData: Record<string, any>,
+  formSettings: Record<string, any>,
+) {
+  const adapted = buildVantRules(sch, formSettings, initialData || {})
+  currentSchema.value = sch
+  currentSettings.value = formSettings
+  formRules.value = adapted.rules
+  formOption.value = createFormOption()
+  formApi.value = null
+  formKey.value += 1
+  submitError.value = ''
+}
+
+function resetResultState() {
+  submission.value = null
+  editToken.value = ''
+  editBlockedReason.value = ''
+  resultError.value = ''
+  resultNotice.value = ''
+  storageWarning.value = ''
+}
+
+async function restoreStoredSubmission(data: PublicFormPayload): Promise<boolean> {
+  const latest = readStoredLatest(publicId)
+  if (!latest) return false
+  const token = readStoredToken(publicId, latest)
+  if (!token) {
+    removeStorage(latestKey(publicId))
+    fillNotice.value = '本机上次提交缺少编辑凭证，无法恢复查看或修改，请重新填写提交。'
+    return false
+  }
+  try {
+    const res = await getPublicSubmission(publicId, latest, token)
+    if (!res.submission) {
+      clearStoredSubmission(publicId, latest)
+      return false
+    }
+    submission.value = res.submission
+    editToken.value = token
+    editBlockedReason.value = ''
+    resultError.value = ''
+    resultNotice.value = ''
+    storageWarning.value = ''
+    viewMode.value = 'result'
+    return true
+  } catch (e) {
+    if (e instanceof PublicFormApiError) {
+      if (e.status === 403 && e.code === 'form_password_required' && data.passwordRequired) {
+        passwordGate.value = true
+        passwordError.value = '访问密码验证已过期，请重新输入密码'
+        return true
+      }
+      if (e.status === 404) {
+        clearStoredSubmission(publicId, latest)
+        fillNotice.value = '上次提交记录不存在或编辑凭证已失效，请重新填写提交。'
+        return false
+      }
+      if (e.status === 410) {
+        loadError.value = {
+          status: 410,
+          code: e.code || 'form_unavailable',
+          title: '表单已停用',
+          message: '该表单已停用或已删除，暂时无法查看提交记录。',
+          icon: 'warning-o',
+          retry: true,
+        }
+        return true
+      }
+    }
+    fillNotice.value = '暂时无法恢复上次提交记录，请检查网络或重新填写。'
+    return false
+  }
+}
+
+async function refreshForm(restore = true) {
+  if (!publicId) {
+    loading.value = false
+    loadError.value = {
+      status: 404,
+      code: 'not_found',
+      title: '表单链接不完整',
+      message: '缺少表单公开标识，请确认链接是否完整。',
+      icon: 'warning-o',
+      retry: false,
+    }
+    return
+  }
+  loading.value = true
+  loadError.value = null
+  passwordError.value = ''
+  fillNotice.value = ''
+  try {
+    const data = await getPublicForm(publicId)
+    form.value = data
+    document.title = `${data.name || data.title || '填写表单'} · CobShortLink`
+    if (data.passwordRequired && !Array.isArray(data.rules)) {
+      passwordGate.value = true
+      return
+    }
+    passwordGate.value = false
+    if (restore) {
+      const restored = await restoreStoredSubmission(data)
+      if (restored) return
+    }
+    const sch = schema.value
+    if (!sch) {
+      loadError.value = {
+        status: 500,
+        code: 'invalid_form',
+        title: '表单暂时无法打开',
+        message: '表单内容配置不完整，请联系发布者。',
+        icon: 'warning-o',
+        retry: true,
+      }
+      return
+    }
+    viewMode.value = 'form'
+    resetResultState()
+    prepareForm(sch, {}, settings.value)
+  } catch (e) {
+    passwordGate.value = false
+    const described = describeLoadError(e)
+    loadError.value = described
+    if (described.status === 404) document.title = '表单不存在 · CobShortLink'
+    if (described.status === 410) document.title = '表单已停用 · CobShortLink'
+  } finally {
+    loading.value = false
+  }
+}
+
+async function submitPassword() {
+  if (verifying.value) return
+  const pwd = password.value
+  if (!pwd) {
+    passwordError.value = '请输入访问密码'
+    return
+  }
+  verifying.value = true
+  passwordError.value = ''
+  try {
+    await verifyPublicFormPassword(publicId, pwd)
+    password.value = ''
+    await refreshForm(true)
+  } catch (e) {
+    passwordError.value = passwordErrorMessage(e)
+  } finally {
+    verifying.value = false
+  }
+}
+
+async function collectLocationsFor(sch: FormSchema): Promise<Record<string, PublicLocationValue>> {
+  const rules = Array.isArray(sch.rules) ? sch.rules : []
+  const locationRules = rules.filter((rule) => rule && rule.type === 'hidden_location')
+  if (!locationRules.length) return {}
+  try {
+    return await collectPublicLocations(locationRules)
+  } catch {
+    return {}
+  }
+}
+
+async function submitCreate() {
+  if (submitting.value) return
+  const sch = currentSchema.value || schema.value
+  if (!sch) return
+  submitError.value = ''
+  const raw = (formApi.value?.formData?.() || {}) as Record<string, any>
+  const validation = validateFormData(sch, currentSettings.value || settings.value, raw)
+  if (validation.firstError) {
+    submitError.value = validation.firstError.message
+    try {
+      await formApi.value?.validate?.()
+    } catch {
+      // 自定义校验器与前置校验结果一致，字段下方的提示已展示。
+    }
+    return
+  }
+  submitting.value = true
+  try {
+    const locations = await collectLocationsFor(sch)
+    const payload = buildSubmissionData(sch, raw, locations)
+    const res = await createPublicSubmission(publicId, payload)
+    submission.value = res.submission
+    editToken.value = res.editToken || ''
+    editBlockedReason.value = ''
+    resultError.value = ''
+    const successMessage = typeof settings.value.successMessage === 'string'
+      ? settings.value.successMessage.trim()
+      : ''
+    resultNotice.value = successMessage
+    fillNotice.value = ''
+    const persisted = res.editToken
+      ? saveStoredSubmission(publicId, res.submission.id, res.editToken)
+      : false
+    storageWarning.value = persisted
+      ? ''
+      : '当前浏览器无法保存编辑凭证，刷新后将无法修改本次提交。'
+    viewMode.value = 'result'
+    window.scrollTo(0, 0)
+  } catch (e) {
+    submitError.value = submissionErrorMessage(e)
+  } finally {
+    submitting.value = false
+  }
+}
+
+function startEdit() {
+  const sub = submission.value
+  if (!sub || !canEdit.value) return
+  const sch = sub.schema && Array.isArray(sub.schema.rules) ? sub.schema : schema.value
+  if (!sch) return
+  const editSettings =
+    sub.schema && isPlainObject(sub.schema.settings) ? sub.schema.settings : settings.value
+  resultError.value = ''
+  editBlockedReason.value = ''
+  viewMode.value = 'edit'
+  prepareForm(sch, sub.data || {}, editSettings)
+  window.scrollTo(0, 0)
+}
+
+function cancelEdit() {
+  if (submitting.value) return
+  submitError.value = ''
+  viewMode.value = 'result'
+  formRules.value = []
+  formApi.value = null
+  window.scrollTo(0, 0)
+}
+
+function handleEditFailure(e: unknown, sub: PublicFormSubmission) {
+  if (!(e instanceof PublicFormApiError)) {
+    submitError.value = '保存失败，请检查网络后重试。'
+    return
+  }
+  if (e.status === 0) {
+    submitError.value = '网络异常，请检查网络后重试。'
+    return
+  }
+  if (e.status === 429 || e.code === 'rate_limited') {
+    submitError.value = '操作过于频繁，请稍后再试。'
+    return
+  }
+  let blocked = ''
+  if (e.status === 403 && e.code === 'form_password_required') {
+    blocked = '访问密码验证已失效，无法继续修改；当前结果仅可查看，请刷新页面重新验证密码后再修改。'
+  } else if (e.status === 403) {
+    blocked = '该表单不允许修改提交记录，当前结果仅可查看。'
+  } else if (e.status === 410 || e.code === 'form_unavailable') {
+    blocked = '表单已停用或已删除，无法继续修改；当前结果仅可查看。'
+  } else if (e.status === 401) {
+    blocked = '编辑凭证验证失败，无法修改；当前结果仅可查看。'
+  } else if (e.status === 404) {
+    blocked = '提交记录不存在或编辑凭证已失效，无法修改；当前结果仅可查看。'
+    editToken.value = ''
+    clearStoredSubmission(publicId, sub.id)
+  }
+  if (blocked) {
+    editBlockedReason.value = blocked
+    resultError.value = blocked
+    submitError.value = ''
+    viewMode.value = 'result'
+    window.scrollTo(0, 0)
+    return
+  }
+  submitError.value = e.message || '保存失败，请检查填写内容后重试。'
+}
+
+async function submitEdit() {
+  if (submitting.value) return
+  const sub = submission.value
+  if (!sub) return
+  if (!editToken.value) {
+    viewMode.value = 'result'
+    resultError.value = '本机未保存编辑凭证，无法修改本次提交；如需修改请重新提交。'
+    return
+  }
+  const sch = currentSchema.value || schema.value
+  if (!sch) return
+  submitError.value = ''
+  const raw = (formApi.value?.formData?.() || {}) as Record<string, any>
+  const validation = validateFormData(sch, currentSettings.value || settings.value, raw)
+  if (validation.firstError) {
+    submitError.value = validation.firstError.message
+    try {
+      await formApi.value?.validate?.()
+    } catch {
+      // 字段下方提示已由表单校验器展示。
+    }
+    return
+  }
+  submitting.value = true
+  try {
+    const locations = await collectLocationsFor(sch)
+    const payload = buildSubmissionData(sch, raw, locations, sub.data)
+    const res = await updatePublicSubmission(publicId, sub.id, editToken.value, payload)
+    submission.value = res.submission
+    editBlockedReason.value = ''
+    resultError.value = ''
+    const successMessage = typeof settings.value.successMessage === 'string'
+      ? settings.value.successMessage.trim()
+      : ''
+    resultNotice.value = successMessage || '修改已保存。'
+    const persisted = saveStoredSubmission(publicId, res.submission.id, editToken.value)
+    storageWarning.value = persisted
+      ? ''
+      : '当前浏览器无法保存编辑凭证，刷新后将无法继续修改本次提交。'
+    viewMode.value = 'result'
+    window.scrollTo(0, 0)
+  } catch (e) {
+    handleEditFailure(e, sub)
+  } finally {
+    submitting.value = false
+  }
+}
+
+onMounted(() => {
+  refreshForm(true)
+})
+</script>
+
+<template>
+  <div class="public-page">
+    <div class="public-shell">
+      <div class="public-brand">
+        <span class="public-brand-mark">C</span>
+        <span>CobShortLink 表单</span>
+      </div>
+
+      <div v-if="loading" class="state-card" aria-live="polite">
+        <VanLoading size="28" vertical>正在加载表单…</VanLoading>
+      </div>
+
+      <div v-else-if="loadError" class="state-card" role="alert">
+        <VanIcon :name="loadError.icon" size="46" class="state-icon" />
+        <h1>{{ loadError.title }}</h1>
+        <p>{{ loadError.message }}</p>
+        <VanButton
+          v-if="loadError.retry"
+          type="primary"
+          round
+          block
+          class="public-btn"
+          @click="refreshForm(true)"
+        >
+          重新加载
+        </VanButton>
+      </div>
+
+      <section v-else-if="passwordGate" class="state-card password-card">
+        <h1 class="form-title">{{ formTitle }}</h1>
+        <p v-if="form?.description" class="form-desc">{{ form.description }}</p>
+        <div class="password-box">
+          <p class="password-tip">该表单需要访问密码，请输入后继续填写。</p>
+          <form @submit.prevent="submitPassword">
+            <VanField
+              v-model="password"
+              class="password-input"
+              type="password"
+              label="访问密码"
+              placeholder="请输入访问密码"
+              autocomplete="current-password"
+              :border="true"
+            />
+            <div v-if="passwordError" class="form-alert" role="alert">{{ passwordError }}</div>
+            <VanButton
+              type="primary"
+              round
+              block
+              native-type="submit"
+              :loading="verifying"
+              loading-text="验证中…"
+              class="public-btn"
+            >
+              验证并继续
+            </VanButton>
+          </form>
+        </div>
+      </section>
+
+      <template v-else-if="form">
+        <div v-if="viewMode !== 'edit'" class="form-header">
+          <h1 class="form-title">{{ formTitle }}</h1>
+          <p v-if="form.description" class="form-desc">{{ form.description }}</p>
+        </div>
+
+        <div v-if="fillNotice && viewMode === 'form'" class="form-alert warning" role="status">
+          {{ fillNotice }}
+        </div>
+
+        <section v-if="viewMode === 'form'" class="form-card">
+          <div v-if="formRules.length" class="form-renderer">
+            <component
+              :is="FormRenderer"
+              :key="formKey"
+              v-model:api="formApi"
+              :rule="formRules"
+              :option="formOption"
+            />
+          </div>
+          <div v-else class="empty-form">该表单暂未配置可填写字段。</div>
+          <div v-if="submitError" class="form-alert" role="alert">{{ submitError }}</div>
+          <VanButton
+            type="primary"
+            round
+            block
+            :loading="submitting"
+            loading-text="提交中…"
+            :disabled="submitting || !formRules.length"
+            class="public-btn"
+            @click="submitCreate"
+          >
+            {{ submitText }}
+          </VanButton>
+        </section>
+
+        <section v-else-if="viewMode === 'edit'" class="form-card">
+          <h1 class="form-title edit-title">修改填写</h1>
+          <div class="edit-tip">修改后原提交记录会更新，修订次数将增加。</div>
+          <div class="form-renderer">
+            <component
+              :is="FormRenderer"
+              :key="formKey"
+              v-model:api="formApi"
+              :rule="formRules"
+              :option="formOption"
+            />
+          </div>
+          <div v-if="submitError" class="form-alert" role="alert">{{ submitError }}</div>
+          <VanButton
+            type="primary"
+            round
+            block
+            :loading="submitting"
+            loading-text="保存中…"
+            :disabled="submitting"
+            class="public-btn"
+            @click="submitEdit"
+          >
+            保存修改
+          </VanButton>
+          <VanButton
+            round
+            block
+            plain
+            :disabled="submitting"
+            class="public-btn secondary-btn"
+            @click="cancelEdit"
+          >
+            取消修改
+          </VanButton>
+        </section>
+
+        <section v-else-if="viewMode === 'result' && submission" class="result-card">
+          <div v-if="resultError" class="form-alert result-error" role="alert">{{ resultError }}</div>
+          <div class="result-hero">
+            <div class="result-icon">
+              <VanIcon name="success" size="34" />
+            </div>
+            <h2>提交成功</h2>
+            <p>{{ resultNotice || '以下是您的提交内容。' }}</p>
+          </div>
+          <div class="summary-list">
+            <div v-for="item in summaryItems" :key="item.field" class="summary-row">
+              <div class="summary-label">{{ item.label }}</div>
+              <div class="summary-value">{{ item.display }}</div>
+            </div>
+          </div>
+          <div class="result-meta">
+            <div>提交时间：{{ formatUnixTime(submission.createdAt) }}</div>
+            <div>更新时间：{{ formatUnixTime(submission.updatedAt) }}</div>
+            <div>修订版本：第 {{ submission.revision }} 次修订</div>
+          </div>
+          <div v-if="editHint" class="edit-hint">{{ editHint }}</div>
+          <div v-if="storageWarning" class="edit-hint">{{ storageWarning }}</div>
+          <VanButton
+            v-if="canEdit"
+            type="primary"
+            round
+            block
+            class="public-btn"
+            @click="startEdit"
+          >
+            修改填写
+          </VanButton>
+        </section>
+      </template>
+    </div>
+  </div>
+</template>

@@ -1,0 +1,1 @@
+function e(e){return e?new Date(e*1e3).toLocaleString(`zh-CN`,{hour12:!1}):`—`}function t(e,t){return e instanceof Error&&e.message?e.message:t}export{e as n,t};

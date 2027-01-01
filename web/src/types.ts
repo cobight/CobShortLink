@@ -237,3 +237,38 @@ export interface FormSubmission {
   createdAt: number
   updatedAt: number
 }
+
+export interface PublicFormMeta {
+  publicId: string
+  name: string
+  title: string
+  description: string
+  passwordRequired: boolean
+  message?: string
+}
+
+export interface PublicFormPayload extends PublicFormMeta {
+  version?: number
+  formVersion?: number
+  schemaVersion?: number
+  allowEdit?: boolean
+  rules?: FormSchemaRule[]
+  settings?: Record<string, any>
+  schema?: FormSchema
+}
+
+export interface PublicFormSubmission {
+  id: number
+  formId: number
+  formVersion: number
+  schema: FormSchema
+  data: Record<string, any>
+  revision: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface PublicSubmissionCreated {
+  submission: PublicFormSubmission
+  editToken: string
+}

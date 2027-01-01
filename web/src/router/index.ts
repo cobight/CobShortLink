@@ -5,7 +5,7 @@ import { useAuthStore } from '@/stores/auth'
 const router = createRouter({
   history: createWebHistory(appBasePath()),
   routes: [
-    { path: '/login', name: 'login', component: () => import('@/views/Login.vue'), meta: { public: true } },
+    { path: '/login', name: 'login', component: () => import('@/views/Login.vue'), meta: { public: true, guestOnly: true } },
     { path: '/force-password', name: 'force-password', component: () => import('@/views/ForcePassword.vue'), meta: { authOnly: true } },
     {
       path: '/',
@@ -34,11 +34,17 @@ const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
+  // meta.public 表示无需登录即可访问的页面（例如公开表单独立入口），
+  // 不加载管理端会话、不跳登录；meta.guestOnly 表示仅未登录可见（登录页），
+  // 已登录时回到管理首页。
+  if (to.meta.public && !to.meta.guestOnly) {
+    return true
+  }
   const auth = useAuthStore()
   if (!auth.initialized) {
     await auth.fetchMe()
   }
-  if (to.meta.public) {
+  if (to.meta.guestOnly) {
     return auth.isLoggedIn ? { path: '/links' } : true
   }
   if (!auth.isLoggedIn) {

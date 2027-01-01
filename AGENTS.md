@@ -34,7 +34,7 @@
 ## 3. 架构与端口纪律
 
 - 单 Go module，容器只编译 `./cmd/server`。
-- 管理端 `:8080`：管理 SPA、`/api/v1/*`、`/auth/*`、`/_media/*`、探针。
+- 管理端 `:8080`：管理 SPA、公开表单 SPA `/form/*`（根路径，不带 `adminPath` 前缀）、`/api/v1/*`、`/auth/*`、`/_media/*`、探针。
 - 短链端 `:8081`：只允许 `GET/HEAD /{code}`、`/healthz`、`/readyz`。
 - 短链端禁止出现 `/api`、`/auth`、`/_media` 等管理路由。
 - 业务逻辑放在 `internal/auth`、`domain`、`shortlink`、`media`、`visit`、`form`；`httpapi` 与 `redirect` 只做适配。

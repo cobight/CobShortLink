@@ -16,7 +16,7 @@ var adminPathRe = regexp.MustCompile(`^/[A-Za-z0-9][A-Za-z0-9._~-]{0,63}$`)
 
 var reservedAdminPaths = map[string]bool{
 	"api": true, "auth": true, "assets": true, "_media": true,
-	"healthz": true, "readyz": true, "favicon.ico": true,
+	"healthz": true, "readyz": true, "favicon.ico": true, "form": true,
 }
 
 // Config 是只读的运行时配置。它按默认值 →
@@ -163,7 +163,7 @@ func NormalizeAdminPath(raw string) (string, error) {
 		return "", errors.New("adminPath 必须是单级路径，只允许字母、数字、._~-，例如 /admin")
 	}
 	if reservedAdminPaths[strings.TrimPrefix(path, "/")] {
-		return "", errors.New("adminPath 不能使用 api、auth、assets、_media、healthz、readyz 等保留路径")
+		return "", errors.New("adminPath 不能使用 api、auth、assets、_media、healthz、readyz、form 等保留路径")
 	}
 	return path, nil
 }

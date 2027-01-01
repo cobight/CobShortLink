@@ -74,7 +74,7 @@ func TestNormalizeAdminPath(t *testing.T) {
 			t.Fatalf("normalize %q = %q err=%v, want %q", input, got, err, want)
 		}
 	}
-	bad := []string{"/a/b", "/api", "/auth", "/_media", "/healthz", "/a b", "/a?b", strings.Repeat("a", 80)}
+	bad := []string{"/a/b", "/api", "/auth", "/_media", "/healthz", "/form", "/a b", "/a?b", strings.Repeat("a", 80)}
 	for _, input := range bad {
 		if _, err := NormalizeAdminPath(input); err == nil {
 			t.Fatalf("%q should be rejected", input)

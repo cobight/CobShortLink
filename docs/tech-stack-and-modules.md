@@ -17,13 +17,13 @@
 
 | 监听 | 默认 | 提供内容 |
 | --- | --- | --- |
-| `adminAddr` | `:8080` | 登录、管理 SPA、`/api/v1/*`、`/_media/{publicID}`（含 `/thumb` 缩略图）、探针 |
+| `adminAddr` | `:8080` | 登录、管理 SPA、公开填表页 `/form/*`、`/api/v1/*`、`/_media/{publicID}`（含 `/thumb` 缩略图）、探针 |
 | `shortAddr` | `:8081` | `GET/HEAD /{code}`，按 `Host` 匹配 `domains`；探针 |
 
 两个监听独立 `http.Server` / mux / 中间件，共享 service 与 DB：
 
 - 短链端口**没有任何**管理路由；短链域名被抓包也拿不到后台。
-- 管理端口不提供 `/{code}` 跳转。
+- 管理端口不提供 `/{code}` 跳转；公开填表页固定挂在管理端口根路径 `/form/{publicId}`（不带 `adminPath` 前缀），与后台 SPA 共用入口页但按路径独立加载公开端代码。
 - 短链域名不写死：`domains` 表维护，`Host` 头路由，支持任意多个（受 Ingress 证书约束）。
 
 **链接两类**：`redirect`（302 到任意 URL，含图片外链）、`image`（返回本地图片字节）。不做服务端抓取远程图片。
@@ -92,7 +92,7 @@
 | IP 库 | `ip2region`（`service` 包，BufferCache） | 离线、微秒级、自带 ISO 码 |
 | 图片 | `golang.org/x/image`（webp + draw） | 官方扩展 |
 | 二维码 | `skip2/go-qrcode` | 链接二维码 PNG 生成与下载已实现 |
-| 前端 | Vue3 + TypeScript + Vite + Element Plus + Pinia + Vue Router 5；表单设计器 `@form-create/designer` + `@form-create/element-ui`；公开移动端预留 `vant` + `@form-create/vant` | 熟悉、组件全；版本见 `web/package.json` |
+| 前端 | Vue3 + TypeScript + Vite + Element Plus + Pinia + Vue Router 5；表单设计器 `@form-create/designer` + `@form-create/element-ui`；公开移动端填表页 `vant` + `@form-create/vant`（独立懒加载入口，不加载管理端依赖） | 熟悉、组件全；版本见 `web/package.json` |
 | 前端托管 | `//go:embed all:web/dist` | 单二进制（`web/dist` 随仓库提交） |
 | 镜像 | 多阶段构建，Alpine 运行镜像 + tzdata（版本见 `deploy/docker/Dockerfile`） | 可排查，体积可控 |
 
@@ -144,17 +144,20 @@ cob-short-link/
 │   ├── media/{service.go,inspect.go,thumb.go,limiter.go,media_test.go,user_media_test.go}
 │   ├── visit/{recorder.go,ip.go,retention.go,ip_test.go}
 │   ├── httpapi/{router.go,session.go,auth.go,respond.go,users.go,roles.go,domains.go,links.go,linkops.go,media.go,visits.go,settings.go,spa.go,forms.go,form_public.go,form_security.go}
-│   ├── httpapi/{integration_test.go,session_test.go,linkops_test.go,link_isolation_test.go,media_security_test.go,spa_test.go,form_admin_test.go,form_public_test.go,form_security_test.go}
+│   ├── httpapi/{integration_test.go,session_test.go,linkops_test.go,link_isolation_test.go,media_security_test.go,spa_test.go,form_admin_test.go,form_public_test.go,form_security_test.go,public_form_spa_test.go}
 │   └── redirect/{server.go,gone.html,gone-image.svg}
 ├── web/src/
+│   ├── main.ts                 # 按 /form/* 与 /admin 等路径懒加载公开端或管理端入口
+│   ├── admin/main.ts           # Element Plus / Pinia / 管理路由
+│   ├── public/{main.ts,PublicForm.vue,formEngine.ts,location.ts,public.css}
 │   ├── views/{Login,ForcePassword,Forbidden,LinkList,LinkDetail,OperationLog,MediaLibrary,DomainList,VisitLog,FormTemplateList,FormDesigner,FormList,FormSubmissionList,Settings,UserList,RoleList}.vue
 │   ├── components/{LinkFormDialog,MediaPicker,ImageDropZone,CountrySelect,DomainSelect,ModeTag,StatCards,PermCheckbox,ServerStatusCard}.vue
 │   ├── layouts/AppLayout.vue
 │   ├── stores/{auth,server}.ts
-│   ├── router/index.ts            # meta.perm + 守卫
-│   ├── api/{index,forms}.ts
+│   ├── router/index.ts            # meta.perm / meta.public + 守卫
+│   ├── api/{index,forms,publicForms}.ts
 │   ├── utils/{formSchema,format}.ts
-│   ├── {App.vue,main.ts,styles.css,types.ts,env.d.ts}
+│   ├── {App.vue,styles.css,types.ts,env.d.ts}
 │   └── ...
 ├── scripts/{check-permissions.sh,smoke.sh}
 ├── .github/workflows/{ci.yml,build-and-push-image.yml}
@@ -413,7 +416,7 @@ CREATE TABLE IF NOT EXISTS form_submissions (
 
 ### 6.1 鉴权与会话
 
-> 配置 `adminPath`（如 `/admin`）后，下列管理端路径实际都挂在 `/<adminPath>` 前缀下，例如 `/admin/auth/login`、`/admin/api/v1/links`、`/admin/_media/{public_id}`。nginx 只把该一级路径转发给管理端，其余路径交给短链服务。
+> 配置 `adminPath`（如 `/admin`）后，下列管理端路径实际都挂在 `/<adminPath>` 前缀下，例如 `/admin/auth/login`、`/admin/api/v1/links`、`/admin/_media/{public_id}`；公开填表页 `/form/*` 与探针是例外，固定为根路径。nginx 把 `/<adminPath>/` 与 `/form/` 转发给管理端，其余路径交给短链服务。
 
 | 方法 | 路径 | 权限 | 说明 |
 | --- | --- | --- | --- |
@@ -549,6 +552,7 @@ CREATE TABLE IF NOT EXISTS form_submissions (
 - 公开接口响应统一 `Cache-Control: no-store`；日志只记录方法/路径/状态/IP，不记录请求体、密码或表单 PII。
 - 密码表单修改密码后 `password_version` 变化，旧 Cookie 立即失效；旧的 edit token 仍绑定提交记录，但再次访问/修改前需用新密码重新验证 Cookie。
 - 公开表单 Cookie 签名密钥：优先 `COB_SHORT_LINK_FORM_SIGNING_KEY`，其次复用 `COB_SHORT_LINK_MEDIA_SIGNING_KEY`，都未配置时启动随机生成（重启后旧 Cookie 失效，需要重新输入表单密码）。
+- 公开移动端填表页路径为管理端域名根路径 `/form/{publicId}`（不带 `adminPath` 前缀），由 Go 管理端口 SPA fallback 提供；页面资源与公开 API 仍按管理端前缀加载。前端按路径选择独立公开入口（`src/public/main.ts`，加载 Vant + `@form-create/vant`），不加载 Element Plus、表单设计器或后台路由/鉴权代码；`meta.public` 页面不要求登录或管理权限，`meta.guestOnly` 仅用于登录页的已登录跳转。
 
 ## 7. 关键实现约定
 
@@ -630,7 +634,7 @@ form:submission:read  form:submission:delete
 | `operator` | 运营 | `link:read/write`、`media:read/write`、`visit:read`、`domain:read`、`form:template:read`、`form:read`、`form:write`、`form:submission:read`。**无 `link:delete`、无 `media:delete`、无 `link:audit`/`link:restore`、无 `form:template:write`、无 `form:submission:delete`**，只能禁用链接 |
 | `viewer` | 只读 | `link:read`、`media:read`、`visit:read`、`domain:read`、`form:template:read`、`form:read`；**无 `link:audit`/`link:restore`、无 `settings:read`、无 `form:write`、无 `form:submission:read`/`delete`** |
 
-> 表单模块已完成 P1A/P1B 后端（表/迁移/权限/规则与提交校验/store/领域服务、管理端 API 与公开填表 API）与 P2 管理端页面（模板列表、`@form-create/designer` 设计器、表单管理列表、提交记录）；公开移动端填表页面（已预留 Vant 与 `@form-create/vant` 依赖）、表单短链/二维码联动与 publicBaseURL 在后续阶段接入。
+> 表单模块已完成 P1A/P1B 后端（表/迁移/权限/规则与提交校验/store/领域服务、管理端 API 与公开填表 API）、P2 管理端页面（模板列表、`@form-create/designer` 设计器、表单管理列表、提交记录）与 P3 公开移动端填表页 `/form/{publicId}`（Vant 4 + `@form-create/vant`）；隐藏定位采集（P5）、表单短链/二维码联动与 publicBaseURL（P4）在后续阶段接入。
 
 - 运营点"删除"在 UI 上不可见，直接调 `DELETE /links/{id}` 返回 403；禁用（`POST /links/{id}/status`）走 `link:write`，允许。
 
@@ -663,9 +667,11 @@ form:submission:read  form:submission:delete
 | `/forms/templates/:id/design` | 表单模板设计器（懒加载） | `form:template:write` |
 | `/forms` | 表单管理列表 | `form:read` |
 | `/forms/:id/submissions` | 表单提交记录 | `form:submission:read` |
+| `/form/:publicId` | 公开移动端填表页（根路径、无管理端布局） | 无（公开，`meta.public`） |
 
 - 侧边栏一级「表单」目录包含「表单模板」「表单管理」，按权限过滤子项；无 `form:template:write` 时模板列表不显示新建、设计、删除入口，直接访问设计器路由由路由守卫跳转 `/403`。
 - 设计器加载/保存后端 `{version,rules,settings}`，规则经前端白名单清洗后提交；预览使用 `@form-create/element-ui` 渲染，保存失败与未保存离开均有提示。
+- 公开页使用独立公开 API helper（不触发管理端 401 跳登录），支持密码验证、前端校验、提交 loading、结果汇总、编辑凭证 localStorage 恢复及 403/404/410/429 提示；隐藏定位字段预留 `src/public/location.ts` 采集扩展点。
 
 **密码策略**：≥10 位、≤72 字节（bcrypt 上限）、不能等于用户名；bcrypt cost 12；重置生成 16 位随机临时密码，仅回显一次。
 
@@ -811,7 +817,7 @@ Go/Node 版本要求见 `go.mod` 与 `web/package.json`（`engines`）。`INSECU
 - 存储为宿主机 `hostPath`：`/data/cob-short-link/config` 与 `/data/cob-short-link/data`（`DirectoryOrCreate`），由 `initContainers` 以 root 创建并 `chown -R 10001:10001`；**不是 PVC**。多节点集群需配合 `nodeSelector`/`affinity` 固定 Pod，或改用 local PV。
 - 容器 `envFrom` 引用 ConfigMap 与 Secret（`secretRef.optional: true`）；首次启动仍必须提供初始超管密码 Secret，账号创建后可移除/保留。
 - 探针：`startupProbe`（`/healthz`，2s×30）、`readinessProbe`（`/readyz`，5s 后每 10s）、`livenessProbe`（`/healthz`，10s 后每 20s），均在 admin 端口。
-- `Service` 为 `ClusterIP`，暴露 `admin:8080`、`short:8081`。**清单不包含 Ingress/PVC**；示例镜像版本见 `deployment.yaml`。如需外部 HTTPS 暴露，请自行配置 Ingress/Gateway，并保留原始 `Host` 与 `X-Forwarded-Proto`（CSRF 同源校验和 Secure Cookie 依赖它们），短链域名规则指向 `short:8081`。
+- `Service` 为 `ClusterIP`，暴露 `admin:8080`、`short:8081`。**清单不包含 Ingress/PVC**；示例镜像版本见 `deployment.yaml`。如需外部 HTTPS 暴露，请自行配置 Ingress/Gateway，并保留原始 `Host` 与 `X-Forwarded-Proto`（CSRF 同源校验和 Secure Cookie 依赖它们）；除管理端前缀外，根路径 `/form/`（公开填表页）也需指向 `admin:8080`，短链域名规则指向 `short:8081`。
 
 ### 8.4 nginx
 
@@ -820,10 +826,11 @@ Go/Node 版本要求见 `go.mod` 与 `web/package.json`（`engines`）。`INSECU
 - 第一个 `server`（`listen 80`、`server_name _`）：
   - `location = ${COB_SHORT_LINK_ADMIN_PATH}` 308 重定向到带尾斜杠的路径；
   - `location ^~ ${COB_SHORT_LINK_ADMIN_PATH}/` 转发到管理端 `:8080`（SPA、API、`/_media`），保留原始路径；
+  - `location ^~ /form/` 转发到管理端 `:8080`，用于公开填表页 `/form/{publicId}`（不带 `adminPath` 前缀）；
   - 其余 `location /` 转发到短链端 `:8081`，并关闭代理缓存（`proxy_cache off`）。
 - 模板还包含 `server_name s1.example.com` 的短链域名示例 `server`，`/` 直接转发到 `:8081`。
 - `client_max_body_size 12m`；所有 `location` 透传 `Host`、`X-Real-IP`、`X-Forwarded-For`、`X-Forwarded-Proto`。
-- 应用与 nginx 必须使用同一个 `COB_SHORT_LINK_ADMIN_PATH` 值；Go 服务收到带前缀请求后去掉前缀再交给内部 mux，并据此注入 SPA 的 `<base>`、API 基础路径和 Cookie `Path`；探针 `/healthz`、`/readyz` 仍允许直接访问根路径方便容器/K8s 检查。
+- 应用与 nginx 必须使用同一个 `COB_SHORT_LINK_ADMIN_PATH` 值；Go 服务收到带前缀请求后去掉前缀再交给内部 mux，并据此注入 SPA 的 `<base>`、API 基础路径和 Cookie `Path`；探针 `/healthz`、`/readyz` 与公开填表页 `/form/*` 允许直接访问根路径，其中 `/form/*` 的页面静态资源与公开 API 仍走管理端前缀。
 
 ## 9. 安全
 

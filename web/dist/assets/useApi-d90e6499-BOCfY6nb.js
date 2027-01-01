@@ -1,0 +1,1 @@
+import{A as e}from"./runtime-dom.esm-bundler-CjtzdXNG.js";import{c as t,l as n}from"./main-DOrqQXis.js";function r(){return e(n)}function i(n){return e(t)}export{r as n,i as t};

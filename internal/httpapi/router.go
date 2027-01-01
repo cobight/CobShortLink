@@ -165,9 +165,15 @@ func (a *API) Handler() http.Handler {
 	return a.csrf(a.withAdminPath(mux))
 }
 
+// isPublicFormSPAPath 报告请求是否命中根路径下的公开填表页面。
+func isPublicFormSPAPath(path string) bool {
+	return path == "/form" || strings.HasPrefix(path, "/form/")
+}
+
 // withAdminPath 将管理端请求限定在配置的一级路径下。
 // 例如 adminPath=/admin 时，/admin/api/v1/links 会去前缀后交给内部 mux。
-// 探针仍允许直接访问根路径，方便容器/K8s 健康检查。
+// 探针与公开填表页面 /form/* 允许直接访问根路径：前者供容器健康检查，
+// 后者是投放给填写者的公开链接（不带 adminPath 前缀）且由同一个 SPA 提供。
 func (a *API) withAdminPath(next http.Handler) http.Handler {
 	prefix := a.Cfg.AdminPath
 	if prefix == "" {
@@ -175,6 +181,11 @@ func (a *API) withAdminPath(next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if isPublicFormSPAPath(r.URL.Path) &&
+			(r.Method == http.MethodGet || r.Method == http.MethodHead) {
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -25,7 +25,7 @@
 - 失效语义：禁用/过期返回 `410` +「链接已消失 / 图片已消失」占位内容，`Cache-Control: no-store`
 - 图片响应支持 `ETag` / `304` / Range
 - 二维码（API 与链接列表弹窗，支持 PNG 下载）、访问日志 CSV 导出、操作记录 CSV 导出、只读设置页
-- 表单：管理端提供表单模板列表、基于 `@form-create/designer` 的表单设计器、表单管理列表与提交记录页面（路由与权限见文档）；后端提供模板/表单/提交管理与公开访问 API（规则白名单校验、可选密码与签名 Cookie、公开提交限流、edit token 修改记录）；公开移动端页面、表单短链/二维码联动与 publicBaseURL 待后续阶段
+- 表单：管理端提供表单模板列表、基于 `@form-create/designer` 的表单设计器、表单管理列表与提交记录页面（路由与权限见文档）；公开移动端填表页位于管理端域名根路径 `/form/{publicId}`（不带 `adminPath` 前缀，Vant 4 + `@form-create/vant` 渲染同一份规则，密码保护、提交/修改、结果汇总与本地 editToken 恢复；独立入口不加载 Element Plus/设计器/后台代码）；后端提供模板/表单/提交管理与公开访问 API（规则白名单校验、可选密码与签名 Cookie、公开提交限流、edit token 修改记录）；表单短链/二维码联动与 `publicBaseURL`（P4）、隐藏定位采集（P5）待后续阶段
 - Docker / docker compose / k8s / nginx 样例，空卷自举
 
 ## 技术栈
@@ -38,7 +38,7 @@
 | 地理 | `ip2region` 离线 IPv4 库 |
 | 图片 | `golang.org/x/image`（PNG/JPEG/GIF/WebP + 缩略图） |
 | 二维码 | `skip2/go-qrcode` |
-| 前端 | Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router 5；表单设计器使用 `@form-create/designer` + `@form-create/element-ui`；公开移动端预留 `vant` + `@form-create/vant`（依赖版本以 `web/package.json` 与 `web/package-lock.json` 为准） |
+| 前端 | Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router 5；表单设计器使用 `@form-create/designer` + `@form-create/element-ui`；公开移动端填表页使用 `vant` + `@form-create/vant` 并独立懒加载（依赖版本以 `web/package.json` 与 `web/package-lock.json` 为准） |
 | 部署 | 多阶段 Dockerfile（Node 构建 → Go 编译 → Alpine 运行，具体版本见 `deploy/docker/Dockerfile`）、k3s/Docker |
 
 ## 快速开始
@@ -176,7 +176,7 @@ cd deploy
 docker compose up -d --build
 ```
 
-`deploy/docker-compose.yml` 会同时启动应用（映射 `8080`/`8081`）和 nginx（映射 `80`）；通过 nginx 的 `http://localhost/admin/` 访问管理端，其余路径由 nginx 转发到短链服务。`.env` 不应提交到 Git。
+`deploy/docker-compose.yml` 会同时启动应用（映射 `8080`/`8081`）和 nginx（映射 `80`）；通过 nginx 的 `http://localhost/admin/` 访问管理端，管理端域名下的 `/form/{publicId}` 由 nginx 转发到管理端提供公开填表页，其余路径由 nginx 转发到短链服务。`.env` 不应提交到 Git。
 
 ### k3s / Kubernetes
 
@@ -197,15 +197,15 @@ kubectl -n cob-short-link port-forward svc/cob-short-link 8080:8080 8081:8081
 
 管理端地址：`http://localhost:8080/admin`；短链端口为 `8081`。
 
-如果使用自己的 Ingress/Gateway 暴露 HTTPS，需要自行添加路由，并保留原始 `Host` 与 `X-Forwarded-Proto` 头：CSRF 同源校验和 Secure Cookie 会按它们自动判断，无需再配置固定域名。首次初始化仍可通过 `COB_SHORT_LINK_DEFAULT_DOMAIN` / `_BASE_URL` 种入默认短链域名。Data、Config、日志路径已由镜像默认值提供，无需重复设置。创建第一个短链域名可以在后台完成，不必通过环境变量种入。若 GHCR 包是私有的，还需为 Pod 配置 `imagePullSecrets`。
+如果使用自己的 Ingress/Gateway 暴露 HTTPS，需要自行添加路由，并保留原始 `Host` 与 `X-Forwarded-Proto` 头：CSRF 同源校验和 Secure Cookie 会按它们自动判断，无需再配置固定域名；除管理端前缀外，还需把根路径 `/form/`（公开填表页）转发到管理端端口。首次初始化仍可通过 `COB_SHORT_LINK_DEFAULT_DOMAIN` / `_BASE_URL` 种入默认短链域名。Data、Config、日志路径已由镜像默认值提供，无需重复设置。创建第一个短链域名可以在后台完成，不必通过环境变量种入。若 GHCR 包是私有的，还需为 Pod 配置 `imagePullSecrets`。
 
 ### nginx 与管理端一级路径
 
 [`deploy/nginx/cob-short-link.conf`](./deploy/nginx/cob-short-link.conf) 是 envsubst 模板，由 nginx 官方镜像在容器启动时渲染。核心规则：
 
-- 只有 `${COB_SHORT_LINK_ADMIN_PATH}/…`（默认 `/admin`）转发到管理端 `:8080`，包括 SPA、API、`/_media` 预览；模板另含 `s1.example.com` 的短链域名示例 server 块
+- `${COB_SHORT_LINK_ADMIN_PATH}/…`（默认 `/admin`）转发到管理端 `:8080`，包括管理 SPA、API、`/_media` 预览；`/form/` 公开填表页（`/form/{publicId}`）也转发到管理端 `:8080`；模板另含 `s1.example.com` 的短链域名示例 server 块
 - 其余所有一级路径都转发到短链服务 `:8081`
-- 管理端保留原始路径，Go 服务按 `COB_SHORT_LINK_ADMIN_PATH` 去掉前缀后处理，并把 SPA 的 base、API、媒体预览统一挂到该前缀下
+- 管理端保留原始路径，Go 服务按 `COB_SHORT_LINK_ADMIN_PATH` 去掉前缀后处理，并把 SPA 的 base、API、媒体预览统一挂到该前缀下；公开页 `/form/*` 不带管理端前缀，页面资源与公开 API 仍由管理端前缀提供
 - SPA 入口 `index.html` 返回 `Cache-Control: no-store`，带哈希的 `assets/*` 长期缓存；发版后旧页面加载已删除的 chunk 会自动刷新一次，反向代理/CDN 不应缓存入口 HTML
 - 代理会透传 `Host` / `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto`
 

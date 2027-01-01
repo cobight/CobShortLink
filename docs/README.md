@@ -54,8 +54,9 @@
 | `/forms/templates/:id/design` | 表单模板设计器（懒加载） | `form:template:write` |
 | `/forms` | 表单管理列表 | `form:read` |
 | `/forms/:id/submissions` | 表单提交记录 | `form:submission:read`；删除记录需 `form:submission:delete` |
+| `/form/:publicId` | 公开移动端填表页（结果/修改为同页状态，刷新凭 localStorage editToken 恢复） | 无需登录、不加载管理端布局；路径不带 `adminPath` 前缀 |
 
-没有 `form:template:write` 权限时，模板列表隐藏新建、设计、删除入口，直接访问设计器路由由前端守卫跳转到 `/403`；页面显隐只是体验，后端接口仍逐请求校验权限。
+没有 `form:template:write` 权限时，模板列表隐藏新建、设计、删除入口，直接访问设计器路由由前端守卫跳转到 `/403`；页面显隐只是体验，后端接口仍逐请求校验权限。公开填表页不需要登录或权限，页面资源与公开 API 仍走管理端前缀；nginx 需将 `/form/` 转发到管理端。
 
 ## 范围基线（v1）
 
@@ -83,7 +84,7 @@
 - ✅ 二维码生成与 PNG 下载（链接列表弹窗）
 - ✅ 运营可禁用链接但**不可删除**；删除只对管理员/超管开放
 
-**表单（P1A + P1B 后端 + P2 管理端页面）**
+**表单（P1A + P1B 后端 + P2 管理端页面 + P3 公开移动端填表页）**
 
 - ✅ 表单模板/表单/提交记录表与 008 迁移（fields_json 存 form-create 规则包装 JSON）
 - ✅ 整数版本迁移表与启动时按版本差顺序执行；旧库迁移表升级/无版本表基线化/失败回滚
@@ -92,7 +93,8 @@
 - ✅ 管理端表单/模板/提交 API 与密码接口；公开表单读取、密码校验 Cookie、提交与 edit token 查询/修改 API
 - ✅ 公开接口显式 `a.public(...)` 包装、CSRF/同源校验、IP+表单限流、请求体限制与 no-store
 - ✅ 管理端「表单」菜单与路由：模板列表、懒加载表单设计器（`@form-create/designer` 中文界面、规则规范化、预览、未保存离开提示）、表单管理列表、提交记录页
-- ⬜ 公开移动端填表页面（P3，已预留 Vant 与 `@form-create/vant` 依赖）、表单短链/二维码联动与 publicBaseURL（后续阶段）
+- ✅ 公开移动端填表页 `/form/{publicId}`：独立懒加载入口（Vant 4 + `@form-create/vant`，不加载 Element Plus/设计器/后台代码）、密码保护、前后端字段校验、提交结果汇总、修改与 localStorage editToken 刷新恢复、404/410/403/429 提示、settings 文案；定位字段已预留采集扩展点与结果占位
+- ⬜ 隐藏定位采集（P5）、表单短链/二维码联动与 publicBaseURL（P4）
 
 **图片与日志**
 
