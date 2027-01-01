@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/cobight/CobShortLink/internal/model"
@@ -17,6 +18,20 @@ import (
 
 //go:embed migrations/*.sql
 var migrationFS embed.FS
+
+// migration 表示一个按版本号顺序执行的 SQL 迁移文件。
+type migration struct {
+	Version int
+	Name    string
+	Body    string
+}
+
+// legacyMigration 表示旧版文件名主键迁移表中的一行记录。
+type legacyMigration struct {
+	Version   int
+	Name      string
+	AppliedAt int64
+}
 
 // Store 持有 SQLite 句柄。所有访问均通过显式 SQL 完成，
 // 不使用 ORM。单连接符合 SQLite 的单写者模型。
@@ -57,52 +72,259 @@ func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
 func (s *Store) DB() *sql.DB { return s.db }
 
-func (s *Store) migrate(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
-		version TEXT PRIMARY KEY,
-		applied_at INTEGER NOT NULL
-	)`); err != nil {
-		return fmt.Errorf("创建迁移表失败: %w", err)
-	}
+// loadMigrations 读取内嵌迁移文件并按版本号升序排列。
+// 约定文件名以“数字下划线”开头，例如 008_forms.sql，版本号必须唯一且递增。
+func loadMigrations() ([]migration, error) {
 	entries, err := migrationFS.ReadDir("migrations")
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("读取迁移目录失败: %w", err)
 	}
-	names := make([]string, 0, len(entries))
+	out := make([]migration, 0, len(entries))
+	seen := map[int]string{}
 	for _, e := range entries {
-		if !e.IsDir() && strings.HasSuffix(e.Name(), ".sql") {
-			names = append(names, e.Name())
-		}
-	}
-	sort.Strings(names)
-	for _, name := range names {
-		var exists int
-		err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM schema_migrations WHERE version = ?`, name).Scan(&exists)
-		if err != nil {
-			return err
-		}
-		if exists > 0 {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".sql") {
 			continue
+		}
+		name := e.Name()
+		cut := strings.IndexByte(name, '_')
+		if cut <= 0 {
+			return nil, fmt.Errorf("迁移文件名缺少版本前缀: %s", name)
+		}
+		version, err := strconv.Atoi(name[:cut])
+		if err != nil || version <= 0 {
+			return nil, fmt.Errorf("迁移文件名版本号非法: %s", name)
+		}
+		if prev, ok := seen[version]; ok {
+			return nil, fmt.Errorf("迁移版本号重复: %d（%s 与 %s）", version, prev, name)
 		}
 		body, err := migrationFS.ReadFile("migrations/" + name)
 		if err != nil {
+			return nil, fmt.Errorf("读取迁移 %s 失败: %w", name, err)
+		}
+		seen[version] = name
+		out = append(out, migration{Version: version, Name: name, Body: string(body)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Version < out[j].Version })
+	for i := 1; i < len(out); i++ {
+		if out[i].Version == out[i-1].Version {
+			return nil, fmt.Errorf("迁移版本号重复: %d", out[i].Version)
+		}
+	}
+	return out, nil
+}
+
+// migrate 加载内嵌迁移并应用到当前数据库。
+func (s *Store) migrate(ctx context.Context) error {
+	migrations, err := loadMigrations()
+	if err != nil {
+		return err
+	}
+	return s.applyMigrations(ctx, migrations)
+}
+
+// applyMigrations 负责迁移表初始化、旧格式迁移表升级，并按版本差顺序执行迁移。
+// 每个迁移在独立事务中执行 SQL 并写入 schema_migrations；失败回滚且不记录版本。
+func (s *Store) applyMigrations(ctx context.Context, migrations []migration) error {
+	if err := s.ensureMigrationTable(ctx); err != nil {
+		return err
+	}
+	applied, err := s.loadAppliedVersions(ctx)
+	if err != nil {
+		return err
+	}
+	for _, m := range migrations {
+		if _, ok := applied[m.Version]; ok {
+			continue
+		}
+		if err := s.execMigration(ctx, m); err != nil {
 			return err
 		}
-		tx, err := s.db.BeginTx(ctx, nil)
+		applied[m.Version] = m.Name
+	}
+	return nil
+}
+
+// ensureMigrationTable 在空库中创建版本表，并把旧版文件名主键的
+// schema_migrations(version TEXT) 无损转换为新版本号主键结构。
+func (s *Store) ensureMigrationTable(ctx context.Context) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开始迁移表检查事务失败: %w", err)
+	}
+	rollback := func(err error) error {
+		_ = tx.Rollback()
+		return err
+	}
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'`).Scan(&exists); err != nil {
+		return rollback(fmt.Errorf("检查迁移表失败: %w", err))
+	}
+	if exists == 0 {
+		if _, err := tx.ExecContext(ctx, `CREATE TABLE schema_migrations (
+			version    INTEGER PRIMARY KEY,
+			name       TEXT    NOT NULL,
+			applied_at INTEGER NOT NULL
+		)`); err != nil {
+			return rollback(fmt.Errorf("创建迁移表失败: %w", err))
+		}
+		return tx.Commit()
+	}
+
+	cols, err := migrationTableColumns(ctx, tx)
+	if err != nil {
+		return rollback(err)
+	}
+	versionType, hasVersion := cols["version"]
+	_, hasName := cols["name"]
+	_, hasAppliedAt := cols["applied_at"]
+	// 已是新结构：version 为整数主键，且存在 name/applied_at。
+	if hasVersion && strings.EqualFold(strings.TrimSpace(versionType), "INTEGER") && hasName && hasAppliedAt {
+		_ = tx.Rollback()
+		return nil
+	}
+	if !hasVersion {
+		return rollback(fmt.Errorf("旧迁移表 schema_migrations 缺少 version 列，无法安全升级"))
+	}
+	if !hasName && !hasAppliedAt {
+		return rollback(fmt.Errorf("旧迁移表 schema_migrations 结构异常，无法安全升级"))
+	}
+
+	// 读取旧表记录（旧版为 version TEXT 文件名、applied_at INTEGER）。
+	query := `SELECT version, applied_at FROM schema_migrations`
+	if !hasAppliedAt {
+		query = `SELECT version, 0 FROM schema_migrations`
+	}
+	rows, err := tx.QueryContext(ctx, query)
+	if err != nil {
+		return rollback(fmt.Errorf("读取旧迁移记录失败: %w", err))
+	}
+	legacy := make([]legacyMigration, 0)
+	seen := map[int]bool{}
+	for rows.Next() {
+		var rawVersion any
+		var appliedAt int64
+		if err := rows.Scan(&rawVersion, &appliedAt); err != nil {
+			rows.Close()
+			return rollback(fmt.Errorf("扫描旧迁移记录失败: %w", err))
+		}
+		version, err := parseLegacyVersion(fmt.Sprint(rawVersion))
 		if err != nil {
-			return err
+			rows.Close()
+			return rollback(err)
 		}
-		if _, err := tx.ExecContext(ctx, string(body)); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("执行迁移 %s 失败: %w", name, err)
+		if seen[version] {
+			rows.Close()
+			return rollback(fmt.Errorf("旧迁移表存在重复版本号: %d", version))
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)`, name, now()); err != nil {
-			tx.Rollback()
-			return err
+		seen[version] = true
+		legacy = append(legacy, legacyMigration{Version: version, Name: fmt.Sprint(rawVersion), AppliedAt: appliedAt})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return rollback(fmt.Errorf("读取旧迁移记录失败: %w", err))
+	}
+	rows.Close()
+
+	if _, err := tx.ExecContext(ctx, `ALTER TABLE schema_migrations RENAME TO schema_migrations_legacy`); err != nil {
+		return rollback(fmt.Errorf("重命名旧迁移表失败: %w", err))
+	}
+	if _, err := tx.ExecContext(ctx, `CREATE TABLE schema_migrations (
+		version    INTEGER PRIMARY KEY,
+		name       TEXT    NOT NULL,
+		applied_at INTEGER NOT NULL
+	)`); err != nil {
+		return rollback(fmt.Errorf("重建迁移表失败: %w", err))
+	}
+	for _, item := range legacy {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)`,
+			item.Version, item.Name, item.AppliedAt); err != nil {
+			return rollback(fmt.Errorf("迁移旧版本记录失败: %w", err))
 		}
-		if err := tx.Commit(); err != nil {
-			return err
+	}
+	if _, err := tx.ExecContext(ctx, `DROP TABLE schema_migrations_legacy`); err != nil {
+		return rollback(fmt.Errorf("清理旧迁移表失败: %w", err))
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交迁移表升级失败: %w", err)
+	}
+	return nil
+}
+
+// migrationTableColumns 返回 PRAGMA table_info(schema_migrations) 的列名到声明类型映射。
+func migrationTableColumns(ctx context.Context, tx *sql.Tx) (map[string]string, error) {
+	rows, err := tx.QueryContext(ctx, `PRAGMA table_info(schema_migrations)`)
+	if err != nil {
+		return nil, fmt.Errorf("读取迁移表结构失败: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var cid, notNull, pk int
+		var name, colType string
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			return nil, fmt.Errorf("解析迁移表结构失败: %w", err)
 		}
+		out[strings.ToLower(name)] = colType
+	}
+	return out, rows.Err()
+}
+
+// parseLegacyVersion 从旧迁移记录的版本字符串（如 001_rbac.sql）解析版本号。
+func parseLegacyVersion(raw string) (int, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, fmt.Errorf("旧迁移记录版本号为空")
+	}
+	if cut := strings.IndexByte(s, '_'); cut > 0 {
+		s = s[:cut]
+	}
+	version, err := strconv.Atoi(s)
+	if err != nil || version <= 0 {
+		return 0, fmt.Errorf("旧迁移记录版本号无法解析: %s", raw)
+	}
+	return version, nil
+}
+
+// loadAppliedVersions 读取已执行迁移的版本号集合。
+func (s *Store) loadAppliedVersions(ctx context.Context) (map[int]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT version, name FROM schema_migrations`)
+	if err != nil {
+		return nil, fmt.Errorf("读取已执行迁移失败: %w", err)
+	}
+	defer rows.Close()
+	out := map[int]string{}
+	for rows.Next() {
+		var version int
+		var name string
+		if err := rows.Scan(&version, &name); err != nil {
+			return nil, fmt.Errorf("解析已执行迁移失败: %w", err)
+		}
+		out[version] = name
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("读取已执行迁移失败: %w", err)
+	}
+	return out, nil
+}
+
+// execMigration 在单个事务中执行迁移 SQL 并记录版本号。
+func (s *Store) execMigration(ctx context.Context, m migration) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("开始迁移 %s 事务失败: %w", m.Name, err)
+	}
+	if _, err := tx.ExecContext(ctx, m.Body); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("执行迁移 %s 失败: %w", m.Name, err)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO schema_migrations(version, name, applied_at) VALUES (?, ?, ?)`,
+		m.Version, m.Name, now()); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("记录迁移 %s 失败: %w", m.Name, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交迁移 %s 失败: %w", m.Name, err)
 	}
 	return nil
 }

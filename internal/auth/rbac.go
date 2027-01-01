@@ -28,6 +28,13 @@ const (
 	PermDomainWrite  = "domain:write"
 	PermSettingsRead = "settings:read"
 
+	PermFormTemplateRead     = "form:template:read"
+	PermFormTemplateWrite    = "form:template:write"
+	PermFormRead             = "form:read"
+	PermFormWrite            = "form:write"
+	PermFormSubmissionRead   = "form:submission:read"
+	PermFormSubmissionDelete = "form:submission:delete"
+
 	RoleSuperAdmin = "super_admin"
 )
 
@@ -46,6 +53,12 @@ var registry = []Permission{
 	{PermDomainRead, "查看短链域名", "短链域名"},
 	{PermDomainWrite, "管理短链域名", "短链域名"},
 	{PermSettingsRead, "查看系统设置", "系统设置"},
+	{PermFormTemplateRead, "查看表单模板", "表单"},
+	{PermFormTemplateWrite, "设计/管理表单模板", "表单"},
+	{PermFormRead, "查看表单", "表单"},
+	{PermFormWrite, "管理表单", "表单"},
+	{PermFormSubmissionRead, "查看表单提交", "表单"},
+	{PermFormSubmissionDelete, "删除表单提交", "表单"},
 }
 
 // Permissions 返回权限注册表的副本。
@@ -93,12 +106,16 @@ func BuiltinRoles() []*model.Role {
 			PermMediaRead, PermMediaWrite, PermMediaDelete,
 			PermVisitRead, PermVisitExport, PermVisitDelete,
 			PermDomainRead, PermDomainWrite, PermSettingsRead,
+			PermFormTemplateRead, PermFormTemplateWrite, PermFormRead, PermFormWrite,
+			PermFormSubmissionRead, PermFormSubmissionDelete,
 		}},
 		{Code: "operator", Name: "运营", Description: "可创建与禁用链接，不可删除", Permissions: []string{
 			PermLinkRead, PermLinkWrite, PermMediaRead, PermMediaWrite, PermVisitRead, PermDomainRead,
+			PermFormTemplateRead, PermFormRead, PermFormWrite, PermFormSubmissionRead,
 		}},
 		{Code: "viewer", Name: "只读", Description: "只读访问业务数据", Permissions: []string{
 			PermLinkRead, PermMediaRead, PermVisitRead, PermDomainRead,
+			PermFormTemplateRead, PermFormRead,
 		}},
 	}
 }

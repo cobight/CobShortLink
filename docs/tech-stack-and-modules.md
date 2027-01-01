@@ -126,16 +126,17 @@ cob-short-link/
 ├── internal/
 │   ├── bootstrap/{bootstrap.go,bootstrap_test.go}  # 目录/配置模板/geo 释放
 │   ├── config/{config.go,config_test.go}
-│   ├── model/{user,role,session,domain,link,linkop,media,visit,errors}.go
+│   ├── model/{user,role,session,domain,link,linkop,media,visit,form,errors}.go
 │   ├── store/
-│   │   ├── {store.go,clock.go,domains.go,links.go,linkops.go,media.go,sessions.go,users.go,visits.go,store_test.go}
-│   │   └── migrations/001_rbac.sql ... 007_user_media.sql
+│   │   ├── {store.go,clock.go,domains.go,links.go,linkops.go,media.go,forms.go,forms_store_test.go,sessions.go,users.go,visits.go,store_test.go,migration_test.go}
+│   │   └── migrations/001_rbac.sql ... 008_forms.sql
 │   ├── auth/
 │   │   ├── service.go            # 登录/登出/改密/会话
 │   │   ├── password.go           # bcrypt、策略、临时密码
 │   │   ├── rbac.go               # 权限注册表、内置角色
 │   │   └── seed.go               # 内置角色 + 超管种入
 │   ├── domain/{service.go,router.go,cache.go}
+│   ├── form/{schema.go,submission.go,token.go,service.go,schema_test.go,submission_test.go,service_test.go}
 │   ├── shortlink/{service.go,code.go,url.go,service_test.go,shortlink_test.go}
 │   ├── geo/{locator.go,allowlist.go,countries.go,geo_test.go}
 │   ├── media/{service.go,inspect.go,thumb.go,limiter.go,media_test.go,user_media_test.go}
@@ -340,6 +341,56 @@ CREATE TABLE IF NOT EXISTS user_media (
 CREATE INDEX IF NOT EXISTS idx_user_media_user  ON user_media(user_id, deleted_at, id DESC);
 CREATE INDEX IF NOT EXISTS idx_user_media_media ON user_media(media_id, deleted_at);
 -- 并用 media.created_by 回填历史 user_media 关联
+
+-- 008_forms.sql
+-- 表单模板、表单实例、提交记录；fields_json/schema_json 保存包装结构：
+-- {"version":1,"rules":[...],"settings":{...}}（form-create 规则 JSON）
+CREATE TABLE IF NOT EXISTS form_templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  fields_json TEXT NOT NULL DEFAULT '{"version":1,"rules":[],"settings":{}}',
+  status INTEGER NOT NULL DEFAULT 1,
+  created_by INTEGER REFERENCES users(id),
+  updated_by INTEGER REFERENCES users(id),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS forms (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  template_id INTEGER REFERENCES form_templates(id) ON DELETE SET NULL,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  public_id TEXT NOT NULL UNIQUE,
+  fields_json TEXT NOT NULL DEFAULT '{"version":1,"rules":[],"settings":{}}',
+  version INTEGER NOT NULL DEFAULT 1,
+  status INTEGER NOT NULL DEFAULT 0,
+  password_hash TEXT NOT NULL DEFAULT '',
+  password_version INTEGER NOT NULL DEFAULT 1,
+  allow_edit INTEGER NOT NULL DEFAULT 1,
+  domain_id INTEGER REFERENCES domains(id) ON DELETE SET NULL,
+  link_id INTEGER REFERENCES links(id) ON DELETE SET NULL,
+  created_by INTEGER REFERENCES users(id),
+  updated_by INTEGER REFERENCES users(id),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS form_submissions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  form_id INTEGER NOT NULL REFERENCES forms(id) ON DELETE CASCADE,
+  form_version INTEGER NOT NULL DEFAULT 1,
+  schema_json TEXT NOT NULL DEFAULT '{"version":1,"rules":[],"settings":{}}',
+  data_json TEXT NOT NULL DEFAULT '{}',
+  edit_token_hash TEXT NOT NULL,
+  revision INTEGER NOT NULL DEFAULT 1,
+  ip TEXT NOT NULL DEFAULT '',
+  ua TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+-- 索引：form_templates(status, updated_at)、forms(status, updated_at)/template_id/created_by、
+-- form_submissions(form_id, created_at DESC)/(form_id, updated_at DESC)
+-- 迁移末尾为已有 admin/operator/viewer 内置角色补充表单权限
 ```
 
 约定：
@@ -352,7 +403,8 @@ CREATE INDEX IF NOT EXISTS idx_user_media_media ON user_media(media_id, deleted_
 - 删域名前必须无链接；默认域名只有在设置新默认后才能删。
 - 图片资源全局按 SHA-256 去重（`media.sha256` 唯一）；用户与图片的可见关系在 `user_media`，删除当前账号图片只把 `user_media.deleted_at` 置位（逻辑删除），不删 `media` 行和文件；`cleanup` 只物理删除既无有效用户关联也未被任何链接引用的媒体及其文件；被链接引用的媒体不可清理。
 - 链接操作记录（`link_operations`）保存创建/修改/删除/恢复快照；批量创建合并为一条记录，`items_json` 保存明细；只有单条删除可恢复。
-- 迁移使用 `embed` + `schema_migrations(version)`，按文件名序号执行；当前已有 `001_rbac` ~ `007_user_media`。**不要修改已执行的历史迁移，新增迁移按序号追加**；迁移内可用 `UPDATE roles` 为已有内置角色补充权限。
+- 表单以 `forms.fields_json` 保存 form-create 规则包装 JSON（`version`/`rules`/`settings`）；创建表单时从模板深拷贝快照，提交时在 `form_submissions.schema_json` 再保存一份结构快照。编辑凭证只存 SHA-256 哈希，密码使用 bcrypt 哈希与 `password_version` 失效版本。
+- 迁移使用 `embed` + `schema_migrations(version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)`，服务启动时按版本差升序执行；每个迁移在独立事务中执行并记录版本，失败回滚且版本不前进。旧版以迁移文件名为 `version` 的 `schema_migrations` 会自动无损转换为整数版本表；已有业务表但无版本表的旧库会按序幂等执行并补齐版本记录。当前已有 `001_rbac` ~ `008_forms`。**不要修改已执行的历史迁移，新增迁移按序号追加**；迁移内可用 `UPDATE roles` 为已有内置角色补充权限。
 
 ## 6. 接口清单
 
@@ -523,6 +575,9 @@ media:read   media:write   media:delete
 visit:read   visit:export  visit:delete
 domain:read  domain:write
 settings:read
+form:template:read  form:template:write
+form:read           form:write
+form:submission:read  form:submission:delete
 ```
 
 - **没有 `settings:write`**：系统配置只能由部署时的 `config.json` / 环境变量决定，后台只读。任何角色（包括超管）都不能通过 API 修改运行期配置。
@@ -532,9 +587,11 @@ settings:read
 | code | name | permissions |
 | --- | --- | --- |
 | `super_admin` | 超级管理员 | `["*"]` |
-| `admin` | 管理员 | 除用户/角色外的全部业务权限，含 `link:delete`、`link:audit`、`link:restore`、`media:delete`、`domain:write`、`settings:read` |
-| `operator` | 运营 | `link:read/write`、`media:read/write`、`visit:read`、`domain:read`。**无 `link:delete`、无 `media:delete`、无 `link:audit`/`link:restore`**，只能禁用链接 |
-| `viewer` | 只读 | `link:read`、`media:read`、`visit:read`、`domain:read`；**无 `link:audit`/`link:restore`、无 `settings:read`** |
+| `admin` | 管理员 | 除用户/角色外的全部业务权限，含 `link:delete`、`link:audit`、`link:restore`、`media:delete`、`domain:write`、`settings:read` 及全部 `form:*` 权限 |
+| `operator` | 运营 | `link:read/write`、`media:read/write`、`visit:read`、`domain:read`、`form:template:read`、`form:read`、`form:write`、`form:submission:read`。**无 `link:delete`、无 `media:delete`、无 `link:audit`/`link:restore`、无 `form:template:write`、无 `form:submission:delete`**，只能禁用链接 |
+| `viewer` | 只读 | `link:read`、`media:read`、`visit:read`、`domain:read`、`form:template:read`、`form:read`；**无 `link:audit`/`link:restore`、无 `settings:read`、无 `form:write`、无 `form:submission:read`/`delete`** |
+
+> 表单模块当前已完成 P1A 后端基础（表/迁移/权限/规则与提交校验/store/领域服务）；表单管理 API、公开填写 API 与前端页面在后续阶段接入。
 
 - 运营点"删除"在 UI 上不可见，直接调 `DELETE /links/{id}` 返回 403；禁用（`POST /links/{id}/status`）走 `link:write`，允许。
 

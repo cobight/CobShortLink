@@ -12,7 +12,7 @@
 ## 功能
 
 - 用户名 + 密码登录，DB 会话（HttpOnly Cookie），改密/停用立即踢会话
-- 细粒度权限：`link:read/write/delete/audit/restore`、`media:read/write/delete`、`visit:read/export/delete`、`domain:read/write`、`settings:read`
+- 细粒度权限：`link:read/write/delete/audit/restore`、`media:read/write/delete`、`visit:read/export/delete`、`domain:read/write`、`settings:read`、`form:template:read/write`、`form:read/write`、`form:submission:read/delete`
 - 内置四套角色：超级管理员、管理员、运营、只读；支持自定义角色
 - 多短链域名：增删改、启停、设默认；同一短码可在不同域名下重复
 - 链接与访问日志按创建人隔离：每个账号只查询自己创建的链接及其访问记录

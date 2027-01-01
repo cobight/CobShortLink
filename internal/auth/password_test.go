@@ -82,6 +82,15 @@ func TestBuiltinRoleMatrix(t *testing.T) {
 			if len(r.Permissions) != 1 || r.Permissions[0] != "*" {
 				t.Fatalf("super_admin perms = %v", r.Permissions)
 			}
+		case "admin":
+			for _, p := range []string{
+				PermFormTemplateRead, PermFormTemplateWrite, PermFormRead, PermFormWrite,
+				PermFormSubmissionRead, PermFormSubmissionDelete,
+			} {
+				if !r.Has(p) {
+					t.Fatalf("admin 缺少权限 %s: %v", p, r.Permissions)
+				}
+			}
 		case "operator":
 			if r.Has(PermLinkDelete) || r.Has(PermMediaDelete) {
 				t.Fatal("operator must not delete links or media")
@@ -89,12 +98,49 @@ func TestBuiltinRoleMatrix(t *testing.T) {
 			if !r.Has(PermLinkWrite) {
 				t.Fatal("operator must write links")
 			}
+			for _, p := range []string{PermFormTemplateRead, PermFormRead, PermFormWrite, PermFormSubmissionRead} {
+				if !r.Has(p) {
+					t.Fatalf("operator 缺少权限 %s: %v", p, r.Permissions)
+				}
+			}
+			for _, p := range []string{PermFormTemplateWrite, PermFormSubmissionDelete} {
+				if r.Has(p) {
+					t.Fatalf("operator 不应有权限 %s: %v", p, r.Permissions)
+				}
+			}
 		case "viewer":
 			for _, p := range r.Permissions {
 				if strings.HasSuffix(p, ":write") || strings.HasSuffix(p, ":delete") || p == PermVisitExport {
 					t.Fatalf("viewer has write permission %s", p)
 				}
 			}
+			for _, p := range []string{PermFormTemplateRead, PermFormRead} {
+				if !r.Has(p) {
+					t.Fatalf("viewer 缺少权限 %s: %v", p, r.Permissions)
+				}
+			}
+			for _, p := range []string{PermFormTemplateWrite, PermFormWrite, PermFormSubmissionRead, PermFormSubmissionDelete} {
+				if r.Has(p) {
+					t.Fatalf("viewer 不应有权限 %s: %v", p, r.Permissions)
+				}
+			}
 		}
+	}
+	for _, p := range []string{
+		PermFormTemplateRead, PermFormTemplateWrite, PermFormRead, PermFormWrite,
+		PermFormSubmissionRead, PermFormSubmissionDelete,
+	} {
+		if !ValidPermission(p) {
+			t.Fatalf("权限注册表缺少 %s", p)
+		}
+	}
+	found := false
+	for _, p := range Permissions() {
+		if p.Code == PermFormTemplateRead && p.Group == "表单" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("权限注册表缺少表单分组")
 	}
 }
