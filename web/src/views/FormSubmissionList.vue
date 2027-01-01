@@ -210,7 +210,7 @@ onMounted(() => {
           v-for="col in tableColumns"
           :key="col.field"
           :label="columnLabel(col)"
-          :min-width="col.type === 'hidden_location' ? 300 : 160"
+          :min-width="col.type === 'hidden_location' ? 360 : 160"
           show-overflow-tooltip
         >
           <template #default="{ row }">{{ rowValue(row, col) }}</template>

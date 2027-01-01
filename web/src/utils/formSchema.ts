@@ -80,6 +80,7 @@ const PROP_RULES: Record<string, PropKind> = {
   step: 'number',
   precision: 'number',
   decimalLength: 'number',
+  allowManual: 'bool',
   activeValue: 'scalar',
   inactiveValue: 'scalar',
   options: 'options',

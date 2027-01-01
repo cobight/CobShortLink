@@ -30,13 +30,22 @@ const statusEnabled = ref(true)
 const submitText = ref('')
 const successMessage = ref('')
 const loadedSettings = ref<Record<string, any>>({})
-const hiddenLocationRules = ref<FormSchemaRule[]>([])
 const loadedTemplate = ref<FormTemplate | null>(null)
 let savedRawSnapshot = ''
 let dirtyTimer: number | undefined
 
+// 隐藏定位字段配置：作为表单级开关维护，默认关闭，保存时注入 hidden_location 规则。
+const locationEnabled = ref(false)
+const locationField = ref('location')
+const locationTitle = ref('定位信息')
+const locationInfo = ref('')
+const locationPrecision = ref(6)
+const locationAllowManual = ref(true)
+const extraHiddenLocationRules = ref<FormSchemaRule[]>([])
+
 const previewOpen = ref(false)
 const previewRules = ref<FormSchemaRule[]>([])
+const previewLocationRules = ref<FormSchemaRule[]>([])
 const previewKey = ref(0)
 const previewOption = ref<Record<string, any>>({})
 
@@ -175,6 +184,15 @@ function rawSnapshot() {
     statusEnabled: statusEnabled.value,
     submitText: submitText.value.trim(),
     successMessage: successMessage.value.trim(),
+    hiddenLocation: {
+      enabled: locationEnabled.value,
+      field: locationField.value,
+      title: locationTitle.value.trim(),
+      info: locationInfo.value.trim(),
+      precision: locationPrecision.value,
+      allowManual: locationAllowManual.value,
+      extras: extraHiddenLocationRules.value,
+    },
     rules: rawRulesSnapshot(),
   })
 }
@@ -198,10 +216,109 @@ function buildSettings() {
   return settings
 }
 
+function resetHiddenLocationConfig() {
+  locationEnabled.value = false
+  locationField.value = 'location'
+  locationTitle.value = '定位信息'
+  locationInfo.value = ''
+  locationPrecision.value = 6
+  locationAllowManual.value = true
+  extraHiddenLocationRules.value = []
+}
+
+function applyHiddenLocationConfig(schema?: { rules?: FormSchemaRule[] } | null) {
+  const rules = Array.isArray(schema?.rules) ? schema!.rules : []
+  const hidden = rules.filter(
+    (rule): rule is FormSchemaRule =>
+      !!rule && typeof rule === 'object' && rule.type === 'hidden_location',
+  )
+  if (!hidden.length) {
+    resetHiddenLocationConfig()
+    return
+  }
+  const primary = hidden[0]
+  const props =
+    primary.props && typeof primary.props === 'object' && !Array.isArray(primary.props)
+      ? primary.props
+      : {}
+  locationEnabled.value = true
+  locationField.value =
+    typeof primary.field === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(primary.field)
+      ? primary.field
+      : 'location'
+  locationTitle.value =
+    typeof primary.title === 'string' && primary.title.trim() ? primary.title : '定位信息'
+  locationInfo.value = typeof primary.info === 'string' ? primary.info : ''
+  locationPrecision.value =
+    typeof props.precision === 'number' &&
+    Number.isInteger(props.precision) &&
+    props.precision >= 0 &&
+    props.precision <= 10
+      ? props.precision
+      : 6
+  locationAllowManual.value = props.allowManual !== false
+  extraHiddenLocationRules.value = hidden.slice(1).map((rule) => JSON.parse(JSON.stringify(rule)))
+}
+
+function pickHiddenLocationField(usedFields: Set<string>): string {
+  const configured = locationField.value.trim()
+  let field = /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(configured) ? configured : 'location'
+  if (!usedFields.has(field)) return field
+  if (!usedFields.has('location')) return 'location'
+  field = 'location_geo'
+  let index = 2
+  while (usedFields.has(field)) {
+    field = `location_geo_${index}`
+    index += 1
+  }
+  return field
+}
+
+function buildHiddenLocationRules(visibleFields: Set<string>): FormSchemaRule[] {
+  if (!locationEnabled.value) return []
+  const field = pickHiddenLocationField(visibleFields)
+  locationField.value = field
+  const title = locationTitle.value.trim() || '定位信息'
+  const info = locationInfo.value.trim()
+  const rawPrecision = Number(locationPrecision.value)
+  const precision =
+    typeof locationPrecision.value === 'number' && Number.isFinite(rawPrecision)
+      ? Math.min(10, Math.max(0, Math.round(rawPrecision)))
+      : 6
+  const rule: FormSchemaRule = {
+    type: 'hidden_location',
+    field,
+    title,
+    props: { precision, allowManual: !!locationAllowManual.value },
+  }
+  if (info) rule.info = info
+  const out: FormSchemaRule[] = [rule]
+  for (const extra of extraHiddenLocationRules.value) {
+    if (!extra || extra.type !== 'hidden_location' || typeof extra.field !== 'string') continue
+    if (usedFields(visibleFields, out, extra.field)) continue
+    out.push(JSON.parse(JSON.stringify(extra)) as FormSchemaRule)
+  }
+  return out
+}
+
+function usedFields(visibleFields: Set<string>, current: FormSchemaRule[], field: string): boolean {
+  if (visibleFields.has(field)) return true
+  return current.some((rule) => rule.field === field)
+}
+
 function buildNormalizedSchema() {
   if (!designerRef.value) throw new Error('表单设计器尚未加载完成')
   const rawRules = designerRef.value.getRule()
-  return normalizeFormSchema(rawRules, buildSettings(), hiddenLocationRules.value)
+  const normalized = normalizeFormSchema(rawRules, buildSettings(), [])
+  if (locationEnabled.value) {
+    const visibleFields = new Set(
+      normalized.schema.rules
+        .map((rule) => rule.field)
+        .filter((field): field is string => typeof field === 'string' && field !== ''),
+    )
+    normalized.schema.rules.push(...buildHiddenLocationRules(visibleFields))
+  }
+  return normalized
 }
 
 function setError(message: string) {
@@ -221,6 +338,7 @@ function applyTemplateResult(tpl: FormTemplate) {
     typeof loadedSettings.value.successMessage === 'string'
       ? loadedSettings.value.successMessage
       : ''
+  applyHiddenLocationConfig(tpl.schema)
 }
 
 function applyDesignerRules(rules: Record<string, any>[]) {
@@ -245,7 +363,7 @@ async function loadTemplate() {
       submitText.value = ''
       successMessage.value = ''
       loadedSettings.value = {}
-      hiddenLocationRules.value = []
+      resetHiddenLocationConfig()
       ready.value = true
       await applyDesignerRules([])
       resetSavedSnapshot()
@@ -259,7 +377,6 @@ async function loadTemplate() {
     const tpl = res.template
     applyTemplateResult(tpl)
     const converted = toDesignerRules(tpl.schema)
-    hiddenLocationRules.value = converted.hiddenLocationRules
     ready.value = true
     await applyDesignerRules(converted.rules)
     resetSavedSnapshot()
@@ -316,12 +433,24 @@ async function save() {
   }
 }
 
+function previewLocationDescription(rule: FormSchemaRule): string {
+  const title = typeof rule.title === 'string' && rule.title.trim() ? rule.title.trim() : rule.field
+  const props = rule.props && typeof rule.props === 'object' ? rule.props : {}
+  const precision =
+    typeof props.precision === 'number' && Number.isFinite(props.precision) ? props.precision : 6
+  const allowManual = props.allowManual !== false
+  const info = typeof rule.info === 'string' && rule.info.trim() ? `；说明：${rule.info.trim()}` : ''
+  return `隐藏定位字段「${title}」（${rule.field}）：不出现在表单中；经纬度保留 ${precision} 位小数，${allowManual ? '允许' : '不允许'}定位失败时手动填写经纬度${info}`
+}
+
 function openPreview() {
   error.value = ''
   warningText.value = ''
   try {
     const normalized = buildNormalizedSchema()
-    previewRules.value = JSON.parse(JSON.stringify(normalized.schema.rules))
+    const previewAllRules = JSON.parse(JSON.stringify(normalized.schema.rules)) as FormSchemaRule[]
+    previewRules.value = previewAllRules.filter((rule) => rule.type !== 'hidden_location')
+    previewLocationRules.value = previewAllRules.filter((rule) => rule.type === 'hidden_location')
     previewOption.value = {
       form: { labelPosition: 'right', labelWidth: '140px' },
       submitBtn: { show: false },
@@ -445,6 +574,57 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
+      <div v-if="!loadError" class="location-config">
+        <div class="location-config-head">
+          <div>
+            <div class="location-config-title">隐藏定位字段（hidden_location）</div>
+            <div class="muted location-config-desc">
+              默认关闭，需明确开启。开启后公开填表页会尝试获取浏览器 WGS84 定位并记录经纬度；字段不在表单中显示，定位失败/拒绝/超时/不支持不会阻塞提交，仅记录降级状态。
+            </div>
+          </div>
+          <el-switch v-model="locationEnabled" active-text="启用" inactive-text="关闭" />
+        </div>
+        <el-form
+          v-if="locationEnabled"
+          label-position="top"
+          class="location-config-form"
+          @submit.prevent
+        >
+          <el-form-item label="字段标题">
+            <el-input v-model="locationTitle" maxlength="200" placeholder="例如：定位信息" />
+          </el-form-item>
+          <el-form-item label="字段说明（可选）">
+            <el-input
+              v-model="locationInfo"
+              maxlength="500"
+              placeholder="例如：用于记录提交位置，定位失败不影响提交"
+            />
+          </el-form-item>
+          <el-form-item label="经纬度小数位">
+            <el-input-number
+              v-model="locationPrecision"
+              :min="0"
+              :max="10"
+              :step="1"
+              :precision="0"
+              controls-position="right"
+              style="width: 100%"
+            />
+          </el-form-item>
+          <el-form-item label="定位失败时允许手动填写">
+            <el-switch
+              v-model="locationAllowManual"
+              active-text="允许"
+              inactive-text="不允许"
+            />
+          </el-form-item>
+        </el-form>
+        <div v-if="locationEnabled" class="muted location-config-note">
+          默认保留 6 位小数（0-10 可调，与后端校验和四舍五入一致）；坐标范围纬度 -90~90、经度 -180~180。关闭“允许手动填写”后，微信等定位失败场景只记录降级状态，仍可提交。字段标识默认使用
+          <span class="mono">location</span>，如与普通字段冲突会自动避让。
+        </div>
+      </div>
+
       <el-alert
         v-if="error"
         :title="error"
@@ -462,7 +642,7 @@ onBeforeUnmount(() => {
         style="margin-top: 10px"
       />
       <div v-if="!loadError" class="muted designer-tip">
-        可用字段：单行文本、多行文本、数字、单选、多选、下拉选择、开关、日期、时间；隐藏定位字段暂不支持在界面中编辑。
+        可用字段：单行文本、多行文本、数字、单选、多选、下拉选择、开关、日期、时间；隐藏定位字段通过上方“隐藏定位字段”单独配置，不在字段画布中渲染，但会计入字段数。
       </div>
     </div>
 
@@ -492,7 +672,18 @@ onBeforeUnmount(() => {
       destroy-on-close
       append-to-body
     >
-      <div v-if="!previewRules.length" class="empty-hint">还没有添加任何字段，请先从左侧拖入字段。</div>
+      <el-alert
+        v-for="rule in previewLocationRules"
+        :key="`preview-location-${rule.field}`"
+        :title="previewLocationDescription(rule)"
+        type="info"
+        :closable="false"
+        show-icon
+        style="margin-bottom: 10px"
+      />
+      <div v-if="!previewRules.length" class="empty-hint">
+        {{ previewLocationRules.length ? '表单没有可见填写字段，仅包含隐藏定位字段。' : '还没有添加任何字段，请先从左侧拖入字段。' }}
+      </div>
       <div v-else class="preview-form-wrap">
         <component :is="PreviewForm" :key="previewKey" :rule="previewRules" :option="previewOption" />
       </div>
@@ -582,6 +773,50 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 
+.location-config {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid var(--hb-border);
+  border-radius: 10px;
+  background: #fafbfc;
+}
+
+.location-config-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.location-config-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.location-config-desc {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
+.location-config-form {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.location-config-form :deep(.el-form-item) {
+  margin-bottom: 0;
+  min-width: 0;
+}
+
+.location-config-note {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 1.65;
+}
+
 .designer-body {
   flex: 1;
   min-height: 480px;
@@ -617,6 +852,9 @@ onBeforeUnmount(() => {
   .designer-meta-form {
     flex-direction: column;
     gap: 10px;
+  }
+  .location-config-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

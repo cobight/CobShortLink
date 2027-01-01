@@ -187,6 +187,27 @@ func TestValidateSchemaRules(t *testing.T) {
 		{"settings allowEdit wrong type", func(s *model.FormSchema) {
 			s.Settings["allowEdit"] = "yes"
 		}},
+		{"hidden location required", func(s *model.FormSchema) {
+			for _, rule := range s.Rules {
+				if rule["type"] == "hidden_location" {
+					rule["validate"] = []any{map[string]any{"required": true}}
+				}
+			}
+		}},
+		{"hidden location invalid allowManual", func(s *model.FormSchema) {
+			for _, rule := range s.Rules {
+				if rule["type"] == "hidden_location" {
+					rule["props"] = map[string]any{"allowManual": "yes"}
+				}
+			}
+		}},
+		{"hidden location invalid precision", func(s *model.FormSchema) {
+			for _, rule := range s.Rules {
+				if rule["type"] == "hidden_location" {
+					rule["props"] = map[string]any{"precision": 11}
+				}
+			}
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -197,6 +218,23 @@ func TestValidateSchemaRules(t *testing.T) {
 				t.Fatalf("期望 invalid_argument，得到 %v", err)
 			}
 		})
+	}
+}
+
+func TestValidateSchemaHiddenLocationConfig(t *testing.T) {
+	s := model.FormSchema{
+		Version: 1,
+		Rules: []map[string]any{
+			{
+				"type": "hidden_location", "field": "location", "title": "定位信息",
+				"info":  "用于记录提交位置，定位失败不阻塞提交",
+				"props": map[string]any{"precision": 5, "allowManual": true},
+			},
+		},
+		Settings: map[string]any{},
+	}
+	if err := ValidateSchema(s); err != nil {
+		t.Fatalf("合法隐藏定位字段配置应通过: %v", err)
 	}
 }
 

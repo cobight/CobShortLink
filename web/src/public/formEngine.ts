@@ -720,7 +720,7 @@ export function summarizeSubmission(schema: FormSchema | null | undefined, data:
     const type = canonicalType(rule.type)
     let display = ''
     if (type === 'hidden_location') {
-      display = hasValue ? formatLocationValue(values[rule.field]) : '未采集（定位能力将在后续版本提供）'
+      display = hasValue ? formatLocationValue(values[rule.field]) : '未采集'
     } else if (!hasValue) {
       display = '未填写'
     } else if (

@@ -83,6 +83,8 @@ var (
 		"activeValue": "scalar", "inactiveValue": "scalar",
 		"options": "options", "columns": "options",
 		"autosize": "autosize",
+		// allowManual 用于隐藏定位字段：浏览器定位失败时是否允许手动填写经纬度。
+		"allowManual": "bool",
 	}
 
 	allowedValidateKeys = map[string]bool{
@@ -108,6 +110,7 @@ var (
 
 	allowedLocationSources = map[string]bool{
 		"browser": true, "manual": true, "denied": true, "unavailable": true,
+		"timeout": true, "unsupported": true,
 	}
 )
 
@@ -196,6 +199,9 @@ func ValidateSchema(schema model.FormSchema) error {
 		prefix = fmt.Sprintf("字段 %s", field)
 		if fieldSet[field] || usedNames[field] {
 			return invalidf("字段 field/name 重复: %s", field)
+		}
+		if ruleType == "hidden_location" && ruleHasRequired(rule) {
+			return invalidf("%s为隐藏定位字段，不支持必填校验", prefix)
 		}
 		fieldSet[field] = true
 		usedNames[field] = true

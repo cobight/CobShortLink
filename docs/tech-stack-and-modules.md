@@ -138,25 +138,25 @@ cob-short-link/
 │   │   ├── rbac.go               # 权限注册表、内置角色
 │   │   └── seed.go               # 内置角色 + 超管种入
 │   ├── domain/{service.go,router.go,cache.go}
-│   ├── form/{schema.go,submission.go,token.go,service.go,schema_test.go,submission_test.go,service_test.go}
+│   ├── form/{schema.go,submission.go,publicurl.go,token.go,service.go,schema_test.go,submission_test.go,service_test.go}
 │   ├── shortlink/{service.go,code.go,url.go,service_test.go,shortlink_test.go}
 │   ├── geo/{locator.go,allowlist.go,countries.go,geo_test.go}
 │   ├── media/{service.go,inspect.go,thumb.go,limiter.go,media_test.go,user_media_test.go}
 │   ├── visit/{recorder.go,ip.go,retention.go,ip_test.go}
-│   ├── httpapi/{router.go,session.go,auth.go,respond.go,users.go,roles.go,domains.go,links.go,linkops.go,media.go,visits.go,settings.go,spa.go,forms.go,form_public.go,form_security.go}
-│   ├── httpapi/{integration_test.go,session_test.go,linkops_test.go,link_isolation_test.go,media_security_test.go,spa_test.go,form_admin_test.go,form_public_test.go,form_security_test.go,public_form_spa_test.go}
+│   ├── httpapi/{router.go,session.go,auth.go,respond.go,users.go,roles.go,domains.go,links.go,linkops.go,media.go,visits.go,settings.go,spa.go,forms.go,public_url.go,qrcode.go,form_public.go,form_security.go}
+│   ├── httpapi/{integration_test.go,session_test.go,linkops_test.go,link_isolation_test.go,media_security_test.go,spa_test.go,form_admin_test.go,form_p4_test.go,form_public_test.go,form_security_test.go,public_form_spa_test.go}
 │   └── redirect/{server.go,gone.html,gone-image.svg}
 ├── web/src/
 │   ├── main.ts                 # 按 /form/* 与 /admin 等路径懒加载公开端或管理端入口
 │   ├── admin/main.ts           # Element Plus / Pinia / 管理路由
-│   ├── public/{main.ts,PublicForm.vue,formEngine.ts,location.ts,public.css}
+│   ├── public/{main.ts,PublicForm.vue,LocationPanel.vue,formEngine.ts,location.ts,public.css}
 │   ├── views/{Login,ForcePassword,Forbidden,LinkList,LinkDetail,OperationLog,MediaLibrary,DomainList,VisitLog,FormTemplateList,FormDesigner,FormList,FormSubmissionList,Settings,UserList,RoleList}.vue
-│   ├── components/{LinkFormDialog,MediaPicker,ImageDropZone,CountrySelect,DomainSelect,ModeTag,StatCards,PermCheckbox,ServerStatusCard}.vue
+│   ├── components/{LinkFormDialog,FormCreateDialog,FormEditDialog,MediaPicker,ImageDropZone,CountrySelect,DomainSelect,ModeTag,StatCards,PermCheckbox,ServerStatusCard}.vue
 │   ├── layouts/AppLayout.vue
 │   ├── stores/{auth,server}.ts
 │   ├── router/index.ts            # meta.perm / meta.public + 守卫
 │   ├── api/{index,forms,publicForms}.ts
-│   ├── utils/{formSchema,format}.ts
+│   ├── utils/{formSchema,form,format}.ts
 │   ├── {App.vue,styles.css,types.ts,env.d.ts}
 │   └── ...
 ├── scripts/{check-permissions.sh,smoke.sh}
@@ -541,6 +541,7 @@ CREATE TABLE IF NOT EXISTS form_submissions (
 - 表单公开页地址：`publicBaseURL + /form/{publicId}`（`publicBaseURL` 可含路径前缀，自动去尾斜杠）；`publicBaseURL` 留空时使用请求 `scheme + Host` 推断，`trustProxy=true` 时采用 `X-Forwarded-Proto` / `X-Forwarded-Host`，非法 Host（含 `/`、`\`、空白）拒绝推断。
 - `POST /forms` 生成短链时复用 `shortlink.Service.Create`：必须提供 `domainId` 且域名存在（由短链服务校验），以表单名称作为短链标题，目标地址为公开页地址；若 `linkId` 同时传入或无法确定公开基础地址则返回 400。失败回滚刚创建的表单，不留下半完成表单或短链日志。
 - 表单二维码内容优先使用有效关联短链；若短链已停用、删除或非跳转类型，则回退公开页地址。管理端列表/详情/创建/更新/密码接口响应都不泄露密码哈希；创建短链权限在 `form:write` 基础上额外校验 `link:write`。
+- 隐藏定位字段（`type=hidden_location`）为非必填字段，schema 白名单新增 `props.allowManual`（布尔，默认 true），`props.precision`（0-10 整数，默认 6 位小数，与 `validateProps` 一致）；`validate` 中 `required:true` 被拒绝。提交对象允许 `source=browser/manual`（必须同时带合法 `lat`/`lng`）与降级来源 `denied/unavailable/timeout/unsupported`（可不带坐标且绝不接受编造坐标）；经纬度按字段精度四舍五入，`accuracy` 保留 2 位小数、限制 0-1000000，`capturedAt` 为整数秒。
 
 ### 6.7 公开表单接口（匿名，显式 `a.public(...)` 包装）
 
@@ -640,7 +641,7 @@ form:submission:read  form:submission:delete
 | `operator` | 运营 | `link:read/write`、`media:read/write`、`visit:read`、`domain:read`、`form:template:read`、`form:read`、`form:write`、`form:submission:read`。**无 `link:delete`、无 `media:delete`、无 `link:audit`/`link:restore`、无 `form:template:write`、无 `form:submission:delete`**，只能禁用链接 |
 | `viewer` | 只读 | `link:read`、`media:read`、`visit:read`、`domain:read`、`form:template:read`、`form:read`；**无 `link:audit`/`link:restore`、无 `settings:read`、无 `form:write`、无 `form:submission:read`/`delete`** |
 
-> 表单模块已完成 P1A/P1B 后端（表/迁移/权限/规则与提交校验/store/领域服务、管理端 API 与公开填表 API）、P2 管理端页面（模板列表、`@form-create/designer` 设计器、表单管理列表、提交记录）、P3 公开移动端填表页 `/form/{publicId}`（Vant 4 + `@form-create/vant`）以及 P4 表单短链/二维码联动、`publicBaseURL` 与完整表单管理交互；隐藏定位采集（P5）在后续阶段接入，当前仅保留定位字段展示与采集扩展点。
+> 表单模块已完成 P1A/P1B 后端（表/迁移/权限/规则与提交校验/store/领域服务、管理端 API 与公开填表 API）、P2 管理端页面（模板列表、`@form-create/designer` 设计器、表单管理列表、提交记录）、P3 公开移动端填表页 `/form/{publicId}`（Vant 4 + `@form-create/vant`）、P4 表单短链/二维码联动、`publicBaseURL` 与完整表单管理交互，以及 P5 隐藏定位字段配置、浏览器定位采集、降级对象与手动经纬度降级。
 
 - 运营点"删除"在 UI 上不可见，直接调 `DELETE /links/{id}` 返回 403；禁用（`POST /links/{id}/status`）走 `link:write`，允许。
 
@@ -677,10 +678,13 @@ form:submission:read  form:submission:delete
 
 - 侧边栏一级「表单」目录包含「表单模板」「表单管理」，按权限过滤子项；无 `form:template:write` 时模板列表不显示新建、设计、删除入口，直接访问设计器路由由路由守卫跳转 `/403`。
 - 设计器加载/保存后端 `{version,rules,settings}`，规则经前端白名单清洗后提交；预览使用 `@form-create/element-ui` 渲染，保存失败与未保存离开均有提示。
+- 设计器提供表单级「隐藏定位字段（hidden_location）」开关（默认关闭并带说明文字），可配置字段标题、字段说明、经纬度小数位（0-10，默认 6）和定位失败时是否允许手动填写；保存时注入 `hidden_location` 规则并计入字段数，加载时回显，预览中以说明条展示隐藏字段而不交给表单组件渲染；字段标识默认 `location`，与普通字段冲突时自动避让。
 - 表单模板列表在模板启用且具备 `form:write` 时提供「创建表单」入口（跳转 `/forms?createTemplateId=` 并自动打开新建对话框）；表单列表「新建表单」对话框加载启用模板、展示字段数与描述，支持名称/描述/允许修改/可选访问密码/可选生成跳转短链并选择域名（需 `link:write` + `domain:read`），创建成功直接打开链接与二维码弹窗。
 - 表单管理列表按 `form:write` 控制新建/编辑/启停/密码/删除，按 `form:submission:read` 显示提交记录入口；提供编辑元数据与设置、停用确认（提示公开页 410、短链保留）、删除确认（提示级联删除提交记录与关联短链）、密码设置/清除弹窗（仅显示已设置/未设置状态，不回显明文），以及链接与二维码弹窗（短链/公开页地址复制、512 预览、1024 PNG 下载；无短链时提示并使用公开页地址）。
-- 提交记录页按提交快照 schema 生成动态表头与详情字段顺序，选项字段映射 label、开关显示是/否或自定义文案、`hidden_location` 显示坐标/降级状态/未采集占位，展示 revision 与更新时间，并按 `form:submission:delete` 控制删除。
-- 公开页使用独立公开 API helper（不触发管理端 401 跳登录），支持密码验证、前端校验、提交 loading、结果汇总、编辑凭证 localStorage 恢复及 403/404/410/429 提示；隐藏定位字段预留 `src/public/location.ts` 采集扩展点。
+- 提交记录页按提交快照 schema 生成动态表头与详情字段顺序，选项字段映射 label、开关显示是/否或自定义文案、`hidden_location` 显示经纬度/±精度/来源或降级状态/未采集占位，展示 revision 与更新时间，并按 `form:submission:delete` 控制删除。
+- 公开页使用独立公开 API helper（不触发管理端 401 跳登录），支持密码验证、前端校验、提交 loading、结果汇总、编辑凭证 localStorage 恢复及 403/404/410/429 提示。
+- 隐藏定位采集（`src/public/location.ts`、`LocationPanel.vue`）：仅在 `window.isSecureContext` 为真（HTTPS 或 localhost/127.0.0.1）且存在 `navigator.geolocation` 时调用 `getCurrentPosition`（`enableHighAccuracy:false`、`timeout:9000ms`、`maximumAge:60000ms`，另加 10 秒兜底；成功写 WGS84 经纬度、round 后 accuracy、`capturedAt` 秒与 `source=browser`）；非安全上下文/不支持映射 `unsupported`，拒绝映射 `denied`，超时映射 `timeout`，其它错误映射 `unavailable`，失败对象不带坐标且不阻塞提交。首次表单交互或提交时触发采集（提交按钮防重复并等待在途采集），字段按规则 `precision` 舍入。
+- 手动降级：`props.allowManual` 为 true（默认）时面板展示「手动填写经纬度」入口，定位失败/拒绝/超时/不支持会自动展开；使用 Vant `Field type="number" inputmode="decimal"` 避免键盘遮挡，校验纬度 -90~90、经度 -180~180 与数字格式，两项均空表示不手动填写，填写后提交 `source=manual` 并覆盖浏览器结果；`allowManual=false` 时失败只记录降级状态。修改记录时保留原定位值（手动来源回填输入框），可点击「重新获取定位」或在允许时手动覆盖，按 PATCH 校验；重新采集失败且已有有效坐标时保留原定位并提示。结果汇总与后台统一显示 `纬度 lat, 经度 lng（±accuracy 米）` 与来源标签，或降级状态/未采集。
 
 **密码策略**：≥10 位、≤72 字节（bcrypt 上限）、不能等于用户名；bcrypt cost 12；重置生成 16 位随机临时密码，仅回显一次。
 
@@ -854,13 +858,13 @@ Go/Node 版本要求见 `go.mod` 与 `web/package.json`（`engines`）。`INSECU
 | 上传 | 仅 PNG/JPEG/GIF/WebP、禁 SVG、默认 10MB（可配 1-100）、≤50MP 且单边 ≤12000、随机文件名、目录不在静态根 |
 | 上传配额 | 每账号每小时默认 5 张（可配 0-1000，0 不限），失败归还配额；计数进程内、重启重置 |
 | 预览 | `publicID` 不可枚举；仅 admin 端口；HMAC 签名 + 过期时间；缩略图独立签名 |
-| 响应头 | 全局 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()` |
+| 响应头 | 全局 `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=()`（仅允许同源公开填表页使用定位，其余敏感能力禁用） |
 | 配置 | 运行期只读，无写接口；配置文件不含密钥；超管初始密码只从 env 读取、不打印、不落盘 |
 | 敏感信息 | 密码哈希、token 明文、临时密码都不进日志/响应（临时密码仅创建时回显一次） |
 | 暴力破解 | 登录限流（IP 与用户名分别计数）+ 会话过期 + 密码策略 |
 | 操作审计 | 链接新增/修改/删除（含批量）写入 `link_operations` 快照，恢复前重新校验且不覆盖现有数据 |
 | 公开表单 | 可选密码 bcrypt 校验；HMAC 签名 HttpOnly/SameSite=Lax 访问 Cookie（按协议 Secure，绑定 publicId/password_version/过期时间）；未验证密码不返回规则；密码校验/提交按 IP+表单限流；提交请求体 ≤256KB 且响应 `no-store`；编辑需 `X-Edit-Token`（DB 仅存哈希） |
-| 公开表单隐私 | 管理端/公开端响应不返回 `passwordHash`/`passwordVersion`（公开端）/`editTokenHash`；访问日志不记录请求体、密码或表单 PII；隐藏定位字段按 P1A 规则校验范围与精度 |
+| 公开表单隐私 | 管理端/公开端响应不返回 `passwordHash`/`passwordVersion`（公开端）/`editTokenHash`；访问日志不记录请求体、密码或表单 PII；隐藏定位字段按规则校验 `precision` 范围、WGS84 经纬度范围与 `accuracy` 上限，降级来源可不带坐标且不编造坐标，`Permissions-Policy: geolocation=(self)` 仅放行同源 |
 
 ## 10. 风险与取舍
 

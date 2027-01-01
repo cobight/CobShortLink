@@ -191,13 +191,37 @@ func validateFieldValue(rule map[string]any, raw any) (any, error) {
 			return nil, invalidf("字段 %s 的日期时间值不合法", label)
 		}
 	case "hidden_location":
-		return normalizeLocation(label, raw)
+		return normalizeLocation(label, raw, locationPrecision(rule))
 	default:
 		return nil, invalidf("字段 %s 的类型不受支持", field)
 	}
 }
 
-func normalizeLocation(label string, raw any) (map[string]any, error) {
+// locationPrecision 读取隐藏定位字段配置的经纬度小数位，默认 6 位。
+func locationPrecision(rule map[string]any) int {
+	if props, ok := rule["props"].(map[string]any); ok {
+		if f, ok := toFloat(props["precision"]); ok && !math.IsNaN(f) && !math.IsInf(f, 0) &&
+			f >= 0 && f <= 10 && math.Trunc(f) == f {
+			return int(f)
+		}
+	}
+	return DefaultLocationPrecision
+}
+
+// locationAllowsMissingCoordinates 判断定位降级来源是否允许不带坐标。
+func locationAllowsMissingCoordinates(source string) bool {
+	switch source {
+	case "denied", "unavailable", "timeout", "unsupported":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeLocation(label string, raw any, precision int) (map[string]any, error) {
+	if precision < 0 || precision > 10 {
+		precision = DefaultLocationPrecision
+	}
 	m, ok := raw.(map[string]any)
 	if !ok {
 		return nil, invalidf("字段 %s 必须为定位对象", label)
@@ -233,9 +257,9 @@ func normalizeLocation(label string, raw any) (map[string]any, error) {
 		if !ok || math.IsNaN(lng) || math.IsInf(lng, 0) || lng < -LocationMaxAbsoluteLng || lng > LocationMaxAbsoluteLng {
 			return nil, invalidf("字段 %s 的经度超出范围（-180 到 180）", label)
 		}
-		out["lat"] = roundTo(lat, DefaultLocationPrecision)
-		out["lng"] = roundTo(lng, DefaultLocationPrecision)
-	} else if source != "denied" && source != "unavailable" {
+		out["lat"] = roundTo(lat, precision)
+		out["lng"] = roundTo(lng, precision)
+	} else if !locationAllowsMissingCoordinates(source) {
 		return nil, invalidf("字段 %s 的定位缺少 lat 或 lng", label)
 	}
 	if rawAcc, exists := m["accuracy"]; exists && rawAcc != nil {

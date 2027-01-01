@@ -101,10 +101,33 @@ func TestPublicFormLifecycleAndSubmissionEdit(t *testing.T) {
 
 	e.publicCall(t, client, http.MethodPatch, path, map[string]any{"data": map[string]any{"name": "李四"}}, true, nil, http.StatusNotFound)
 	e.publicCall(t, client, http.MethodPatch, path, map[string]any{"data": map[string]any{"name": "李四"}}, true, map[string]string{"X-Edit-Token": "wrong"}, http.StatusNotFound)
-	_, updated, rawUpdated := e.publicCall(t, client, http.MethodPatch, path, map[string]any{"data": map[string]any{"name": "李四", "phone": "13900139000"}}, true, map[string]string{"X-Edit-Token": editToken}, http.StatusOK)
+	_, updated, rawUpdated := e.publicCall(t, client, http.MethodPatch, path, map[string]any{"data": map[string]any{
+		"name": "李四", "phone": "13900139000",
+		"location": map[string]any{"lat": 30.1234567, "lng": 120.7654321, "source": "manual"},
+	}}, true, map[string]string{"X-Edit-Token": editToken}, http.StatusOK)
 	upSub := updated["submission"].(map[string]any)
 	if upSub["revision"].(float64) != 2 || upSub["data"].(map[string]any)["name"] != "李四" {
 		t.Fatalf("修改提交响应异常: %v", upSub)
+	}
+	upLoc := upSub["data"].(map[string]any)["location"].(map[string]any)
+	if upLoc["source"] != "manual" || upLoc["lat"].(float64) != 30.123457 || upLoc["lng"].(float64) != 120.765432 {
+		t.Fatalf("修改定位响应异常: %v", upLoc)
+	}
+	// 定位降级对象（不可用/超时/不支持/拒绝）不应编造坐标，可正常提交。
+	for _, source := range []string{"denied", "unavailable", "timeout", "unsupported"} {
+		_, degradedRes, _ := e.publicCall(t, client, http.MethodPost, "/api/v1/public/forms/"+publicID+"/submissions", map[string]any{
+			"data": map[string]any{
+				"name": "降级提交", "phone": "13800138000",
+				"location": map[string]any{"source": source},
+			},
+		}, true, nil, http.StatusCreated)
+		degLoc := degradedRes["submission"].(map[string]any)["data"].(map[string]any)["location"].(map[string]any)
+		if degLoc["source"] != source {
+			t.Fatalf("降级定位来源异常: %v", degLoc)
+		}
+		if _, exists := degLoc["lat"]; exists {
+			t.Fatalf("降级定位不应包含坐标: %v", degLoc)
+		}
 	}
 	assertNoSecretFields(t, rawUpdated, "editTokenHash", "edit_token_hash", "passwordHash", "password_hash")
 	// 无效更新不递增 revision。

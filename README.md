@@ -25,7 +25,8 @@
 - 失效语义：禁用/过期返回 `410` +「链接已消失 / 图片已消失」占位内容，`Cache-Control: no-store`
 - 图片响应支持 `ETag` / `304` / Range
 - 二维码（API 与链接列表弹窗，支持 PNG 下载）、访问日志 CSV 导出、操作记录 CSV 导出、只读设置页
-- 表单：管理端提供表单模板列表（可直接从启用模板创建表单）、基于 `@form-create/designer` 的表单设计器、完整表单管理（新建并可选密码/短链、编辑元数据与设置、启停、密码设置/清除、二维码与链接弹窗、删除确认）和按提交 schema 动态展示的提交记录页面（路由与权限见文档）；公开移动端填表页位于管理端域名根路径 `/form/{publicId}`（不带 `adminPath` 前缀，Vant 4 + `@form-create/vant` 渲染同一份规则，密码保护、提交/修改、结果汇总与本地 editToken 恢复；独立入口不加载 Element Plus/设计器/后台代码）；后端提供模板/表单/提交管理与公开访问 API（规则白名单校验、可选密码与签名 Cookie、公开提交限流、edit token 修改记录）、表单公开访问基础地址 `publicBaseURL`（留空按请求协议与 Host 推断，支持 `trustProxy` 转发头）、创建表单时可选生成跳转短链以及表单二维码 PNG；停用表单公开页返回 410 且保留短链，删除表单级联清理提交记录与关联短链；隐藏定位采集（P5）待后续阶段
+- 表单：管理端提供表单模板列表（可直接从启用模板创建表单）、基于 `@form-create/designer` 的表单设计器、完整表单管理（新建并可选密码/短链、编辑元数据与设置、启停、密码设置/清除、二维码与链接弹窗、删除确认）和按提交 schema 动态展示的提交记录页面（路由与权限见文档）；公开移动端填表页位于管理端域名根路径 `/form/{publicId}`（不带 `adminPath` 前缀，Vant 4 + `@form-create/vant` 渲染同一份规则，密码保护、提交/修改、结果汇总与本地 editToken 恢复；独立入口不加载 Element Plus/设计器/后台代码）；后端提供模板/表单/提交管理与公开访问 API（规则白名单校验、可选密码与签名 Cookie、公开提交限流、edit token 修改记录）、表单公开访问基础地址 `publicBaseURL`（留空按请求协议与 Host 推断，支持 `trustProxy` 转发头）、创建表单时可选生成跳转短链以及表单二维码 PNG；停用表单公开页返回 410 且保留短链，删除表单级联清理提交记录与关联短链；隐藏定位字段支持设计器配置与公开页采集/手动降级（见下一条）
+- 隐藏定位（P5）：设计器可开关配置隐藏定位字段（字段标题/说明、经纬度小数位 0-10 默认 6、定位失败时是否允许手动填写）；公开页仅在 HTTPS/localhost 安全上下文请求浏览器 WGS84 定位，定位失败/拒绝/超时/不支持不阻塞提交，按 `source=denied/timeout/unavailable/unsupported` 记录降级对象；允许时提供 Vant 数字输入手动填写经纬度（纬度 -90~90、经度 -180~180，按字段精度四舍五入），不填也可提交；修改记录支持保留原定位、重新采集或手动覆盖；结果页与后台列表/详情展示纬度、经度、±精度米或降级状态
 - Docker / docker compose / k8s / nginx 样例，空卷自举
 
 ## 技术栈
@@ -279,7 +280,7 @@ CI（`.github/workflows/ci.yml`）在 push（`main`/`master`）、PR 及手动�
 - 失效链接 `410` + `no-store`；未知短码 `404`
 - 公开表单：可选密码 bcrypt 校验 + HMAC 签名 HttpOnly/Lax Cookie（按协议 Secure）、按 IP+表单限流、未验证密码不返回字段规则、请求体大小限制、提交/修改响应 `no-store`；表单管理响应不泄露密码哈希，表单二维码/短链按权限校验
 - 表单短链与二维码：勾选生成短链需 `form:write` + `link:write`，复用短链创建规则并写操作日志，失败自动回滚表单；删除表单级联删除关联短链与提交记录，停用表单保留短链但公开页返回 410；二维码 PNG 尺寸 128-1024（默认 512）需 `form:read`，优先编码有效短链，否则回退公开页地址
-- 响应安全头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`
+- 响应安全头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=()`（仅允许同源页面使用定位，其余敏感能力保持禁用）
 - 初始超管密码只从环境变量读取，不写入文件、不打印日志
 
 ## License

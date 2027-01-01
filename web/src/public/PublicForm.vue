@@ -20,10 +20,21 @@ import { formatUnixTime } from '@/utils/format'
 import {
   buildSubmissionData,
   buildVantRules,
+  hiddenLocationRules,
   summarizeSubmission,
   validateFormData,
 } from './formEngine'
-import { collectPublicLocations, type PublicLocationValue } from './location'
+import LocationPanel from './LocationPanel.vue'
+import {
+  effectiveLocationValue,
+  hasLocationCoordinates,
+  locationRuleConfig,
+  normalizeLocationValue,
+  requestBrowserLocation,
+  validateManualCoordinates,
+  type PublicLocationFieldState,
+  type PublicLocationValue,
+} from './location'
 
 const FormRenderer = formCreateMobile
 
@@ -92,6 +103,9 @@ const formOption = ref<Record<string, any>>(createFormOption())
 const formKey = ref(0)
 const currentSchema = ref<FormSchema | null>(null)
 const currentSettings = ref<Record<string, any>>({})
+const locationFields = ref<PublicLocationFieldState[]>([])
+const locationCollectStarted = ref(false)
+let locationPromise: Promise<void> | null = null
 
 const schema = computed<FormSchema | null>(() => {
   const data = form.value
@@ -290,6 +304,178 @@ function submissionErrorMessage(e: unknown): string {
   return '提交失败，请检查网络后重试。'
 }
 
+function initLocationFields(
+  sch: FormSchema,
+  initialData: Record<string, any>,
+  editing: boolean,
+) {
+  locationCollectStarted.value = false
+  locationPromise = null
+  const rules = hiddenLocationRules(sch)
+  locationFields.value = rules
+    .map((rule): PublicLocationFieldState | null => {
+      const field = typeof rule.field === 'string' ? rule.field : ''
+      if (!field) return null
+      const config = locationRuleConfig(rule)
+      const rawExisting =
+        editing && initialData && isPlainObject(initialData[field]) ? initialData[field] : null
+      const initialValue = rawExisting ? normalizeLocationValue(rule, rawExisting) : null
+      const existingHasCoords = hasLocationCoordinates(initialValue)
+      const existingManual = existingHasCoords && initialValue?.source === 'manual'
+      const existingDegraded = !!initialValue && !existingHasCoords
+      return {
+        rule,
+        field,
+        config,
+        initialValue,
+        browserResult: null,
+        lastAttempt: null,
+        status: initialValue ? 'done' : 'idle',
+        manualOpen: config.allowManual && (existingManual || existingDegraded),
+        manualLat:
+          existingManual && typeof initialValue?.lat === 'number' ? String(initialValue.lat) : '',
+        manualLng:
+          existingManual && typeof initialValue?.lng === 'number' ? String(initialValue.lng) : '',
+        manualError: '',
+      }
+    })
+    .filter((state): state is PublicLocationFieldState => state !== null)
+}
+
+function manualErrorFor(state: PublicLocationFieldState): string {
+  return validateManualCoordinates(state.rule, state.manualLat, state.manualLng).error || ''
+}
+
+function validateManualLocations(): string {
+  let firstError = ''
+  for (const state of locationFields.value) {
+    const error = manualErrorFor(state)
+    state.manualError = error
+    if (error) state.manualOpen = true
+    if (error && !firstError) firstError = error
+  }
+  return firstError
+}
+
+function locationValuesForSubmit(): Record<string, PublicLocationValue> {
+  const out: Record<string, PublicLocationValue> = {}
+  for (const state of locationFields.value) {
+    const manual = validateManualCoordinates(state.rule, state.manualLat, state.manualLng)
+    if (manual.value) {
+      out[state.field] = { ...manual.value }
+      continue
+    }
+    const effective = effectiveLocationValue(state)
+    if (effective) out[state.field] = { ...effective }
+  }
+  return out
+}
+
+function applyLocationAttempt(state: PublicLocationFieldState, raw: PublicLocationValue) {
+  const normalized = normalizeLocationValue(state.rule, raw) || { source: raw.source }
+  state.status = 'done'
+  state.lastAttempt = normalized
+  if (normalized.source === 'browser' && hasLocationCoordinates(normalized)) {
+    state.browserResult = normalized
+    return
+  }
+  const hasExistingCoords =
+    hasLocationCoordinates(state.browserResult) || hasLocationCoordinates(state.initialValue)
+  if (!hasExistingCoords) {
+    state.browserResult = normalized
+  }
+  if (state.config.allowManual) {
+    state.manualOpen = true
+  }
+}
+
+function startBrowserLocationCollection(force = false): Promise<void> {
+  const states = locationFields.value.slice()
+  if (!states.length) return Promise.resolve()
+  if (locationPromise && !force) return locationPromise
+  if (!force && locationCollectStarted.value) return Promise.resolve()
+  locationCollectStarted.value = true
+  for (const state of states) {
+    if (force) {
+      state.manualLat = ''
+      state.manualLng = ''
+      state.manualError = ''
+    }
+    state.status = 'loading'
+    state.lastAttempt = null
+  }
+  const promise = (async () => {
+    let raw: PublicLocationValue
+    try {
+      raw = await requestBrowserLocation()
+    } catch {
+      raw = { source: 'unavailable' }
+    }
+    for (const state of states) {
+      if (!locationFields.value.includes(state)) continue
+      applyLocationAttempt(state, raw)
+    }
+  })()
+  locationPromise = promise
+  void promise.finally(() => {
+    if (locationPromise === promise) locationPromise = null
+  })
+  return promise
+}
+
+async function ensureLocationsCollected() {
+  if (locationPromise) {
+    await locationPromise
+    return
+  }
+  if (
+    viewMode.value === 'form' &&
+    locationFields.value.length > 0 &&
+    !locationCollectStarted.value
+  ) {
+    await startBrowserLocationCollection()
+  }
+}
+
+function onFormInteraction() {
+  if (viewMode.value !== 'form') return
+  if (!locationFields.value.length) return
+  if (locationCollectStarted.value) return
+  void startBrowserLocationCollection()
+}
+
+function retryLocation() {
+  if (locationFields.value.some((state) => state.status === 'loading')) return
+  void startBrowserLocationCollection(true)
+}
+
+function onManualInput(state: PublicLocationFieldState, key: 'lat' | 'lng', value: string) {
+  if (key === 'lat') state.manualLat = value
+  else state.manualLng = value
+  state.manualError = manualErrorFor(state)
+  submitError.value = ''
+}
+
+function toggleManual(state: PublicLocationFieldState) {
+  if (!state.config.allowManual) return
+  state.manualOpen = !state.manualOpen
+}
+
+function clearManual(state: PublicLocationFieldState) {
+  state.manualLat = ''
+  state.manualLng = ''
+  state.manualError = ''
+  submitError.value = ''
+}
+
+function onLocationInputFocus(event: Event) {
+  const target = event?.target as HTMLElement | null
+  if (!target) return
+  window.setTimeout(() => {
+    target.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+  }, 120)
+}
+
 function prepareForm(
   sch: FormSchema,
   initialData: Record<string, any>,
@@ -303,6 +489,7 @@ function prepareForm(
   formApi.value = null
   formKey.value += 1
   submitError.value = ''
+  initLocationFields(sch, initialData || {}, viewMode.value === 'edit')
 }
 
 function resetResultState() {
@@ -442,17 +629,6 @@ async function submitPassword() {
   }
 }
 
-async function collectLocationsFor(sch: FormSchema): Promise<Record<string, PublicLocationValue>> {
-  const rules = Array.isArray(sch.rules) ? sch.rules : []
-  const locationRules = rules.filter((rule) => rule && rule.type === 'hidden_location')
-  if (!locationRules.length) return {}
-  try {
-    return await collectPublicLocations(locationRules)
-  } catch {
-    return {}
-  }
-}
-
 async function submitCreate() {
   if (submitting.value) return
   const sch = currentSchema.value || schema.value
@@ -469,9 +645,20 @@ async function submitCreate() {
     }
     return
   }
+  const preManualError = validateManualLocations()
+  if (preManualError) {
+    submitError.value = preManualError
+    return
+  }
   submitting.value = true
   try {
-    const locations = await collectLocationsFor(sch)
+    await ensureLocationsCollected()
+    const manualError = validateManualLocations()
+    if (manualError) {
+      submitError.value = manualError
+      return
+    }
+    const locations = locationValuesForSubmit()
     const payload = buildSubmissionData(sch, raw, locations)
     const res = await createPublicSubmission(publicId, payload)
     submission.value = res.submission
@@ -518,6 +705,9 @@ function cancelEdit() {
   viewMode.value = 'result'
   formRules.value = []
   formApi.value = null
+  locationFields.value = []
+  locationCollectStarted.value = false
+  locationPromise = null
   window.scrollTo(0, 0)
 }
 
@@ -582,9 +772,20 @@ async function submitEdit() {
     }
     return
   }
+  const preManualError = validateManualLocations()
+  if (preManualError) {
+    submitError.value = preManualError
+    return
+  }
   submitting.value = true
   try {
-    const locations = await collectLocationsFor(sch)
+    await ensureLocationsCollected()
+    const manualError = validateManualLocations()
+    if (manualError) {
+      submitError.value = manualError
+      return
+    }
+    const locations = locationValuesForSubmit()
     const payload = buildSubmissionData(sch, raw, locations, sub.data)
     const res = await updatePublicSubmission(publicId, sub.id, editToken.value, payload)
     submission.value = res.submission
@@ -681,7 +882,12 @@ onMounted(() => {
           {{ fillNotice }}
         </div>
 
-        <section v-if="viewMode === 'form'" class="form-card">
+        <section
+          v-if="viewMode === 'form'"
+          class="form-card"
+          @focusin="onFormInteraction"
+          @pointerdown="onFormInteraction"
+        >
           <div v-if="formRules.length" class="form-renderer">
             <component
               :is="FormRenderer"
@@ -692,6 +898,14 @@ onMounted(() => {
             />
           </div>
           <div v-else class="empty-form">该表单暂未配置可填写字段。</div>
+          <LocationPanel
+            :fields="locationFields"
+            @retry="retryLocation"
+            @update-manual="({ state, key, value }) => onManualInput(state, key, value)"
+            @toggle-manual="toggleManual"
+            @clear-manual="clearManual"
+            @focus-input="onLocationInputFocus"
+          />
           <div v-if="submitError" class="form-alert" role="alert">{{ submitError }}</div>
           <VanButton
             type="primary"
@@ -699,7 +913,7 @@ onMounted(() => {
             block
             :loading="submitting"
             loading-text="提交中…"
-            :disabled="submitting || !formRules.length"
+            :disabled="submitting || (!formRules.length && !locationFields.length)"
             class="public-btn"
             @click="submitCreate"
           >
@@ -719,6 +933,14 @@ onMounted(() => {
               :option="formOption"
             />
           </div>
+          <LocationPanel
+            :fields="locationFields"
+            @retry="retryLocation"
+            @update-manual="({ state, key, value }) => onManualInput(state, key, value)"
+            @toggle-manual="toggleManual"
+            @clear-manual="clearManual"
+            @focus-input="onLocationInputFocus"
+          />
           <div v-if="submitError" class="form-alert" role="alert">{{ submitError }}</div>
           <VanButton
             type="primary"

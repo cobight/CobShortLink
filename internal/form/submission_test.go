@@ -248,17 +248,34 @@ func TestValidateSubmissionHiddenLocation(t *testing.T) {
 	if _, err := ValidateSubmission(schema, base("31,121")); err == nil {
 		t.Fatal("字符串定位应拒绝")
 	}
-	// 降级对象：denied/unavailable 可不带坐标。
-	out, err := ValidateSubmission(schema, base(map[string]any{"source": "denied"}))
+	// 降级对象：denied/unavailable/timeout/unsupported 可不带坐标，且不得编造坐标。
+	for _, source := range []string{"denied", "unavailable", "timeout", "unsupported"} {
+		out, err := ValidateSubmission(schema, base(map[string]any{"source": source}))
+		if err != nil {
+			t.Fatalf("%s 降级定位应允许: %v", source, err)
+		}
+		loc := out["location"].(map[string]any)
+		if loc["source"] != source {
+			t.Fatalf("降级来源异常: %+v", loc)
+		}
+		if _, exists := loc["lat"]; exists {
+			t.Fatalf("降级对象不应包含坐标: %+v", loc)
+		}
+		if _, exists := loc["lng"]; exists {
+			t.Fatalf("降级对象不应包含坐标: %+v", loc)
+		}
+	}
+	// 手动经纬度降级：source=manual 必须同时带合法经纬度。
+	out, err := ValidateSubmission(schema, base(map[string]any{"lat": 31.2304166, "lng": 121.4737016, "source": "manual"}))
 	if err != nil {
-		t.Fatalf("denied 降级定位应允许: %v", err)
+		t.Fatalf("手动定位应允许: %v", err)
 	}
 	loc := out["location"].(map[string]any)
-	if loc["source"] != "denied" {
-		t.Fatalf("降级来源异常: %+v", loc)
+	if loc["source"] != "manual" || loc["lat"] != 31.230417 || loc["lng"] != 121.473702 {
+		t.Fatalf("手动定位规范化异常: %+v", loc)
 	}
-	if _, exists := loc["lat"]; exists {
-		t.Fatalf("降级对象不应包含坐标: %+v", loc)
+	if _, err := ValidateSubmission(schema, base(map[string]any{"source": "manual"})); err == nil || model.ErrorCode(err) != "invalid_argument" {
+		t.Fatalf("manual 缺少坐标应失败: %v", err)
 	}
 	// 精度四舍五入到 6 位小数。
 	out, err = ValidateSubmission(schema, base(map[string]any{"lat": -31.2304166, "lng": -121.4737016, "accuracy": 0}))
@@ -268,6 +285,21 @@ func TestValidateSubmissionHiddenLocation(t *testing.T) {
 	loc = out["location"].(map[string]any)
 	if loc["lat"] != -31.230417 || loc["lng"] != -121.473702 {
 		t.Fatalf("负数经纬度精度处理异常: %+v", loc)
+	}
+	// 规则 props.precision 可配置 0-10 位小数，覆盖默认 6 位。
+	preciseSchema := submissionSchemaForTest()
+	for _, rule := range preciseSchema.Rules {
+		if rule["type"] == "hidden_location" {
+			rule["props"] = map[string]any{"precision": 4, "allowManual": true}
+		}
+	}
+	out, err = ValidateSubmission(preciseSchema, base(map[string]any{"lat": 31.2304166, "lng": 121.4737016, "source": "manual"}))
+	if err != nil {
+		t.Fatalf("自定义精度定位应通过: %v", err)
+	}
+	loc = out["location"].(map[string]any)
+	if loc["lat"] != 31.2304 || loc["lng"] != 121.4737 {
+		t.Fatalf("自定义精度 4 位小数处理异常: %+v", loc)
 	}
 }
 
