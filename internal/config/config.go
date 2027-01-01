@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -27,6 +28,9 @@ type Config struct {
 	AdminAddr     string `json:"adminAddr"`
 	ShortAddr     string `json:"shortAddr"`
 	AdminPath     string `json:"adminPath"`
+	// PublicBaseURL 是表单公开访问的基础地址（如 https://admin.example.com 或含部署前缀的地址）；
+	// 留空时按请求协议与 Host（受信任代理时读取转发头）推断。
+	PublicBaseURL string `json:"publicBaseURL"`
 
 	SessionTTLHours    int   `json:"sessionTTLHours"`
 	CookieSecure       *bool `json:"cookieSecure,omitempty"` // nil 表示按请求协议自动判断
@@ -168,6 +172,31 @@ func NormalizeAdminPath(raw string) (string, error) {
 	return path, nil
 }
 
+// NormalizePublicBaseURL 规范化公开访问基础地址；空字符串表示留空并按请求推断。
+func NormalizePublicBaseURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", nil
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n") {
+		return "", errors.New("publicBaseURL 不能包含空白字符")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", errors.New("publicBaseURL 必须是包含协议与主机名的完整 http(s) 地址")
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return "", errors.New("publicBaseURL 只支持 http 或 https 协议")
+	}
+	if u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
+		return "", errors.New("publicBaseURL 不能包含用户信息、查询参数或片段")
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Path = strings.TrimRight(u.Path, "/")
+	u.RawPath = ""
+	return u.String(), nil
+}
+
 // CookiePath 返回会话 Cookie 的作用路径；配置管理端前缀时只发送给管理端。
 func (c *Config) CookiePath() string {
 	if c.AdminPath == "" {
@@ -264,6 +293,7 @@ func applyEnv(cfg *Config) {
 	cfg.AdminAddr = envString("COB_SHORT_LINK_ADMIN_ADDR", cfg.AdminAddr)
 	cfg.ShortAddr = envString("COB_SHORT_LINK_SHORT_ADDR", cfg.ShortAddr)
 	cfg.AdminPath = envString("COB_SHORT_LINK_ADMIN_PATH", cfg.AdminPath)
+	cfg.PublicBaseURL = envString("COB_SHORT_LINK_PUBLIC_BASE_URL", cfg.PublicBaseURL)
 	cfg.SessionTTLHours = envInt("COB_SHORT_LINK_SESSION_TTL_HOURS", cfg.SessionTTLHours)
 	cfg.LoginMaxAttempts = envInt("COB_SHORT_LINK_LOGIN_MAX_ATTEMPTS", cfg.LoginMaxAttempts)
 	cfg.LoginWindowMinutes = envInt("COB_SHORT_LINK_LOGIN_WINDOW_MINUTES", cfg.LoginWindowMinutes)
@@ -357,6 +387,11 @@ func (c *Config) Validate() error {
 		return err
 	}
 	c.AdminPath = adminPath
+	publicBaseURL, err := NormalizePublicBaseURL(c.PublicBaseURL)
+	if err != nil {
+		return err
+	}
+	c.PublicBaseURL = publicBaseURL
 	return nil
 }
 

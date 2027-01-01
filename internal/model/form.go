@@ -45,15 +45,20 @@ type Form struct {
 	Status          int        `json:"status"`
 	PasswordHash    string     `json:"-"`
 	HasPassword     bool       `json:"hasPassword"`
+	PasswordEnabled bool       `json:"passwordEnabled"`
 	PasswordVersion int        `json:"passwordVersion"`
 	AllowEdit       bool       `json:"allowEdit"`
 	DomainID        *int64     `json:"domainId,omitempty"`
 	LinkID          *int64     `json:"linkId,omitempty"`
-	SubmissionCount int64      `json:"submissionCount,omitempty"`
-	CreatedBy       *int64     `json:"createdBy,omitempty"`
-	UpdatedBy       *int64     `json:"updatedBy,omitempty"`
-	CreatedAt       int64      `json:"createdAt"`
-	UpdatedAt       int64      `json:"updatedAt"`
+	// PublicURL、ShortURL 与 Domain 由接口层按请求基础地址与关联短链填充。
+	PublicURL       string  `json:"publicUrl,omitempty"`
+	ShortURL        string  `json:"shortUrl,omitempty"`
+	Domain          *Domain `json:"domain,omitempty"`
+	SubmissionCount int64   `json:"submissionCount,omitempty"`
+	CreatedBy       *int64  `json:"createdBy,omitempty"`
+	UpdatedBy       *int64  `json:"updatedBy,omitempty"`
+	CreatedAt       int64   `json:"createdAt"`
+	UpdatedAt       int64   `json:"updatedAt"`
 }
 
 // FormSubmission 是表单的一次提交记录。Schema 保存提交时的字段结构快照，

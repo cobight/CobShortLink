@@ -3,8 +3,10 @@ package httpapi
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 
+	"github.com/cobight/CobShortLink/internal/auth"
 	"github.com/cobight/CobShortLink/internal/form"
 	"github.com/cobight/CobShortLink/internal/model"
 	"github.com/cobight/CobShortLink/internal/store"
@@ -18,15 +20,16 @@ type formTemplateRequest struct {
 }
 
 type formCreateRequest struct {
-	TemplateID  *int64          `json:"templateId"`
-	Name        *string         `json:"name"`
-	Description *string         `json:"description"`
-	Schema      json.RawMessage `json:"schema"`
-	Password    string          `json:"password"`
-	AllowEdit   *bool           `json:"allowEdit"`
-	Status      *int            `json:"status"`
-	DomainID    *int64          `json:"domainId"`
-	LinkID      *int64          `json:"linkId"`
+	TemplateID      *int64          `json:"templateId"`
+	Name            *string         `json:"name"`
+	Description     *string         `json:"description"`
+	Schema          json.RawMessage `json:"schema"`
+	Password        string          `json:"password"`
+	AllowEdit       *bool           `json:"allowEdit"`
+	Status          *int            `json:"status"`
+	DomainID        *int64          `json:"domainId"`
+	LinkID          *int64          `json:"linkId"`
+	CreateShortLink bool            `json:"createShortLink"`
 }
 
 type formUpdateRequest struct {
@@ -179,6 +182,7 @@ func (a *API) listForms(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	a.decorateForms(r.Context(), r, items...)
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total, "page": page, "pageSize": size})
 }
 
@@ -187,6 +191,12 @@ func (a *API) createForm(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(r, &req); err != nil {
 		writeError(w, err)
 		return
+	}
+	if req.CreateShortLink {
+		if p := principalFrom(r); p == nil || !p.Can(auth.PermLinkWrite) {
+			writeError(w, model.NewError("forbidden", "生成表单短链需要 link:write 权限"))
+			return
+		}
 	}
 	var schemaPtr *model.FormSchema
 	if hasRawJSON(req.Schema) {
@@ -204,6 +214,7 @@ func (a *API) createForm(w http.ResponseWriter, r *http.Request) {
 	in := form.CreateFormInput{
 		TemplateID: req.TemplateID, Schema: schemaPtr, Password: req.Password,
 		AllowEdit: req.AllowEdit, Status: req.Status, DomainID: req.DomainID, LinkID: req.LinkID,
+		CreateShortLink: req.CreateShortLink, PublicBaseURL: a.publicBaseURL(r),
 	}
 	if req.Name != nil {
 		in.Name = *req.Name
@@ -216,6 +227,7 @@ func (a *API) createForm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	a.decorateForm(r.Context(), r, f)
 	writeJSON(w, http.StatusCreated, map[string]any{"form": f})
 }
 
@@ -230,7 +242,27 @@ func (a *API) getForm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	a.decorateForm(r.Context(), r, f)
 	writeJSON(w, http.StatusOK, map[string]any{"form": f})
+}
+
+// formQRCode 返回表单二维码 PNG：优先使用有效短链 URL，否则使用公开页 URL。
+func (a *API) formQRCode(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	f, err := a.Forms.GetForm(r.Context(), id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	content := a.formQRContent(r.Context(), r, f)
+	if err := writeQRCodePNG(w, content, fmt.Sprintf("qrcode-form-%d.png", f.ID), queryInt(r, "size", 512)); err != nil {
+		writeError(w, err)
+		return
+	}
 }
 
 func (a *API) updateForm(w http.ResponseWriter, r *http.Request) {
@@ -261,6 +293,7 @@ func (a *API) updateForm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	a.decorateForm(r.Context(), r, f)
 	writeJSON(w, http.StatusOK, map[string]any{"form": f})
 }
 
@@ -270,7 +303,7 @@ func (a *API) deleteForm(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if err := a.Forms.DeleteForm(r.Context(), id); err != nil {
+	if err := a.Forms.DeleteFormWithActor(r.Context(), id, currentUser(r)); err != nil {
 		writeError(w, err)
 		return
 	}
@@ -293,6 +326,7 @@ func (a *API) setFormPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	a.decorateForm(r.Context(), r, f)
 	writeJSON(w, http.StatusOK, map[string]any{"form": f})
 }
 
@@ -307,6 +341,7 @@ func (a *API) clearFormPassword(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	a.decorateForm(r.Context(), r, f)
 	writeJSON(w, http.StatusOK, map[string]any{"form": f})
 }
 

@@ -134,6 +134,42 @@ func TestFormSecurityConfigDefaultsAndValidation(t *testing.T) {
 	}
 }
 
+func TestPublicBaseURLConfig(t *testing.T) {
+	cfg := Default()
+	if cfg.PublicBaseURL != "" {
+		t.Fatalf("默认 publicBaseURL 应为空: %q", cfg.PublicBaseURL)
+	}
+	t.Setenv("COB_SHORT_LINK_PUBLIC_BASE_URL", " https://Admin.Example.com/prefix/ ")
+	loaded, err := Load([]string{"cob-short-link", "--config", filepath.Join(t.TempDir(), "missing.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.PublicBaseURL != "https://Admin.Example.com/prefix" {
+		t.Fatalf("publicBaseURL 环境变量规范化异常: %q", loaded.PublicBaseURL)
+	}
+	cases := map[string]string{
+		"":                                     "",
+		"https://example.com/":                 "https://example.com",
+		"http://example.com:8080/deploy/form/": "http://example.com:8080/deploy/form",
+		"https://example.com/a/b":              "https://example.com/a/b",
+	}
+	for input, want := range cases {
+		got, err := NormalizePublicBaseURL(input)
+		if err != nil || got != want {
+			t.Fatalf("NormalizePublicBaseURL(%q)=%q err=%v want=%q", input, got, err, want)
+		}
+	}
+	badCases := []string{
+		"ftp://example.com", "example.com", "https://", "https://example.com/?a=1",
+		"https://example.com/#x", "https://user:pass@example.com", "https://example.com/a b",
+	}
+	for _, input := range badCases {
+		if _, err := NormalizePublicBaseURL(input); err == nil {
+			t.Fatalf("非法 publicBaseURL 应被拒绝: %q", input)
+		}
+	}
+}
+
 func TestValidateUploadBounds(t *testing.T) {
 	cfg := Default()
 	cfg.MaxUploadMB = 101

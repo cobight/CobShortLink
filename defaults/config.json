@@ -3,6 +3,7 @@
   "adminAddr": ":8080",
   "shortAddr": ":8081",
   "adminPath": "",
+  "publicBaseURL": "",
   "sessionTTLHours": 168,
   "loginMaxAttempts": 5,
   "loginWindowMinutes": 5,

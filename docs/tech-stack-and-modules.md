@@ -526,16 +526,21 @@ CREATE TABLE IF NOT EXISTS form_submissions (
 | `GET` | `/form-templates/{id}` | `form:template:read` | 模板详情（含 `schema.rules/settings`） |
 | `PATCH` | `/form-templates/{id}` | `form:template:write` | 支持局部更新 name/description/schema/status；返回 `{template}` |
 | `DELETE` | `/form-templates/{id}` | `form:template:write` | 未被表单引用才可删除；被引用返回 409 `in_use` |
-| `GET` | `/forms` | `form:read` | 分页、`keyword`、`status`、`templateId` |
-| `POST` | `/forms` | `form:write` | 支持 `templateId`（深拷贝模板规则快照）或自定义 `schema`；`password` 可选（bcrypt，不回显）；返回 `{form}`（不含 `passwordHash`） |
-| `GET` | `/forms/{id}` | `form:read` | 表单详情（`schema`、`publicId`、`hasPassword`、`passwordVersion` 等） |
-| `PATCH` | `/forms/{id}` | `form:write` | 局部更新 name/description/schema/status/allowEdit/domainId/linkId；规则实际变化时 `version+1` |
-| `DELETE` | `/forms/{id}` | `form:write` | 删除表单并级联删除提交记录；状态/删除规则：停用只影响公开访问，管理端仍可查询/删除 |
-| `PUT` | `/forms/{id}/password` | `form:write` | `{password}` 设置/修改密码，`password_version+1`；响应不含密码/哈希 |
+| `GET` | `/forms` | `form:read` | 分页、`keyword`、`status`、`templateId`；返回 `publicUrl`、`hasPassword`、`passwordEnabled`、`linkId`、`shortUrl`、`domain` 等展示字段 |
+| `POST` | `/forms` | `form:write`；`createShortLink` 时额外需 `link:write` | 支持 `templateId`（深拷贝模板规则快照）或自定义 `schema`；`password` 可选（bcrypt，不回显）；可选 `createShortLink:true` + `domainId` 创建指向公开页的跳转短链，回写 `link_id/domain_id` 并写短链创建操作日志，短链创建/回写失败回滚表单；返回 `{form}`（不含 `passwordHash`） |
+| `GET` | `/forms/{id}` | `form:read` | 表单详情（`schema`、`publicId`、`hasPassword`、`passwordEnabled`、`publicUrl`、`linkId`、`shortUrl`、`domain`、`passwordVersion` 等） |
+| `GET` | `/forms/{id}/qrcode?size=512` | `form:read` | 返回表单二维码 PNG，`size` 限制 128-1024（默认 512）；优先编码有效关联短链（`status=1` 且 `mode=redirect` 且 `shortUrl` 非空），否则编码公开页地址；与链接二维码共享 PNG helper；表单停用后仍可生成，删除后 404 |
+| `PATCH` | `/forms/{id}` | `form:write` | 局部更新 name/description/schema/status/allowEdit/domainId/linkId；规则实际变化时 `version+1`；返回展示字段 |
+| `DELETE` | `/forms/{id}` | `form:write` | 删除表单并级联删除提交记录与关联短链（短链删除会写操作日志，短链已不存在则忽略）；停用表单只影响公开访问（公开页 410，短链保留） |
+| `PUT` | `/forms/{id}/password` | `form:write` | `{password}` 设置/修改密码（6-72 字节），`password_version+1`；响应不含密码/哈希 |
 | `DELETE` | `/forms/{id}/password` | `form:write` | 清除密码，`password_version+1`；旧访问 Cookie 失效 |
 | `GET` | `/forms/{id}/submissions` | `form:submission:read` | 分页、`keyword`、`from`、`to`；字段数据在 `items[].data`，不返回 `editTokenHash` |
 | `GET` | `/forms/{id}/submissions/{sid}` | `form:submission:read` | 提交详情（含 schema 快照/data/revision/IP/UA），不返回 `editTokenHash` |
 | `DELETE` | `/forms/{id}/submissions/{sid}` | `form:submission:delete` | 删除提交记录；操作者无权时 403 |
+
+- 表单公开页地址：`publicBaseURL + /form/{publicId}`（`publicBaseURL` 可含路径前缀，自动去尾斜杠）；`publicBaseURL` 留空时使用请求 `scheme + Host` 推断，`trustProxy=true` 时采用 `X-Forwarded-Proto` / `X-Forwarded-Host`，非法 Host（含 `/`、`\`、空白）拒绝推断。
+- `POST /forms` 生成短链时复用 `shortlink.Service.Create`：必须提供 `domainId` 且域名存在（由短链服务校验），以表单名称作为短链标题，目标地址为公开页地址；若 `linkId` 同时传入或无法确定公开基础地址则返回 400。失败回滚刚创建的表单，不留下半完成表单或短链日志。
+- 表单二维码内容优先使用有效关联短链；若短链已停用、删除或非跳转类型，则回退公开页地址。管理端列表/详情/创建/更新/密码接口响应都不泄露密码哈希；创建短链权限在 `form:write` 基础上额外校验 `link:write`。
 
 ### 6.7 公开表单接口（匿名，显式 `a.public(...)` 包装）
 
@@ -553,6 +558,7 @@ CREATE TABLE IF NOT EXISTS form_submissions (
 - 密码表单修改密码后 `password_version` 变化，旧 Cookie 立即失效；旧的 edit token 仍绑定提交记录，但再次访问/修改前需用新密码重新验证 Cookie。
 - 公开表单 Cookie 签名密钥：优先 `COB_SHORT_LINK_FORM_SIGNING_KEY`，其次复用 `COB_SHORT_LINK_MEDIA_SIGNING_KEY`，都未配置时启动随机生成（重启后旧 Cookie 失效，需要重新输入表单密码）。
 - 公开移动端填表页路径为管理端域名根路径 `/form/{publicId}`（不带 `adminPath` 前缀），由 Go 管理端口 SPA fallback 提供；页面资源与公开 API 仍按管理端前缀加载。前端按路径选择独立公开入口（`src/public/main.ts`，加载 Vant + `@form-create/vant`），不加载 Element Plus、表单设计器或后台路由/鉴权代码；`meta.public` 页面不要求登录或管理权限，`meta.guestOnly` 仅用于登录页的已登录跳转。
+- 表单公开链接、关联短链目标与二维码内容由 `publicBaseURL`（或请求推断地址）生成；公开页对外地址与实际填写的 Host 不一致时应在部署配置中固定 `COB_SHORT_LINK_PUBLIC_BASE_URL`。
 
 ## 7. 关键实现约定
 
@@ -634,7 +640,7 @@ form:submission:read  form:submission:delete
 | `operator` | 运营 | `link:read/write`、`media:read/write`、`visit:read`、`domain:read`、`form:template:read`、`form:read`、`form:write`、`form:submission:read`。**无 `link:delete`、无 `media:delete`、无 `link:audit`/`link:restore`、无 `form:template:write`、无 `form:submission:delete`**，只能禁用链接 |
 | `viewer` | 只读 | `link:read`、`media:read`、`visit:read`、`domain:read`、`form:template:read`、`form:read`；**无 `link:audit`/`link:restore`、无 `settings:read`、无 `form:write`、无 `form:submission:read`/`delete`** |
 
-> 表单模块已完成 P1A/P1B 后端（表/迁移/权限/规则与提交校验/store/领域服务、管理端 API 与公开填表 API）、P2 管理端页面（模板列表、`@form-create/designer` 设计器、表单管理列表、提交记录）与 P3 公开移动端填表页 `/form/{publicId}`（Vant 4 + `@form-create/vant`）；隐藏定位采集（P5）、表单短链/二维码联动与 publicBaseURL（P4）在后续阶段接入。
+> 表单模块已完成 P1A/P1B 后端（表/迁移/权限/规则与提交校验/store/领域服务、管理端 API 与公开填表 API）、P2 管理端页面（模板列表、`@form-create/designer` 设计器、表单管理列表、提交记录）、P3 公开移动端填表页 `/form/{publicId}`（Vant 4 + `@form-create/vant`）以及 P4 表单短链/二维码联动、`publicBaseURL` 与完整表单管理交互；隐藏定位采集（P5）在后续阶段接入，当前仅保留定位字段展示与采集扩展点。
 
 - 运营点"删除"在 UI 上不可见，直接调 `DELETE /links/{id}` 返回 403；禁用（`POST /links/{id}/status`）走 `link:write`，允许。
 
@@ -671,6 +677,9 @@ form:submission:read  form:submission:delete
 
 - 侧边栏一级「表单」目录包含「表单模板」「表单管理」，按权限过滤子项；无 `form:template:write` 时模板列表不显示新建、设计、删除入口，直接访问设计器路由由路由守卫跳转 `/403`。
 - 设计器加载/保存后端 `{version,rules,settings}`，规则经前端白名单清洗后提交；预览使用 `@form-create/element-ui` 渲染，保存失败与未保存离开均有提示。
+- 表单模板列表在模板启用且具备 `form:write` 时提供「创建表单」入口（跳转 `/forms?createTemplateId=` 并自动打开新建对话框）；表单列表「新建表单」对话框加载启用模板、展示字段数与描述，支持名称/描述/允许修改/可选访问密码/可选生成跳转短链并选择域名（需 `link:write` + `domain:read`），创建成功直接打开链接与二维码弹窗。
+- 表单管理列表按 `form:write` 控制新建/编辑/启停/密码/删除，按 `form:submission:read` 显示提交记录入口；提供编辑元数据与设置、停用确认（提示公开页 410、短链保留）、删除确认（提示级联删除提交记录与关联短链）、密码设置/清除弹窗（仅显示已设置/未设置状态，不回显明文），以及链接与二维码弹窗（短链/公开页地址复制、512 预览、1024 PNG 下载；无短链时提示并使用公开页地址）。
+- 提交记录页按提交快照 schema 生成动态表头与详情字段顺序，选项字段映射 label、开关显示是/否或自定义文案、`hidden_location` 显示坐标/降级状态/未采集占位，展示 revision 与更新时间，并按 `form:submission:delete` 控制删除。
 - 公开页使用独立公开 API helper（不触发管理端 401 跳登录），支持密码验证、前端校验、提交 loading、结果汇总、编辑凭证 localStorage 恢复及 403/404/410/429 提示；隐藏定位字段预留 `src/public/location.ts` 采集扩展点。
 
 **密码策略**：≥10 位、≤72 字节（bcrypt 上限）、不能等于用户名；bcrypt cost 12；重置生成 16 位随机临时密码，仅回显一次。
@@ -701,6 +710,7 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
 | `adminAddr` | `:8080` | `COB_SHORT_LINK_ADMIN_ADDR` | 管理端监听地址；flag `--admin-addr` |
 | `shortAddr` | `:8081` | `COB_SHORT_LINK_SHORT_ADDR` | 短链端监听地址；flag `--short-addr` |
 | `adminPath` | `""` | `COB_SHORT_LINK_ADMIN_PATH` | 管理端一级路径（如 `/admin`）；单级路径，禁止 `api/auth/assets/_media/healthz/readyz/favicon.ico`；flag `--admin-path` |
+| `publicBaseURL` | `""` | `COB_SHORT_LINK_PUBLIC_BASE_URL` | 表单公开访问基础地址（http/https 绝对地址，可含路径前缀并自动去尾斜杠；拒绝空白、用户信息、query、fragment）；留空时按请求 `scheme + Host` 推断（`trustProxy` 开启时读取转发头）；用于生成公开页链接、表单短链目标与二维码内容 |
 | `sessionTTLHours` | `168` | `COB_SHORT_LINK_SESSION_TTL_HOURS` | 会话有效期（小时），必须 > 0 |
 | `cookieSecure` | 未设置 | `COB_SHORT_LINK_COOKIE_SECURE` | 显式强制会话 Cookie 带 Secure；未设置时按请求协议（TLS 或可信代理 `X-Forwarded-Proto`）自动判断 |
 | `loginMaxAttempts` | `5` | `COB_SHORT_LINK_LOGIN_MAX_ATTEMPTS` | 登录失败上限（IP 与用户名分别计数） |

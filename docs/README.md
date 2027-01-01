@@ -49,11 +49,11 @@
 
 | 路由 | 页面 | 所需权限 |
 | --- | --- | --- |
-| `/forms/templates` | 表单模板列表（查看、删除确认、进入设计） | `form:template:read`；新建/设计/删除需 `form:template:write` |
+| `/forms/templates` | 表单模板列表（查看、删除确认、进入设计、从启用模板创建表单） | `form:template:read`；新建/设计/删除需 `form:template:write`；从模板创建表单需 `form:write` |
 | `/forms/templates/new` | 新建表单模板 | `form:template:write` |
 | `/forms/templates/:id/design` | 表单模板设计器（懒加载） | `form:template:write` |
-| `/forms` | 表单管理列表 | `form:read` |
-| `/forms/:id/submissions` | 表单提交记录 | `form:submission:read`；删除记录需 `form:submission:delete` |
+| `/forms` | 表单管理列表（新建/编辑/启停/密码/二维码与链接/删除） | `form:read`；写操作需 `form:write`；生成短链需额外 `link:write`（域名下拉需 `domain:read`）；提交记录入口需 `form:submission:read` |
+| `/forms/:id/submissions` | 表单提交记录（按提交 schema 动态列/详情、定位字段占位） | `form:submission:read`；删除记录需 `form:submission:delete` |
 | `/form/:publicId` | 公开移动端填表页（结果/修改为同页状态，刷新凭 localStorage editToken 恢复） | 无需登录、不加载管理端布局；路径不带 `adminPath` 前缀 |
 
 没有 `form:template:write` 权限时，模板列表隐藏新建、设计、删除入口，直接访问设计器路由由前端守卫跳转到 `/403`；页面显隐只是体验，后端接口仍逐请求校验权限。公开填表页不需要登录或权限，页面资源与公开 API 仍走管理端前缀；nginx 需将 `/form/` 转发到管理端。
@@ -84,7 +84,7 @@
 - ✅ 二维码生成与 PNG 下载（链接列表弹窗）
 - ✅ 运营可禁用链接但**不可删除**；删除只对管理员/超管开放
 
-**表单（P1A + P1B 后端 + P2 管理端页面 + P3 公开移动端填表页）**
+**表单（P1A + P1B 后端 + P2 管理端页面 + P3 公开移动端填表页 + P4 短链/二维码与管理端交互）**
 
 - ✅ 表单模板/表单/提交记录表与 008 迁移（fields_json 存 form-create 规则包装 JSON）
 - ✅ 整数版本迁移表与启动时按版本差顺序执行；旧库迁移表升级/无版本表基线化/失败回滚
@@ -94,7 +94,12 @@
 - ✅ 公开接口显式 `a.public(...)` 包装、CSRF/同源校验、IP+表单限流、请求体限制与 no-store
 - ✅ 管理端「表单」菜单与路由：模板列表、懒加载表单设计器（`@form-create/designer` 中文界面、规则规范化、预览、未保存离开提示）、表单管理列表、提交记录页
 - ✅ 公开移动端填表页 `/form/{publicId}`：独立懒加载入口（Vant 4 + `@form-create/vant`，不加载 Element Plus/设计器/后台代码）、密码保护、前后端字段校验、提交结果汇总、修改与 localStorage editToken 刷新恢复、404/410/403/429 提示、settings 文案；定位字段已预留采集扩展点与结果占位
-- ⬜ 隐藏定位采集（P5）、表单短链/二维码联动与 publicBaseURL（P4）
+- ✅ 配置 `publicBaseURL` / `COB_SHORT_LINK_PUBLIC_BASE_URL`：生成表单公开链接、短链目标与二维码内容；留空按请求 scheme+Host 推断并遵循 `trustProxy`
+- ✅ 创建表单支持 `createShortLink` + `domainId`：复用短链服务创建跳转短链、写操作日志并回写 `link_id/domain_id`，失败回滚表单；删除表单级联删除关联短链与提交记录；停用表单保留短链但公开页返回 410
+- ✅ 表单管理端完整交互：从启用模板创建表单（展示字段数/描述、可选密码/短链与域名）、编辑元数据/设置、启停、删除确认、密码设置/清除（只显状态不回显）、二维码与链接弹窗（复制、下载 1024 PNG，无短链时回退公开页地址）
+- ✅ 表单二维码接口 `GET /api/v1/forms/{id}/qrcode?size=`（`form:read`，PNG 128-1024 默认 512，与链接二维码共享 helper）；表单列表/详情返回 `publicUrl`、`passwordEnabled`、`linkId`、`shortUrl`、`domain` 等展示字段且不泄露密码哈希
+- ✅ 提交记录页按提交 schema 动态表头与详情、展示 revision/更新时间、定位字段坐标/降级状态/未采集占位，按 `form:submission:delete` 控制删除
+- ⬜ 隐藏定位采集（P5）
 
 **图片与日志**
 

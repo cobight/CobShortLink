@@ -25,7 +25,7 @@
 - 失效语义：禁用/过期返回 `410` +「链接已消失 / 图片已消失」占位内容，`Cache-Control: no-store`
 - 图片响应支持 `ETag` / `304` / Range
 - 二维码（API 与链接列表弹窗，支持 PNG 下载）、访问日志 CSV 导出、操作记录 CSV 导出、只读设置页
-- 表单：管理端提供表单模板列表、基于 `@form-create/designer` 的表单设计器、表单管理列表与提交记录页面（路由与权限见文档）；公开移动端填表页位于管理端域名根路径 `/form/{publicId}`（不带 `adminPath` 前缀，Vant 4 + `@form-create/vant` 渲染同一份规则，密码保护、提交/修改、结果汇总与本地 editToken 恢复；独立入口不加载 Element Plus/设计器/后台代码）；后端提供模板/表单/提交管理与公开访问 API（规则白名单校验、可选密码与签名 Cookie、公开提交限流、edit token 修改记录）；表单短链/二维码联动与 `publicBaseURL`（P4）、隐藏定位采集（P5）待后续阶段
+- 表单：管理端提供表单模板列表（可直接从启用模板创建表单）、基于 `@form-create/designer` 的表单设计器、完整表单管理（新建并可选密码/短链、编辑元数据与设置、启停、密码设置/清除、二维码与链接弹窗、删除确认）和按提交 schema 动态展示的提交记录页面（路由与权限见文档）；公开移动端填表页位于管理端域名根路径 `/form/{publicId}`（不带 `adminPath` 前缀，Vant 4 + `@form-create/vant` 渲染同一份规则，密码保护、提交/修改、结果汇总与本地 editToken 恢复；独立入口不加载 Element Plus/设计器/后台代码）；后端提供模板/表单/提交管理与公开访问 API（规则白名单校验、可选密码与签名 Cookie、公开提交限流、edit token 修改记录）、表单公开访问基础地址 `publicBaseURL`（留空按请求协议与 Host 推断，支持 `trustProxy` 转发头）、创建表单时可选生成跳转短链以及表单二维码 PNG；停用表单公开页返回 410 且保留短链，删除表单级联清理提交记录与关联短链；隐藏定位采集（P5）待后续阶段
 - Docker / docker compose / k8s / nginx 样例，空卷自举
 
 ## 技术栈
@@ -110,6 +110,7 @@ Vite 默认 `http://localhost:5173`，会把 `/api`、`/auth`、`/_media` 代理
 | `COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE` | `1` 时首次登录强制改密 |
 | `COB_SHORT_LINK_ADMIN_ADDR` / `COB_SHORT_LINK_SHORT_ADDR` | 两个监听地址 |
 | `COB_SHORT_LINK_ADMIN_PATH` | 管理端一级路径前缀，如 `/admin`；为空表示挂在根路径 |
+| `COB_SHORT_LINK_PUBLIC_BASE_URL` | 表单公开访问基础地址（如 `https://admin.example.com`，可带部署路径前缀并自动去掉尾斜杠）；仅支持 http/https 绝对地址，拒绝空白、用户信息、查询参数与片段；留空时按请求协议与 Host 推断（`trustProxy` 开启时采用 `X-Forwarded-Proto` / `X-Forwarded-Host`）。用于生成公开页地址、表单短链目标与二维码内容 |
 | `COB_SHORT_LINK_DEFAULT_DOMAIN` / `COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL` | 空域名表时创建默认短链域名 |
 | `COB_SHORT_LINK_DATA_DIR` / `COB_SHORT_LINK_CONFIG` | 数据目录 / 配置文件路径 |
 | `COB_SHORT_LINK_SESSION_TTL_HOURS` | 会话有效期（小时），默认 168 |
@@ -197,7 +198,7 @@ kubectl -n cob-short-link port-forward svc/cob-short-link 8080:8080 8081:8081
 
 管理端地址：`http://localhost:8080/admin`；短链端口为 `8081`。
 
-如果使用自己的 Ingress/Gateway 暴露 HTTPS，需要自行添加路由，并保留原始 `Host` 与 `X-Forwarded-Proto` 头：CSRF 同源校验和 Secure Cookie 会按它们自动判断，无需再配置固定域名；除管理端前缀外，还需把根路径 `/form/`（公开填表页）转发到管理端端口。首次初始化仍可通过 `COB_SHORT_LINK_DEFAULT_DOMAIN` / `_BASE_URL` 种入默认短链域名。Data、Config、日志路径已由镜像默认值提供，无需重复设置。创建第一个短链域名可以在后台完成，不必通过环境变量种入。若 GHCR 包是私有的，还需为 Pod 配置 `imagePullSecrets`。
+如果使用自己的 Ingress/Gateway 暴露 HTTPS，需要自行添加路由，并保留原始 `Host` 与 `X-Forwarded-Proto` 头：CSRF 同源校验、Secure Cookie 与表单公开链接会按它们自动判断，无需再配置固定域名；如对外公开地址与请求 Host 不一致（例如多层代理改写了 Host），请设置 `COB_SHORT_LINK_PUBLIC_BASE_URL` 为实际公开地址，避免生成的表单链接/短链目标错误。除管理端前缀外，还需把根路径 `/form/`（公开填表页）转发到管理端端口。首次初始化仍可通过 `COB_SHORT_LINK_DEFAULT_DOMAIN` / `_BASE_URL` 种入默认短链域名。Data、Config、日志路径已由镜像默认值提供，无需重复设置。创建第一个短链域名可以在后台完成，不必通过环境变量种入。若 GHCR 包是私有的，还需为 Pod 配置 `imagePullSecrets`。
 
 ### nginx 与管理端一级路径
 
@@ -276,7 +277,8 @@ CI（`.github/workflows/ci.yml`）在 push（`main`/`master`）、PR 及手动�
 - 上传仅 PNG/JPEG/GIF/WebP，禁 SVG，随机文件名；默认单张上限 10MB（`maxUploadMB` 可配 1-100）、像素 ≤ 5000 万且单边 ≤ 12000；默认每账号每小时最多 5 张（`uploadLimitPerHour` 可配，0 不限）
 - 媒体预览 `/_media/{publicID}`（含 `/thumb`）必须携带 HMAC 签名与过期时间，默认 1 小时有效；未配置 `COB_SHORT_LINK_MEDIA_SIGNING_KEY` 时每次启动随机生成
 - 失效链接 `410` + `no-store`；未知短码 `404`
-- 公开表单：可选密码 bcrypt 校验 + HMAC 签名 HttpOnly/Lax Cookie（按协议 Secure）、按 IP+表单限流、未验证密码不返回字段规则、请求体大小限制、提交/修改响应 `no-store`
+- 公开表单：可选密码 bcrypt 校验 + HMAC 签名 HttpOnly/Lax Cookie（按协议 Secure）、按 IP+表单限流、未验证密码不返回字段规则、请求体大小限制、提交/修改响应 `no-store`；表单管理响应不泄露密码哈希，表单二维码/短链按权限校验
+- 表单短链与二维码：勾选生成短链需 `form:write` + `link:write`，复用短链创建规则并写操作日志，失败自动回滚表单；删除表单级联删除关联短链与提交记录，停用表单保留短链但公开页返回 410；二维码 PNG 尺寸 128-1024（默认 512）需 `form:read`，优先编码有效短链，否则回退公开页地址
 - 响应安全头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`
 - 初始超管密码只从环境变量读取，不写入文件、不打印日志
 

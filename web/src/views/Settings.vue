@@ -13,6 +13,7 @@ const groups = computed(() => [
       ['管理端口', cfg.value.adminAddr],
       ['短链端口', cfg.value.shortAddr],
       ['管理端一级路径', cfg.value.adminPath || '/（根路径）'],
+      ['公开访问基础地址', cfg.value.publicBaseURL || '按请求 Host/Scheme 推断'],
       ['数据目录', cfg.value.dataDir],
       ['未知 Host 回退默认域名', yesNo(cfg.value.allowUnknownHost)],
     ],

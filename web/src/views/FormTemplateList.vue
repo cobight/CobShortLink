@@ -11,6 +11,7 @@ import { errorText, formatUnixTime } from '@/utils/format'
 const auth = useAuthStore()
 const router = useRouter()
 const canWrite = computed(() => auth.can('form:template:write'))
+const canCreateForm = computed(() => auth.can('form:write'))
 
 const items = ref<FormTemplate[]>([])
 const total = ref(0)
@@ -64,6 +65,11 @@ function goCreate() {
 
 function goDesign(tpl: FormTemplate) {
   router.push(`/forms/templates/${tpl.id}/design`)
+}
+
+function createFromTemplate(tpl: FormTemplate) {
+  if (tpl.status !== 1) return
+  router.push({ path: '/forms', query: { createTemplateId: String(tpl.id) } })
 }
 
 async function openDetail(tpl: FormTemplate) {
@@ -165,10 +171,28 @@ onMounted(load)
         <el-table-column label="更新时间" width="170">
           <template #default="{ row }">{{ formatUnixTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="220" fixed="right">
+        <el-table-column label="操作" width="300" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
               <el-button size="small" text @click="openDetail(row)">查看</el-button>
+              <el-tooltip
+                v-if="canCreateForm"
+                :disabled="row.status === 1"
+                content="停用模板不能用于创建表单，请先启用模板"
+                placement="top"
+              >
+                <span>
+                  <el-button
+                    size="small"
+                    text
+                    type="primary"
+                    :disabled="row.status !== 1"
+                    @click="createFromTemplate(row)"
+                  >
+                    创建表单
+                  </el-button>
+                </span>
+              </el-tooltip>
               <el-button v-if="canWrite" size="small" text type="primary" @click="goDesign(row)">
                 设计
               </el-button>
@@ -232,6 +256,16 @@ onMounted(load)
       </div>
       <template #footer>
         <el-button @click="detailOpen = false">关闭</el-button>
+        <el-tooltip
+          v-if="canCreateForm && detail"
+          :disabled="detail.status === 1"
+          content="停用模板不能用于创建表单，请先启用模板"
+          placement="top"
+        >
+          <span>
+            <el-button :disabled="detail.status !== 1" @click="createFromTemplate(detail)">创建表单</el-button>
+          </span>
+        </el-tooltip>
         <el-button v-if="canWrite && detail" type="primary" @click="goDesign(detail)">去设计</el-button>
       </template>
     </el-dialog>

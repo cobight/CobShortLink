@@ -33,6 +33,7 @@ export interface FormCreatePayload {
   status?: number
   domainId?: number
   linkId?: number
+  createShortLink?: boolean
 }
 
 export interface FormUpdatePayload {
@@ -90,6 +91,10 @@ export const formApi = {
   },
   clearFormPassword(id: number) {
     return api.delete<{ form: FormItem }>(`/api/v1/forms/${id}/password`)
+  },
+  // qrcodeUrl 返回表单二维码图片地址，size 会被后端限制在 128-1024。
+  qrcodeUrl(id: number, size = 512) {
+    return `/api/v1/forms/${id}/qrcode?size=${size}`
   },
   listSubmissions(formId: number, query: FormSubmissionQuery = {}) {
     return api.get<Paged<FormSubmission>>(

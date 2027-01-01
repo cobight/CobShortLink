@@ -277,6 +277,7 @@ func scanForm(sc rowScanner) (*model.Form, error) {
 	}
 	f.Schema = schema
 	f.HasPassword = f.PasswordHash != ""
+	f.PasswordEnabled = f.HasPassword
 	f.AllowEdit = allowEdit == 1
 	if templateID.Valid {
 		v := templateID.Int64
@@ -323,6 +324,7 @@ func (s *Store) CreateForm(ctx context.Context, f *model.Form) error {
 	}
 	f.ID, _ = res.LastInsertId()
 	f.HasPassword = f.PasswordHash != ""
+	f.PasswordEnabled = f.HasPassword
 	f.CreatedAt, f.UpdatedAt = ts, ts
 	return nil
 }

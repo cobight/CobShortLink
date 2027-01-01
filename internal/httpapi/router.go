@@ -43,6 +43,9 @@ func (a *API) Handler() http.Handler {
 	if a.Forms == nil && a.Store != nil {
 		a.Forms = form.New(a.Store)
 	}
+	if a.Forms != nil && a.Forms.Links == nil && a.Links != nil {
+		a.Forms.SetShortLinkService(a.Links)
+	}
 	if a.FormSecurity == nil {
 		a.FormSecurity = NewFormSecurity(a.Cfg, a.Log)
 	}
@@ -126,6 +129,7 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("GET /api/v1/forms", a.perm(auth.PermFormRead, a.listForms))
 	mux.Handle("POST /api/v1/forms", a.perm(auth.PermFormWrite, a.createForm))
 	mux.Handle("GET /api/v1/forms/{id}", a.perm(auth.PermFormRead, a.getForm))
+	mux.Handle("GET /api/v1/forms/{id}/qrcode", a.perm(auth.PermFormRead, a.formQRCode))
 	mux.Handle("PATCH /api/v1/forms/{id}", a.perm(auth.PermFormWrite, a.updateForm))
 	mux.Handle("DELETE /api/v1/forms/{id}", a.perm(auth.PermFormWrite, a.deleteForm))
 	mux.Handle("PUT /api/v1/forms/{id}/password", a.perm(auth.PermFormWrite, a.setFormPassword))

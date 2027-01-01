@@ -3,22 +3,31 @@ package form
 import (
 	"context"
 	"encoding/json"
+	"net/url"
 	"reflect"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/cobight/CobShortLink/internal/model"
+	"github.com/cobight/CobShortLink/internal/shortlink"
 	"github.com/cobight/CobShortLink/internal/store"
 )
 
 // Service 提供表单模板、表单实例与提交记录的领域校验和持久化编排。
 type Service struct {
 	Store *store.Store
+	// Links 用于创建表单关联短链与删除表单时级联清理短链，由接口层注入。
+	Links *shortlink.Service
 }
 
 // New 创建表单领域服务。
 func New(st *store.Store) *Service {
 	return &Service{Store: st}
+}
+
+// SetShortLinkService 注入短链服务，供表单创建短链与删除联动使用。
+func (s *Service) SetShortLinkService(links *shortlink.Service) {
+	s.Links = links
 }
 
 // TemplateInput 是创建/更新表单模板的输入。
@@ -41,6 +50,10 @@ type CreateFormInput struct {
 	DomainID    *int64
 	LinkID      *int64
 	PublicID    string
+	// CreateShortLink 为 true 时创建指向公开表单地址的跳转短链；
+	// 此时 DomainID 必填且 PublicBaseURL 需由接口层按请求或配置提供。
+	CreateShortLink bool
+	PublicBaseURL   string
 }
 
 // UpdateFormInput 是更新表单实例的输入；nil 字段保持原值。
@@ -241,6 +254,20 @@ func (s *Service) CreateForm(ctx context.Context, in CreateFormInput, actor *mod
 	if err := validateTextLength(desc, 2000, "表单描述"); err != nil {
 		return nil, err
 	}
+	if in.CreateShortLink {
+		if in.LinkID != nil && *in.LinkID > 0 {
+			return nil, invalidf("生成短链时不能同时指定 linkId")
+		}
+		if in.DomainID == nil || *in.DomainID <= 0 {
+			return nil, invalidf("生成短链必须选择短链域名")
+		}
+		if strings.TrimSpace(in.PublicBaseURL) == "" {
+			return nil, invalidf("无法确定公开访问基础地址")
+		}
+		if s.Links == nil {
+			return nil, model.NewError("internal_error", "短链服务未配置")
+		}
+	}
 	status := model.FormStatusDisabled
 	if in.Status != nil {
 		if !validStatus(*in.Status) {
@@ -261,13 +288,19 @@ func (s *Service) CreateForm(ctx context.Context, in CreateFormInput, actor *mod
 		passwordHash = hash
 	}
 	actorID := actorIDPtr(actor)
+	initialDomainID, initialLinkID := in.DomainID, in.LinkID
+	if in.CreateShortLink {
+		// 由 attachShortLink 在短链创建成功后回写，避免域名无效时在插入阶段触发外键错误。
+		initialDomainID, initialLinkID = nil, nil
+	}
 	f := &model.Form{
 		TemplateID: in.TemplateID, TemplateName: templateName,
 		Name: name, Description: desc, Schema: schema, Version: 1, Status: status,
 		PasswordHash: passwordHash, PasswordVersion: 1, AllowEdit: allowEdit,
-		DomainID: in.DomainID, LinkID: in.LinkID,
+		DomainID: initialDomainID, LinkID: initialLinkID,
 		CreatedBy: actorID, UpdatedBy: actorID,
 	}
+	created := false
 	if in.PublicID != "" {
 		if err := ValidatePublicID(in.PublicID); err != nil {
 			return nil, err
@@ -276,9 +309,9 @@ func (s *Service) CreateForm(ctx context.Context, in CreateFormInput, actor *mod
 		if err := s.Store.CreateForm(ctx, f); err != nil {
 			return nil, err
 		}
-		return s.Store.GetForm(ctx, f.ID)
+		created = true
 	}
-	for attempt := 0; attempt < 5; attempt++ {
+	for attempt := 0; !created && attempt < 5; attempt++ {
 		publicID, err := GeneratePublicID()
 		if err != nil {
 			return nil, err
@@ -286,14 +319,53 @@ func (s *Service) CreateForm(ctx context.Context, in CreateFormInput, actor *mod
 		f.PublicID = publicID
 		err = s.Store.CreateForm(ctx, f)
 		if err == nil {
-			return s.Store.GetForm(ctx, f.ID)
+			created = true
+			break
 		}
 		if model.ErrorCode(err) != "conflict" {
 			return nil, err
 		}
 		f.ID = 0
 	}
-	return nil, model.NewError("conflict", "生成表单公开标识失败，请重试")
+	if !created {
+		return nil, model.NewError("conflict", "生成表单公开标识失败，请重试")
+	}
+	if in.CreateShortLink {
+		if err := s.attachShortLink(ctx, f, in, actor); err != nil {
+			// 短链创建或回写失败时删除刚创建的表单，避免留下半完成表单。
+			_ = s.Store.DeleteForm(ctx, f.ID)
+			return nil, err
+		}
+	}
+	return s.Store.GetForm(ctx, f.ID)
+}
+
+// attachShortLink 为表单创建跳转短链并把 link_id/domain_id 写回表单。
+func (s *Service) attachShortLink(ctx context.Context, f *model.Form, in CreateFormInput, actor *model.User) error {
+	targetURL := PublicFormURL(in.PublicBaseURL, f.PublicID)
+	res, err := s.Links.Create(ctx, shortlink.Input{
+		DomainID:  *in.DomainID,
+		Mode:      model.LinkModeRedirect,
+		TargetURL: targetURL,
+		Title:     f.Name,
+	}, actor)
+	if err != nil {
+		return err
+	}
+	if res == nil || len(res.Links) == 0 || res.Links[0] == nil {
+		return model.NewError("internal_error", "创建表单短链失败")
+	}
+	link := res.Links[0]
+	domainID := link.DomainID
+	f.LinkID = &link.ID
+	f.DomainID = &domainID
+	f.UpdatedBy = actorIDPtr(actor)
+	if err := s.Store.UpdateForm(ctx, f); err != nil {
+		// 回写表单失败时清理已创建短链，避免遗留无归属的脏链。
+		_ = s.Links.DeleteByID(ctx, link.ID, actor)
+		return err
+	}
+	return nil
 }
 
 // UpdateForm 更新表单元数据/规则；规则实际变化时 version 自增。
@@ -374,9 +446,59 @@ func (s *Service) ListForms(ctx context.Context, filter store.FormFilter) ([]*mo
 	return s.Store.ListForms(ctx, filter)
 }
 
-// DeleteForm 删除表单及其级联提交记录。
+// DeleteForm 删除表单及其级联提交记录；若存在关联短链也会一并删除。
 func (s *Service) DeleteForm(ctx context.Context, id int64) error {
+	return s.DeleteFormWithActor(ctx, id, nil)
+}
+
+// DeleteFormWithActor 删除表单并清理关联短链与提交记录。
+// 关联短链删除会写入短链操作日志；若短链已不存在则忽略。
+// 为避免 form:write 通过篡改 link_id 删除他人或无关链接，仅清理由同一创建人创建且目标为当前表单公开页的短链。
+func (s *Service) DeleteFormWithActor(ctx context.Context, id int64, actor *model.User) error {
+	current, err := s.Store.GetForm(ctx, id)
+	if err != nil {
+		return err
+	}
+	if current.LinkID != nil && *current.LinkID > 0 {
+		link, linkErr := s.Store.GetLink(ctx, *current.LinkID)
+		if linkErr != nil && !model.Is(linkErr, model.ErrNotFound) {
+			return linkErr
+		}
+		if linkErr == nil && LinkBelongsToForm(current, link) {
+			if s.Links != nil {
+				if err := s.Links.DeleteByID(ctx, link.ID, actor); err != nil && !model.Is(err, model.ErrNotFound) {
+					return err
+				}
+			} else if err := s.Store.DeleteLink(ctx, link.ID); err != nil && !model.Is(err, model.ErrNotFound) {
+				return err
+			}
+		}
+	}
 	return s.Store.DeleteForm(ctx, id)
+}
+
+// FormOwnsLink 判断短链与表单是否属于同一创建人，避免跨账号泄露关联短链信息。
+func FormOwnsLink(f *model.Form, link *model.Link) bool {
+	if f == nil || link == nil {
+		return false
+	}
+	return sameOptionalID(f.CreatedBy, link.CreatedBy)
+}
+
+// LinkBelongsToForm 判断短链是否为表单自动关联的跳转短链：同创建人且目标指向当前表单公开页。
+func LinkBelongsToForm(f *model.Form, link *model.Link) bool {
+	if !FormOwnsLink(f, link) || link.Mode != model.LinkModeRedirect {
+		return false
+	}
+	suffix := "/form/" + url.PathEscape(f.PublicID)
+	return strings.HasSuffix(strings.TrimSpace(link.TargetURL), suffix)
+}
+
+func sameOptionalID(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }
 
 // SetFormPassword 设置/修改表单密码，旧访问令牌通过 password_version 失效。

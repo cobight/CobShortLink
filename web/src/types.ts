@@ -214,10 +214,14 @@ export interface FormItem {
   version: number
   status: number
   hasPassword: boolean
+  passwordEnabled: boolean
   passwordVersion: number
   allowEdit: boolean
   domainId?: number
   linkId?: number
+  publicUrl?: string
+  shortUrl?: string
+  domain?: Domain
   submissionCount?: number
   createdBy?: number
   updatedBy?: number

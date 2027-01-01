@@ -437,6 +437,20 @@ func (s *Service) Delete(ctx context.Context, id int64, actor *model.User) error
 	if err != nil {
 		return err
 	}
+	return s.deleteCurrentLink(ctx, current, actor)
+}
+
+// DeleteByID 删除指定链接并写入操作日志，不校验链接归属。
+// 供表单等内部级联清理使用，HTTP 删除接口仍使用带归属校验的 Delete。
+func (s *Service) DeleteByID(ctx context.Context, id int64, actor *model.User) error {
+	current, err := s.Store.GetLink(ctx, id)
+	if err != nil {
+		return err
+	}
+	return s.deleteCurrentLink(ctx, current, actor)
+}
+
+func (s *Service) deleteCurrentLink(ctx context.Context, current *model.Link, actor *model.User) error {
 	before := current.Snapshot()
 	op := newOperation(model.LinkOpDelete, actor)
 	op.LinkID = &current.ID
@@ -448,7 +462,7 @@ func (s *Service) Delete(ctx context.Context, id int64, actor *model.User) error
 	op.TargetURL = current.TargetURL
 	op.Status = current.Status
 	op.Before = before
-	if err := s.Store.DeleteLinkWithOperation(ctx, id, op); err != nil {
+	if err := s.Store.DeleteLinkWithOperation(ctx, current.ID, op); err != nil {
 		return err
 	}
 	s.cache.flush()

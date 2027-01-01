@@ -6,7 +6,6 @@ import (
 
 	"github.com/cobight/CobShortLink/internal/model"
 	"github.com/cobight/CobShortLink/internal/shortlink"
-	qrcode "github.com/skip2/go-qrcode"
 )
 
 func (a *API) listLinks(w http.ResponseWriter, r *http.Request) {
@@ -161,22 +160,11 @@ func (a *API) linkQRCode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	size := queryInt(r, "size", 512)
-	if size < 128 {
-		size = 128
-	}
-	if size > 1024 {
-		size = 1024
-	}
-	png, err := qrcode.Encode(link.ShortURL, qrcode.Medium, size)
-	if err != nil {
+	filename := "qrcode-" + strconv.FormatInt(link.ID, 10) + ".png"
+	if err := writeQRCodePNG(w, link.ShortURL, filename, size); err != nil {
 		writeError(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Content-Disposition", "inline; filename=\"qrcode-"+strconv.FormatInt(link.ID, 10)+".png\"")
-	w.Header().Set("Cache-Control", "private, max-age=60")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(png)
 }
 
 // decorateLinkMedia 为链接内嵌的媒体补上带签名和过期时间的预览地址。
