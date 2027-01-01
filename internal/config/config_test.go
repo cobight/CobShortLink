@@ -95,6 +95,45 @@ func TestPaths(t *testing.T) {
 
 // TestValidateUploadBounds 验证上传大小与缩略图宽度有明确上限，
 // 避免错误配置导致超大请求或内存占用。
+func TestFormSecurityConfigDefaultsAndValidation(t *testing.T) {
+	cfg := Default()
+	if cfg.FormAccessTTLMinutes != 120 || cfg.FormVerifyMaxAttempts != 10 || cfg.FormVerifyWindowMinutes != 5 ||
+		cfg.FormSubmitMaxAttempts != 30 || cfg.FormSubmitWindowMinutes != 1 {
+		t.Fatalf("表单默认配置异常: %+v", cfg)
+	}
+	t.Setenv("COB_SHORT_LINK_FORM_SIGNING_KEY", "0123456789abcdef0123456789abcdef")
+	t.Setenv("COB_SHORT_LINK_FORM_ACCESS_TTL_MINUTES", "60")
+	t.Setenv("COB_SHORT_LINK_FORM_VERIFY_MAX_ATTEMPTS", "7")
+	t.Setenv("COB_SHORT_LINK_FORM_VERIFY_WINDOW_MINUTES", "3")
+	t.Setenv("COB_SHORT_LINK_FORM_SUBMIT_MAX_ATTEMPTS", "12")
+	t.Setenv("COB_SHORT_LINK_FORM_SUBMIT_WINDOW_MINUTES", "2")
+	loaded, err := Load([]string{"cob-short-link", "--config", filepath.Join(t.TempDir(), "missing.json")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.FormSigningKey != "0123456789abcdef0123456789abcdef" || loaded.FormAccessTTLMinutes != 60 ||
+		loaded.FormVerifyMaxAttempts != 7 || loaded.FormVerifyWindowMinutes != 3 ||
+		loaded.FormSubmitMaxAttempts != 12 || loaded.FormSubmitWindowMinutes != 2 {
+		t.Fatalf("表单环境变量配置未生效: %+v", loaded)
+	}
+	badCases := []func(*Config){
+		func(c *Config) { c.FormSigningKey = "short" },
+		func(c *Config) { c.FormAccessTTLMinutes = 0 },
+		func(c *Config) { c.FormAccessTTLMinutes = 1441 },
+		func(c *Config) { c.FormVerifyMaxAttempts = 0 },
+		func(c *Config) { c.FormVerifyWindowMinutes = 0 },
+		func(c *Config) { c.FormSubmitMaxAttempts = 0 },
+		func(c *Config) { c.FormSubmitWindowMinutes = 0 },
+	}
+	for _, mutate := range badCases {
+		c := Default()
+		mutate(c)
+		if err := c.Validate(); err == nil {
+			t.Fatalf("非法表单配置应被拒绝: %+v", c)
+		}
+	}
+}
+
 func TestValidateUploadBounds(t *testing.T) {
 	cfg := Default()
 	cfg.MaxUploadMB = 101

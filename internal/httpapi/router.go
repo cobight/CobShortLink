@@ -9,6 +9,7 @@ import (
 	"github.com/cobight/CobShortLink/internal/auth"
 	"github.com/cobight/CobShortLink/internal/config"
 	"github.com/cobight/CobShortLink/internal/domain"
+	"github.com/cobight/CobShortLink/internal/form"
 	"github.com/cobight/CobShortLink/internal/geo"
 	"github.com/cobight/CobShortLink/internal/media"
 	"github.com/cobight/CobShortLink/internal/shortlink"
@@ -24,6 +25,8 @@ type API struct {
 	Domains        *domain.Service
 	Links          *shortlink.Service
 	Media          *media.Service
+	Forms          *form.Service
+	FormSecurity   *FormSecurity
 	Geo            *geo.Locator
 	Extractor      *visit.Extractor
 	Log            *slog.Logger
@@ -33,10 +36,16 @@ type API struct {
 	SPA            http.Handler
 }
 
-// Handler 构建管理端 mux。每个 /api/v1 路由都必须声明
-// 权限或超管要求；匿名路由仅限登录、
-// 探针、ping 与不可枚举的媒体预览。
+// Handler 构建管理端 mux。每个 /api/v1 管理路由都必须声明
+// 权限、超管或登录要求；匿名路由仅限登录、探针、ping、
+// 不可枚举的媒体预览与显式 a.public 包装的公开表单接口。
 func (a *API) Handler() http.Handler {
+	if a.Forms == nil && a.Store != nil {
+		a.Forms = form.New(a.Store)
+	}
+	if a.FormSecurity == nil {
+		a.FormSecurity = NewFormSecurity(a.Cfg, a.Log)
+	}
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -105,6 +114,32 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("GET /api/v1/visits", a.perm(auth.PermVisitRead, a.listVisits))
 	mux.Handle("POST /api/v1/visits/clear", a.perm(auth.PermVisitDelete, a.clearVisits))
 	mux.Handle("GET /api/v1/visits/export", a.perm(auth.PermVisitExport, a.exportVisits))
+
+	// 表单模板。
+	mux.Handle("GET /api/v1/form-templates", a.perm(auth.PermFormTemplateRead, a.listFormTemplates))
+	mux.Handle("POST /api/v1/form-templates", a.perm(auth.PermFormTemplateWrite, a.createFormTemplate))
+	mux.Handle("GET /api/v1/form-templates/{id}", a.perm(auth.PermFormTemplateRead, a.getFormTemplate))
+	mux.Handle("PATCH /api/v1/form-templates/{id}", a.perm(auth.PermFormTemplateWrite, a.updateFormTemplate))
+	mux.Handle("DELETE /api/v1/form-templates/{id}", a.perm(auth.PermFormTemplateWrite, a.deleteFormTemplate))
+
+	// 表单。
+	mux.Handle("GET /api/v1/forms", a.perm(auth.PermFormRead, a.listForms))
+	mux.Handle("POST /api/v1/forms", a.perm(auth.PermFormWrite, a.createForm))
+	mux.Handle("GET /api/v1/forms/{id}", a.perm(auth.PermFormRead, a.getForm))
+	mux.Handle("PATCH /api/v1/forms/{id}", a.perm(auth.PermFormWrite, a.updateForm))
+	mux.Handle("DELETE /api/v1/forms/{id}", a.perm(auth.PermFormWrite, a.deleteForm))
+	mux.Handle("PUT /api/v1/forms/{id}/password", a.perm(auth.PermFormWrite, a.setFormPassword))
+	mux.Handle("DELETE /api/v1/forms/{id}/password", a.perm(auth.PermFormWrite, a.clearFormPassword))
+	mux.Handle("GET /api/v1/forms/{id}/submissions", a.perm(auth.PermFormSubmissionRead, a.listFormSubmissions))
+	mux.Handle("GET /api/v1/forms/{id}/submissions/{sid}", a.perm(auth.PermFormSubmissionRead, a.getFormSubmission))
+	mux.Handle("DELETE /api/v1/forms/{id}/submissions/{sid}", a.perm(auth.PermFormSubmissionDelete, a.deleteFormSubmission))
+
+	// 公开表单接口：匿名、不加载 Session，但保留全局 CSRF/同源校验与 no-store。
+	mux.Handle("GET /api/v1/public/forms/{publicId}", a.public(a.publicGetForm))
+	mux.Handle("POST /api/v1/public/forms/{publicId}/verify-password", a.public(a.publicVerifyPassword))
+	mux.Handle("POST /api/v1/public/forms/{publicId}/submissions", a.public(a.publicCreateSubmission))
+	mux.Handle("GET /api/v1/public/forms/{publicId}/submissions/{sid}", a.public(a.publicGetSubmission))
+	mux.Handle("PATCH /api/v1/public/forms/{publicId}/submissions/{sid}", a.public(a.publicUpdateSubmission))
 
 	// 其他只读接口。
 	mux.Handle("GET /api/v1/countries", a.loginRequired(a.countries))
@@ -180,4 +215,10 @@ func (a *API) loginRequired(h http.HandlerFunc) http.Handler {
 	var hh http.Handler = h
 	hh = a.passwordGate(hh)
 	return a.withSession(hh)
+}
+
+// public 标记显式公开路由：不加载管理端 Session、不要求登录或权限。
+// 公开路由仍经过全局 CSRF/同源校验与 withAdminPath 前缀处理。
+func (a *API) public(h http.HandlerFunc) http.Handler {
+	return h
 }

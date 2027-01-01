@@ -25,6 +25,7 @@
 - 失效语义：禁用/过期返回 `410` +「链接已消失 / 图片已消失」占位内容，`Cache-Control: no-store`
 - 图片响应支持 `ETag` / `304` / Range
 - 二维码（API 与链接列表弹窗，支持 PNG 下载）、访问日志 CSV 导出、操作记录 CSV 导出、只读设置页
+- 表单后端：模板/表单/提交管理与公开访问 API（form-create 规则白名单校验、可选密码与签名 Cookie、公开提交限流、edit token 修改记录）；前端页面与短链/二维码联动待后续阶段
 - Docker / docker compose / k8s / nginx 样例，空卷自举
 
 ## 技术栈
@@ -120,6 +121,10 @@ Vite 默认 `http://localhost:5173`，会把 `/api`、`/auth`、`/_media` 代理
 | `COB_SHORT_LINK_VISIT_RETENTION_DAYS` / `COB_SHORT_LINK_ALLOW_LAN` / `COB_SHORT_LINK_UNKNOWN_COUNTRY_POLICY` / `COB_SHORT_LINK_DEFAULT_COUNTRY_ALLOW` | 访问日志保留期与地理策略 |
 | `COB_SHORT_LINK_MEDIA_DIR` / `COB_SHORT_LINK_MAX_UPLOAD_MB` / `COB_SHORT_LINK_THUMB_WIDTH` / `COB_SHORT_LINK_UPLOAD_LIMIT_PER_HOUR` | 媒体目录、单张大小上限（MB）、缩略图宽度、每小时上传上限（默认 5，0 不限） |
 | `COB_SHORT_LINK_MEDIA_SIGNING_KEY` | 媒体预览 URL 签名密钥，至少 16 位；留空则每次启动随机生成，重启后旧预览 URL 失效 |
+| `COB_SHORT_LINK_FORM_SIGNING_KEY` | 公开表单访问 Cookie 的 HMAC 密钥，至少 16 位；留空时复用 `COB_SHORT_LINK_MEDIA_SIGNING_KEY`，两者都未配置则每次启动随机生成（重启后旧表单访问 Cookie 失效，需要重新输入表单密码） |
+| `COB_SHORT_LINK_FORM_ACCESS_TTL_MINUTES` | 公开表单密码验证通过后的访问 Cookie 有效期（分钟），默认 `120` |
+| `COB_SHORT_LINK_FORM_VERIFY_MAX_ATTEMPTS` / `COB_SHORT_LINK_FORM_VERIFY_WINDOW_MINUTES` | 公开表单密码校验失败限流：默认 `10` 次 / `5` 分钟 |
+| `COB_SHORT_LINK_FORM_SUBMIT_MAX_ATTEMPTS` / `COB_SHORT_LINK_FORM_SUBMIT_WINDOW_MINUTES` | 公开表单提交限流（按 IP+表单）：默认 `30` 次 / `1` 分钟 |
 | `COB_SHORT_LINK_GEO_V4_PATH` / `COB_SHORT_LINK_GEO_V6_PATH` | IP 地址库相对数据目录的路径 |
 | `COB_SHORT_LINK_LOG_LEVEL` / `COB_SHORT_LINK_LOG_FORMAT` | 日志级别（debug/info/warn/error）与格式（`text` / `json`） |
 | `COB_SHORT_LINK_INSECURE_NO_AUTH` | 仅本地开发：跳过登录并伪造超管，生产禁用 |
@@ -271,6 +276,7 @@ CI（`.github/workflows/ci.yml`）在 push（`main`/`master`）、PR 及手动�
 - 上传仅 PNG/JPEG/GIF/WebP，禁 SVG，随机文件名；默认单张上限 10MB（`maxUploadMB` 可配 1-100）、像素 ≤ 5000 万且单边 ≤ 12000；默认每账号每小时最多 5 张（`uploadLimitPerHour` 可配，0 不限）
 - 媒体预览 `/_media/{publicID}`（含 `/thumb`）必须携带 HMAC 签名与过期时间，默认 1 小时有效；未配置 `COB_SHORT_LINK_MEDIA_SIGNING_KEY` 时每次启动随机生成
 - 失效链接 `410` + `no-store`；未知短码 `404`
+- 公开表单：可选密码 bcrypt 校验 + HMAC 签名 HttpOnly/Lax Cookie（按协议 Secure）、按 IP+表单限流、未验证密码不返回字段规则、请求体大小限制、提交/修改响应 `no-store`
 - 响应安全头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()`
 - 初始超管密码只从环境变量读取，不写入文件、不打印日志
 

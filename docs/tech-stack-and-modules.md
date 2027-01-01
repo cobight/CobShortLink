@@ -141,8 +141,8 @@ cob-short-link/
 │   ├── geo/{locator.go,allowlist.go,countries.go,geo_test.go}
 │   ├── media/{service.go,inspect.go,thumb.go,limiter.go,media_test.go,user_media_test.go}
 │   ├── visit/{recorder.go,ip.go,retention.go,ip_test.go}
-│   ├── httpapi/{router.go,session.go,auth.go,respond.go,users.go,roles.go,domains.go,links.go,linkops.go,media.go,visits.go,settings.go,spa.go}
-│   ├── httpapi/{integration_test.go,session_test.go,linkops_test.go,link_isolation_test.go,media_security_test.go,spa_test.go}
+│   ├── httpapi/{router.go,session.go,auth.go,respond.go,users.go,roles.go,domains.go,links.go,linkops.go,media.go,visits.go,settings.go,spa.go,forms.go,form_public.go,form_security.go}
+│   ├── httpapi/{integration_test.go,session_test.go,linkops_test.go,link_isolation_test.go,media_security_test.go,spa_test.go,form_admin_test.go,form_public_test.go,form_security_test.go}
 │   └── redirect/{server.go,gone.html,gone-image.svg}
 ├── web/src/
 │   ├── views/{Login,ForcePassword,Forbidden,LinkList,LinkDetail,OperationLog,MediaLibrary,DomainList,VisitLog,Settings,UserList,RoleList}.vue
@@ -511,6 +511,42 @@ CREATE TABLE IF NOT EXISTS form_submissions (
 - 302/图片响应头：`ETag`（图片）、`Cache-Control: public, max-age=300`、`X-Content-Type-Options: nosniff`；410 响应带 `Cache-Control: no-store`。
 - 国家/地区拦截为 2xx 之外错误响应时带 `Cache-Control: no-store` 和 `nosniff`，访问日志记录 `blocked`、对应状态码、国家信息。
 
+### 6.6 表单管理接口（`/api/v1`，需登录与权限）
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/form-templates` | `form:template:read` | 分页、`keyword`、`status`；返回 `items/total/page/pageSize` |
+| `POST` | `/form-templates` | `form:template:write` | `{name,description,schema,status?}`；`schema` 为 `{version,rules,settings}`，返回 `{template}` |
+| `GET` | `/form-templates/{id}` | `form:template:read` | 模板详情（含 `schema.rules/settings`） |
+| `PATCH` | `/form-templates/{id}` | `form:template:write` | 支持局部更新 name/description/schema/status；返回 `{template}` |
+| `DELETE` | `/form-templates/{id}` | `form:template:write` | 未被表单引用才可删除；被引用返回 409 `in_use` |
+| `GET` | `/forms` | `form:read` | 分页、`keyword`、`status`、`templateId` |
+| `POST` | `/forms` | `form:write` | 支持 `templateId`（深拷贝模板规则快照）或自定义 `schema`；`password` 可选（bcrypt，不回显）；返回 `{form}`（不含 `passwordHash`） |
+| `GET` | `/forms/{id}` | `form:read` | 表单详情（`schema`、`publicId`、`hasPassword`、`passwordVersion` 等） |
+| `PATCH` | `/forms/{id}` | `form:write` | 局部更新 name/description/schema/status/allowEdit/domainId/linkId；规则实际变化时 `version+1` |
+| `DELETE` | `/forms/{id}` | `form:write` | 删除表单并级联删除提交记录；状态/删除规则：停用只影响公开访问，管理端仍可查询/删除 |
+| `PUT` | `/forms/{id}/password` | `form:write` | `{password}` 设置/修改密码，`password_version+1`；响应不含密码/哈希 |
+| `DELETE` | `/forms/{id}/password` | `form:write` | 清除密码，`password_version+1`；旧访问 Cookie 失效 |
+| `GET` | `/forms/{id}/submissions` | `form:submission:read` | 分页、`keyword`、`from`、`to`；字段数据在 `items[].data`，不返回 `editTokenHash` |
+| `GET` | `/forms/{id}/submissions/{sid}` | `form:submission:read` | 提交详情（含 schema 快照/data/revision/IP/UA），不返回 `editTokenHash` |
+| `DELETE` | `/forms/{id}/submissions/{sid}` | `form:submission:delete` | 删除提交记录；操作者无权时 403 |
+
+### 6.7 公开表单接口（匿名，显式 `a.public(...)` 包装）
+
+公开路由位于 `/api/v1/public/forms/` 下，**不加载 Session、不要求登录/权限**，仍经过 `withAdminPath` 与全局 CSRF/同源校验（前端使用 `fetch` 携带 `X-Requested-With: fetch`）；`/api/v1/public/forms/` 是 `scripts/check-permissions.sh` 唯一允许的 `a.public` 路径白名单。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/public/forms/{publicId}` | 停用 410（`form_unavailable`）、未知/已删除 404；始终返回 `publicId/name/title/description/passwordRequired`；无密码或 Cookie 已验证时返回 `version/formVersion/schemaVersion/allowEdit/rules/settings/schema`；需密码且未验证时只返回 `passwordRequired:true` 与提示，绝不返回字段规则 |
+| `POST` | `/public/forms/{publicId}/verify-password` | `{password}`；bcrypt 校验；按 IP+表单统计失败，达到上限返回 429 `rate_limited`；错误返回 401 `invalid_credentials`；成功下发 `cob_form_access` Cookie（HttpOnly、SameSite=Lax、按请求协议 Secure、Path 包含 adminPath 与 publicId、有效期 `formAccessTTLMinutes`）；Cookie 使用 HMAC-SHA256 签名，绑定 publicId、`password_version`、过期时间 |
+| `POST` | `/public/forms/{publicId}/submissions` | 请求体 `{data:{...}}`（最大 256KB）；有密码时必须带有效访问 Cookie（否则 403 `form_password_required`）；按 IP+表单提交限流；成功 201 返回 `{submission, editToken}`（`editToken` 仅本次明文返回，DB 存 SHA-256 哈希） |
+| `GET` | `/public/forms/{publicId}/submissions/{sid}` | 需请求头 `X-Edit-Token`；有密码表单同时要求有效访问 Cookie；错误/缺失 token 或跨表单访问 404；返回 schema 快照、data、revision、createdAt/updatedAt |
+| `PATCH` | `/public/forms/{publicId}/submissions/{sid}` | 需 `X-Edit-Token`；有密码表单需有效访问 Cookie；表单启用且 `allow_edit=1` 才允许；按提交时的 schema 快照校验数据；`revision+1` 并更新 `updated_at`；停用/删除返回 410/404 |
+
+- 公开接口响应统一 `Cache-Control: no-store`；日志只记录方法/路径/状态/IP，不记录请求体、密码或表单 PII。
+- 密码表单修改密码后 `password_version` 变化，旧 Cookie 立即失效；旧的 edit token 仍绑定提交记录，但再次访问/修改前需用新密码重新验证 Cookie。
+- 公开表单 Cookie 签名密钥：优先 `COB_SHORT_LINK_FORM_SIGNING_KEY`，其次复用 `COB_SHORT_LINK_MEDIA_SIGNING_KEY`，都未配置时启动随机生成（重启后旧 Cookie 失效，需要重新输入表单密码）。
+
 ## 7. 关键实现约定
 
 ### 7.1 短码
@@ -591,7 +627,7 @@ form:submission:read  form:submission:delete
 | `operator` | 运营 | `link:read/write`、`media:read/write`、`visit:read`、`domain:read`、`form:template:read`、`form:read`、`form:write`、`form:submission:read`。**无 `link:delete`、无 `media:delete`、无 `link:audit`/`link:restore`、无 `form:template:write`、无 `form:submission:delete`**，只能禁用链接 |
 | `viewer` | 只读 | `link:read`、`media:read`、`visit:read`、`domain:read`、`form:template:read`、`form:read`；**无 `link:audit`/`link:restore`、无 `settings:read`、无 `form:write`、无 `form:submission:read`/`delete`** |
 
-> 表单模块当前已完成 P1A 后端基础（表/迁移/权限/规则与提交校验/store/领域服务）；表单管理 API、公开填写 API 与前端页面在后续阶段接入。
+> 表单模块已完成 P1A/P1B 后端（表/迁移/权限/规则与提交校验/store/领域服务、管理端 API 与公开填表 API）；表单前端页面、表单短链/二维码联动与 publicBaseURL 在后续阶段接入。
 
 - 运营点"删除"在 UI 上不可见，直接调 `DELETE /links/{id}` 返回 403；禁用（`POST /links/{id}/status`）走 `link:write`，允许。
 
@@ -664,6 +700,12 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
 | `thumbWidth` | `480` | `COB_SHORT_LINK_THUMB_WIDTH` | 缩略图目标宽度（px），16-2048；最长边同时受 2048 限制 |
 | `uploadLimitPerHour` | `5` | `COB_SHORT_LINK_UPLOAD_LIMIT_PER_HOUR` | 每账号每小时上传上限，0 为不限，0-1000 |
 | `mediaSigningKey` | 未配置 | `COB_SHORT_LINK_MEDIA_SIGNING_KEY` | 仅环境变量；至少 16 位；不写入配置文件、不出现在设置页；留空时启动随机生成（重启后旧预览 URL 失效） |
+| `formSigningKey` | 未配置 | `COB_SHORT_LINK_FORM_SIGNING_KEY` | 仅环境变量；至少 16 位；公开表单访问 Cookie 的 HMAC 签名密钥；未配置时复用 `mediaSigningKey`，都未配置时启动随机生成并日志告警（重启后旧表单访问 Cookie 失效） |
+| `formAccessTTLMinutes` | `120` | `COB_SHORT_LINK_FORM_ACCESS_TTL_MINUTES` | 表单密码验证后访问 Cookie 有效期（分钟），1-1440 |
+| `formVerifyMaxAttempts` | `10` | `COB_SHORT_LINK_FORM_VERIFY_MAX_ATTEMPTS` | 公开表单密码校验失败上限（按 IP+表单），1-1000 |
+| `formVerifyWindowMinutes` | `5` | `COB_SHORT_LINK_FORM_VERIFY_WINDOW_MINUTES` | 密码校验失败统计窗口（分钟），1-1440 |
+| `formSubmitMaxAttempts` | `30` | `COB_SHORT_LINK_FORM_SUBMIT_MAX_ATTEMPTS` | 公开表单提交限流上限（按 IP+表单），1-10000 |
+| `formSubmitWindowMinutes` | `1` | `COB_SHORT_LINK_FORM_SUBMIT_WINDOW_MINUTES` | 公开表单提交限流窗口（分钟），1-1440 |
 | `geoV4Path` | `geo/ip2region_v4.xdb` | `COB_SHORT_LINK_GEO_V4_PATH` | IPv4 地址库路径（相对 `dataDir` 或绝对路径） |
 | `geoV6Path` | `""` | `COB_SHORT_LINK_GEO_V6_PATH` | IPv6 地址库路径（默认未配置） |
 | `logLevel` | `info` | `COB_SHORT_LINK_LOG_LEVEL` | `debug`/`info`/`warn`/`error`；flag `--log-level` |
@@ -784,6 +826,8 @@ Go/Node 版本要求见 `go.mod` 与 `web/package.json`（`engines`）。`INSECU
 | 敏感信息 | 密码哈希、token 明文、临时密码都不进日志/响应（临时密码仅创建时回显一次） |
 | 暴力破解 | 登录限流（IP 与用户名分别计数）+ 会话过期 + 密码策略 |
 | 操作审计 | 链接新增/修改/删除（含批量）写入 `link_operations` 快照，恢复前重新校验且不覆盖现有数据 |
+| 公开表单 | 可选密码 bcrypt 校验；HMAC 签名 HttpOnly/SameSite=Lax 访问 Cookie（按协议 Secure，绑定 publicId/password_version/过期时间）；未验证密码不返回规则；密码校验/提交按 IP+表单限流；提交请求体 ≤256KB 且响应 `no-store`；编辑需 `X-Edit-Token`（DB 仅存哈希） |
+| 公开表单隐私 | 管理端/公开端响应不返回 `passwordHash`/`passwordVersion`（公开端）/`editTokenHash`；访问日志不记录请求体、密码或表单 PII；隐藏定位字段按 P1A 规则校验范围与精度 |
 
 ## 10. 风险与取舍
 

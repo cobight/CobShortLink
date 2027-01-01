@@ -34,7 +34,7 @@
 | 媒体库 | `media:read` / `media:write` / `media:delete` | ✅ | ✅ | 读+写、**不可删** | 只读 |
 | 访问日志 | `visit:read` / `visit:export` / `visit:delete` | ✅ | ✅ | 只读（无导出/清空） | 只读（无导出/清空） |
 | 短链域名 | `domain:read` / `domain:write` | ✅ | ✅ | 只读 | 只读 |
-| 表单（P1A 后端预留权限） | `form:template:read` / `form:template:write` / `form:read` / `form:write` / `form:submission:read` / `form:submission:delete` | ✅ | ✅ | 模板只读、表单读写、可看提交、不可删提交/模板 | 模板与表单只读，不可看提交 |
+| 表单 | `form:template:read` / `form:template:write` / `form:read` / `form:write` / `form:submission:read` / `form:submission:delete` | ✅ | ✅ | 模板只读、表单读写、可看提交、不可删提交/模板 | 模板与表单只读，不可看提交 |
 | 系统设置 | `settings:read`（**只读**） | ✅ | 只读 | — | — |
 | 用户管理 | 仅超管 | ✅ | — | — | — |
 | 角色管理 | 仅超管 | ✅ | — | — | — |
@@ -71,13 +71,15 @@
 - ✅ 二维码生成与 PNG 下载（链接列表弹窗）
 - ✅ 运营可禁用链接但**不可删除**；删除只对管理员/超管开放
 
-**表单基础（P1A）**
+**表单后端（P1A + P1B）**
 
 - ✅ 表单模板/表单/提交记录表与 008 迁移（fields_json 存 form-create 规则包装 JSON）
 - ✅ 整数版本迁移表与启动时按版本差顺序执行；旧库迁移表升级/无版本表基线化/失败回滚
 - ✅ 表单权限注册与内置角色补齐；form-create 规则白名单校验、提交数据与隐藏定位校验
 - ✅ 表单模板/表单/提交 store CRUD、分页、模板快照、密码设置/清除、编辑凭证与领域服务
-- ⬜ 表单管理 API、公开填写 API、二维码/短链联动与前端页面（后续阶段）
+- ✅ 管理端表单/模板/提交 API 与密码接口；公开表单读取、密码校验 Cookie、提交与 edit token 查询/修改 API
+- ✅ 公开接口显式 `a.public(...)` 包装、CSRF/同源校验、IP+表单限流、请求体限制与 no-store
+- ⬜ 表单前端页面、表单短链/二维码联动与 publicBaseURL（后续阶段）
 
 **图片与日志**
 

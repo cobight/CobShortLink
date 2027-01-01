@@ -16,6 +16,7 @@ import (
 	"github.com/cobight/CobShortLink/internal/bootstrap"
 	"github.com/cobight/CobShortLink/internal/config"
 	"github.com/cobight/CobShortLink/internal/domain"
+	"github.com/cobight/CobShortLink/internal/form"
 	"github.com/cobight/CobShortLink/internal/geo"
 	"github.com/cobight/CobShortLink/internal/httpapi"
 	"github.com/cobight/CobShortLink/internal/media"
@@ -80,6 +81,7 @@ func main() {
 		log.Warn("未配置 COB_SHORT_LINK_MEDIA_SIGNING_KEY，将在本次启动生成随机媒体预览签名密钥；重启后旧预览 URL 会失效")
 	}
 	mediaSvc := media.New(st, cfg)
+	formSvc := form.New(st)
 	extractor := visit.NewExtractor(cfg)
 	recorder := visit.NewRecorder(st, log)
 
@@ -101,6 +103,8 @@ func main() {
 		Domains:        domainSvc,
 		Links:          linkSvc,
 		Media:          mediaSvc,
+		Forms:          formSvc,
+		FormSecurity:   httpapi.NewFormSecurity(cfg, log),
 		Geo:            loc,
 		Extractor:      extractor,
 		Log:            log,

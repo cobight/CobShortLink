@@ -55,10 +55,20 @@ type Config struct {
 	UploadLimitPerHour int `json:"uploadLimitPerHour"`
 	// MediaSigningKey 仅从环境变量读取，不进入配置文件或设置页，避免密钥泄漏。
 	MediaSigningKey string `json:"-"`
-	GeoV4Path       string `json:"geoV4Path"`
-	GeoV6Path       string `json:"geoV6Path"`
-	LogLevel        string `json:"logLevel"`
-	LogFormat       string `json:"logFormat"`
+	// FormSigningKey 是公开表单访问 Cookie 的 HMAC 密钥，仅从环境变量读取。
+	FormSigningKey string `json:"-"`
+	// FormAccessTTLMinutes 是公开表单密码验证后访问 Cookie 的有效期（分钟）。
+	FormAccessTTLMinutes int `json:"formAccessTTLMinutes"`
+	// FormVerifyMaxAttempts/FormVerifyWindowMinutes 控制密码校验失败限流。
+	FormVerifyMaxAttempts   int `json:"formVerifyMaxAttempts"`
+	FormVerifyWindowMinutes int `json:"formVerifyWindowMinutes"`
+	// FormSubmitMaxAttempts/FormSubmitWindowMinutes 控制公开提交限流。
+	FormSubmitMaxAttempts   int    `json:"formSubmitMaxAttempts"`
+	FormSubmitWindowMinutes int    `json:"formSubmitWindowMinutes"`
+	GeoV4Path               string `json:"geoV4Path"`
+	GeoV6Path               string `json:"geoV6Path"`
+	LogLevel                string `json:"logLevel"`
+	LogFormat               string `json:"logFormat"`
 
 	// 仅运行时字段（不参与序列化）：解析后的路径。
 	ConfigPath string `json:"-"`
@@ -69,35 +79,40 @@ type Config struct {
 // 空 config/ 卷的模板。
 func Default() *Config {
 	return &Config{
-		ConfigVersion:        1,
-		AdminAddr:            ":8080",
-		ShortAddr:            ":8081",
-		AdminPath:            "",
-		SessionTTLHours:      168,
-		LoginMaxAttempts:     5,
-		LoginWindowMinutes:   5,
-		TrustProxy:           true,
-		TrustedProxies:       []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10", "::1/128"},
-		ClientIPHeaders:      []string{"X-Real-IP", "X-Forwarded-For"},
-		RedirectStatus:       302,
-		BlockedStatus:        404,
-		DefaultExpireDays:    0,
-		CodeLength:           7,
-		AllowUnknownHost:     false,
-		VisitRetentionDays:   90,
-		AllowLAN:             true,
-		UnknownCountryPolicy: "deny",
-		DefaultCountryAllow:  "",
-		MediaDir:             "pic",
-		MaxUploadMB:          10,
-		ThumbWidth:           480,
-		UploadLimitPerHour:   5,
-		GeoV4Path:            "geo/ip2region_v4.xdb",
-		GeoV6Path:            "",
-		LogLevel:             "info",
-		LogFormat:            "text",
-		ConfigPath:           "config/config.json",
-		DataDir:              "data",
+		ConfigVersion:           1,
+		AdminAddr:               ":8080",
+		ShortAddr:               ":8081",
+		AdminPath:               "",
+		SessionTTLHours:         168,
+		LoginMaxAttempts:        5,
+		LoginWindowMinutes:      5,
+		TrustProxy:              true,
+		TrustedProxies:          []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10", "::1/128"},
+		ClientIPHeaders:         []string{"X-Real-IP", "X-Forwarded-For"},
+		RedirectStatus:          302,
+		BlockedStatus:           404,
+		DefaultExpireDays:       0,
+		CodeLength:              7,
+		AllowUnknownHost:        false,
+		VisitRetentionDays:      90,
+		AllowLAN:                true,
+		UnknownCountryPolicy:    "deny",
+		DefaultCountryAllow:     "",
+		MediaDir:                "pic",
+		MaxUploadMB:             10,
+		ThumbWidth:              480,
+		UploadLimitPerHour:      5,
+		FormAccessTTLMinutes:    120,
+		FormVerifyMaxAttempts:   10,
+		FormVerifyWindowMinutes: 5,
+		FormSubmitMaxAttempts:   30,
+		FormSubmitWindowMinutes: 1,
+		GeoV4Path:               "geo/ip2region_v4.xdb",
+		GeoV6Path:               "",
+		LogLevel:                "info",
+		LogFormat:               "text",
+		ConfigPath:              "config/config.json",
+		DataDir:                 "data",
 	}
 }
 
@@ -265,6 +280,12 @@ func applyEnv(cfg *Config) {
 	cfg.ThumbWidth = envInt("COB_SHORT_LINK_THUMB_WIDTH", cfg.ThumbWidth)
 	cfg.UploadLimitPerHour = envInt("COB_SHORT_LINK_UPLOAD_LIMIT_PER_HOUR", cfg.UploadLimitPerHour)
 	cfg.MediaSigningKey = envString("COB_SHORT_LINK_MEDIA_SIGNING_KEY", cfg.MediaSigningKey)
+	cfg.FormSigningKey = envString("COB_SHORT_LINK_FORM_SIGNING_KEY", cfg.FormSigningKey)
+	cfg.FormAccessTTLMinutes = envInt("COB_SHORT_LINK_FORM_ACCESS_TTL_MINUTES", cfg.FormAccessTTLMinutes)
+	cfg.FormVerifyMaxAttempts = envInt("COB_SHORT_LINK_FORM_VERIFY_MAX_ATTEMPTS", cfg.FormVerifyMaxAttempts)
+	cfg.FormVerifyWindowMinutes = envInt("COB_SHORT_LINK_FORM_VERIFY_WINDOW_MINUTES", cfg.FormVerifyWindowMinutes)
+	cfg.FormSubmitMaxAttempts = envInt("COB_SHORT_LINK_FORM_SUBMIT_MAX_ATTEMPTS", cfg.FormSubmitMaxAttempts)
+	cfg.FormSubmitWindowMinutes = envInt("COB_SHORT_LINK_FORM_SUBMIT_WINDOW_MINUTES", cfg.FormSubmitWindowMinutes)
 	cfg.GeoV4Path = envString("COB_SHORT_LINK_GEO_V4_PATH", cfg.GeoV4Path)
 	cfg.GeoV6Path = envString("COB_SHORT_LINK_GEO_V6_PATH", cfg.GeoV6Path)
 	cfg.LogLevel = envString("COB_SHORT_LINK_LOG_LEVEL", cfg.LogLevel)
@@ -306,6 +327,24 @@ func (c *Config) Validate() error {
 	}
 	if c.MediaSigningKey != "" && len(c.MediaSigningKey) < 16 {
 		return errors.New("mediaSigningKey 至少需要 16 个字符")
+	}
+	if c.FormSigningKey != "" && len(c.FormSigningKey) < 16 {
+		return errors.New("formSigningKey 至少需要 16 个字符")
+	}
+	if c.FormAccessTTLMinutes < 1 || c.FormAccessTTLMinutes > 1440 {
+		return errors.New("formAccessTTLMinutes 必须在 1 到 1440 之间")
+	}
+	if c.FormVerifyMaxAttempts < 1 || c.FormVerifyMaxAttempts > 1000 {
+		return errors.New("formVerifyMaxAttempts 必须在 1 到 1000 之间")
+	}
+	if c.FormVerifyWindowMinutes < 1 || c.FormVerifyWindowMinutes > 1440 {
+		return errors.New("formVerifyWindowMinutes 必须在 1 到 1440 之间")
+	}
+	if c.FormSubmitMaxAttempts < 1 || c.FormSubmitMaxAttempts > 10000 {
+		return errors.New("formSubmitMaxAttempts 必须在 1 到 10000 之间")
+	}
+	if c.FormSubmitWindowMinutes < 1 || c.FormSubmitWindowMinutes > 1440 {
+		return errors.New("formSubmitWindowMinutes 必须在 1 到 1440 之间")
 	}
 	if c.UnknownCountryPolicy != "allow" && c.UnknownCountryPolicy != "deny" {
 		return errors.New("unknownCountryPolicy 只能是 allow 或 deny")

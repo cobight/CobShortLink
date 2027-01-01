@@ -45,7 +45,7 @@ type Form struct {
 	Status          int        `json:"status"`
 	PasswordHash    string     `json:"-"`
 	HasPassword     bool       `json:"hasPassword"`
-	PasswordVersion int        `json:"-"`
+	PasswordVersion int        `json:"passwordVersion"`
 	AllowEdit       bool       `json:"allowEdit"`
 	DomainID        *int64     `json:"domainId,omitempty"`
 	LinkID          *int64     `json:"linkId,omitempty"`

@@ -21,6 +21,7 @@ import (
 	"github.com/cobight/CobShortLink/internal/auth"
 	"github.com/cobight/CobShortLink/internal/config"
 	"github.com/cobight/CobShortLink/internal/domain"
+	"github.com/cobight/CobShortLink/internal/form"
 	"github.com/cobight/CobShortLink/internal/geo"
 	"github.com/cobight/CobShortLink/internal/httpapi"
 	"github.com/cobight/CobShortLink/internal/media"
@@ -52,6 +53,11 @@ func newEnv(t *testing.T) *env {
 
 func newEnvWithPath(t *testing.T, adminPath string) *env {
 	t.Helper()
+	return newEnvWithConfig(t, adminPath, nil)
+}
+
+func newEnvWithConfig(t *testing.T, adminPath string, mutate func(*config.Config)) *env {
+	t.Helper()
 	t.Setenv("COB_SHORT_LINK_INIT_ADMIN_PASSWORD", "devpassword123")
 	dir := t.TempDir()
 	cfg := config.Default()
@@ -62,6 +68,9 @@ func newEnvWithPath(t *testing.T, adminPath string) *env {
 	cfg.ThumbWidth = 64
 	cfg.AllowLAN = true
 	cfg.AdminPath = adminPath
+	if mutate != nil {
+		mutate(cfg)
+	}
 	st, err := store.Open(filepath.Join(dir, "db.sqlite"))
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +97,7 @@ func newEnvWithPath(t *testing.T, adminPath string) *env {
 
 	api := &httpapi.API{
 		Cfg: cfg, Store: st, Auth: authSvc, Domains: domainSvc, Links: linkSvc, Media: mediaSvc,
-		Extractor: extractor, Log: log, Version: "test", StartedAt: time.Now(),
+		Forms: form.New(st), Extractor: extractor, Log: log, Version: "test", StartedAt: time.Now(),
 		SPA: httpapi.NewSPA(cfg.AdminPath),
 	}
 	admin := httptest.NewServer(api.Handler())

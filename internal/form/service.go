@@ -471,15 +471,15 @@ func (s *Service) UpdateSubmission(ctx context.Context, formID, submissionID int
 	if f.Status != model.FormStatusEnabled {
 		return nil, model.NewError("form_unavailable", "表单未发布或已停用")
 	}
-	if !f.AllowEdit {
-		return nil, model.NewError("forbidden", "该表单不允许修改提交记录")
-	}
 	sub, err := s.Store.GetFormSubmission(ctx, formID, submissionID)
 	if err != nil {
 		return nil, err
 	}
 	if !VerifyEditToken(editToken, sub.EditTokenHash) {
 		return nil, model.ErrNotFound
+	}
+	if !f.AllowEdit {
+		return nil, model.NewError("forbidden", "该表单不允许修改提交记录")
 	}
 	normalized, err := ValidateSubmission(sub.Schema, data)
 	if err != nil {

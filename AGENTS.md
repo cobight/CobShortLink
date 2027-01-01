@@ -37,12 +37,12 @@
 - 管理端 `:8080`：管理 SPA、`/api/v1/*`、`/auth/*`、`/_media/*`、探针。
 - 短链端 `:8081`：只允许 `GET/HEAD /{code}`、`/healthz`、`/readyz`。
 - 短链端禁止出现 `/api`、`/auth`、`/_media` 等管理路由。
-- 业务逻辑放在 `internal/auth`、`domain`、`shortlink`、`media`、`visit`；`httpapi` 与 `redirect` 只做适配。
+- 业务逻辑放在 `internal/auth`、`domain`、`shortlink`、`media`、`visit`、`form`；`httpapi` 与 `redirect` 只做适配。
 - `bootstrap` 不导入领域包，种子逻辑放在 `auth/seed.go`，由 `main` 调用。
 
 ## 4. 权限与安全
 
-- 每个 `/api/v1` 管理路由必须显式声明 `requirePerm(...)`、`requireSuper()` 或 `loginRequired()`；匿名路由仅限登录、探针、`ping` 和不可枚举的媒体预览。
+- 每个 `/api/v1` 管理路由必须显式声明 `requirePerm(...)`、`requireSuper()` 或 `loginRequired()`；匿名路由仅限登录、探针、`ping`、不可枚举的媒体预览，以及必须显式使用 `a.public(...)` 包装的 `/api/v1/public/forms/` 公开表单接口（不加载 Session，仍经过全局 CSRF 与同源校验）。
 - 用户、角色管理接口只允许超级管理员访问，不能通过角色授予。
 - 新增写接口必须考虑 CSRF、同源校验、参数校验与权限校验。
 - 密码只允许 bcrypt 哈希；禁止在日志、响应、配置文件中出现明文密码、Session token 或临时密码。

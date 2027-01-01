@@ -37,8 +37,10 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case "unauthorized", "invalid_credentials":
 		status = http.StatusUnauthorized
-	case "forbidden":
+	case "forbidden", "form_password_required":
 		status = http.StatusForbidden
+	case "form_unavailable":
+		status = http.StatusGone
 	case "password_change_required":
 		status = http.StatusForbidden
 	case "rate_limited":
