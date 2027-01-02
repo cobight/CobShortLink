@@ -493,8 +493,13 @@ func (a *API) listFormSubmissions(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	page := queryInt(r, "page", 1)
 	size := queryInt(r, "pageSize", 20)
+	status, err := form.NormalizeSubmissionStatus(q.Get("status"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	items, total, err := a.Forms.ListSubmissions(r.Context(), store.FormSubmissionFilter{
-		FormID: id, Keyword: q.Get("keyword"),
+		FormID: id, Keyword: q.Get("keyword"), Status: status,
 		From: queryInt64(r, "from", 0), To: queryInt64(r, "to", 0),
 		Page: page, PageSize: size,
 	})
@@ -503,6 +508,76 @@ func (a *API) listFormSubmissions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": total, "page": page, "pageSize": size})
+}
+
+// createManualFormSubmission 由表单创建者手动录入提交记录。
+func (a *API) createManualFormSubmission(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var req struct {
+		Data   map[string]any `json:"data"`
+		Notify bool           `json:"notify"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	sub, err := a.Forms.CreateManualSubmission(r.Context(), form.ManualSubmissionInput{
+		FormID: id,
+		Data:   req.Data,
+		Notify: req.Notify,
+		IP:     a.clientIP(r),
+		UA:     truncate(r.UserAgent(), 512),
+		Actor:  currentUser(r),
+	})
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"submission": sub})
+}
+
+// restoreFormSubmission 恢复已逻辑删除的提交记录（仅表单创建者）。
+func (a *API) restoreFormSubmission(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	sid, err := parseID(r, "sid")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	sub, err := a.Forms.RestoreSubmissionWithActor(r.Context(), id, sid, currentUser(r))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"submission": sub})
+}
+
+// listFormSubmissionLogs 返回提交记录的操作日志（正序，已删除记录也可查询）。
+func (a *API) listFormSubmissionLogs(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	sid, err := parseID(r, "sid")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	items, err := a.Forms.ListSubmissionLogs(r.Context(), id, sid)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items, "total": len(items), "order": "asc"})
 }
 
 func (a *API) getFormSubmission(w http.ResponseWriter, r *http.Request) {
@@ -548,7 +623,7 @@ func (a *API) deleteFormSubmission(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if err := a.Forms.DeleteSubmission(r.Context(), id, sid); err != nil {
+	if _, err := a.Forms.DeleteSubmissionWithActor(r.Context(), id, sid, currentUser(r)); err != nil {
 		writeError(w, err)
 		return
 	}

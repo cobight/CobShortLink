@@ -30,9 +30,11 @@ type FormFilter struct {
 }
 
 // FormSubmissionFilter 是提交记录列表的查询条件。
+// Status 取值 active（默认，仅未删除）/deleted（仅已删除）/all（全部）。
 type FormSubmissionFilter struct {
 	FormID   int64
 	Keyword  string
+	Status   string
 	From     int64
 	To       int64
 	Page     int
@@ -749,7 +751,7 @@ func (s *Store) ListFormTemplates(ctx context.Context, f FormTemplateFilter) ([]
 const formCols = `f.id, f.template_id, COALESCE(t.name, ''), f.name, f.description, f.public_id,
 	f.fields_json, f.version, f.status, f.password_hash, f.password_version, f.allow_edit,
 	f.geofence_revision, f.domain_id, f.link_id, f.created_by, f.updated_by, f.created_at, f.updated_at,
-	(SELECT COUNT(1) FROM form_submissions s WHERE s.form_id = f.id)`
+	(SELECT COUNT(1) FROM form_submissions s WHERE s.form_id = f.id AND s.deleted_at = 0)`
 
 func (s *Store) scanForm(sc rowScanner) (*model.Form, error) {
 	f := &model.Form{}
@@ -1032,8 +1034,11 @@ func (s *Store) DeleteForm(ctx context.Context, id int64) error {
 	return nil
 }
 
-const formSubmissionCols = `id, form_id, form_version, schema_json, data_json, edit_token_hash,
-	revision, ip, ua, location_verification_json, created_at, updated_at`
+const formSubmissionCols = `s.id, s.form_id, s.form_version, s.schema_json, s.data_json, s.edit_token_hash,
+	s.revision, s.ip, s.ua, s.location_verification_json, s.source, s.created_by, s.deleted_at, s.deleted_by,
+	s.created_at, s.updated_at,
+	COALESCE((SELECT COALESCE(NULLIF(TRIM(u.display_name), ''), u.username) FROM users u WHERE u.id = s.created_by), ''),
+	COALESCE((SELECT COALESCE(NULLIF(TRIM(u.display_name), ''), u.username) FROM users u WHERE u.id = s.deleted_by), '')`
 
 func encodeLocationVerification(v *model.LocationVerification) string {
 	if v == nil || !v.Verified {
@@ -1060,9 +1065,23 @@ func decodeLocationVerification(raw string) *model.LocationVerification {
 func (s *Store) scanFormSubmission(sc rowScanner) (*model.FormSubmission, error) {
 	sub := &model.FormSubmission{}
 	var schemaRaw, dataRaw, ipRaw, uaRaw, verificationRaw string
+	var createdBy, deletedBy sql.NullInt64
 	if err := sc.Scan(&sub.ID, &sub.FormID, &sub.FormVersion, &schemaRaw, &dataRaw,
-		&sub.EditTokenHash, &sub.Revision, &ipRaw, &uaRaw, &verificationRaw, &sub.CreatedAt, &sub.UpdatedAt); err != nil {
+		&sub.EditTokenHash, &sub.Revision, &ipRaw, &uaRaw, &verificationRaw,
+		&sub.Source, &createdBy, &sub.DeletedAt, &deletedBy,
+		&sub.CreatedAt, &sub.UpdatedAt, &sub.CreatedByName, &sub.DeletedByName); err != nil {
 		return nil, err
+	}
+	if sub.Source == "" {
+		sub.Source = model.FormSubmissionSourcePublic
+	}
+	if createdBy.Valid {
+		v := createdBy.Int64
+		sub.CreatedBy = &v
+	}
+	if deletedBy.Valid {
+		v := deletedBy.Int64
+		sub.DeletedBy = &v
 	}
 	id := sub.ID
 	schemaPlain, err := s.decryptField("form_submissions", "schema_json", id, schemaRaw)
@@ -1103,8 +1122,16 @@ func (s *Store) scanFormSubmission(sc rowScanner) (*model.FormSubmission, error)
 
 // CreateFormSubmission 插入提交记录；敏感负载先占位插入取得 ID 后加密回写。
 func (s *Store) CreateFormSubmission(ctx context.Context, sub *model.FormSubmission) error {
+	return s.CreateFormSubmissionWithLog(ctx, sub, nil)
+}
+
+// CreateFormSubmissionWithLog 在同一事务内插入提交记录与创建日志（log 可为 nil）。
+func (s *Store) CreateFormSubmissionWithLog(ctx context.Context, sub *model.FormSubmission, logEntry *model.FormSubmissionLog) error {
 	if sub.Revision <= 0 {
 		sub.Revision = 1
+	}
+	if sub.Source == "" {
+		sub.Source = model.FormSubmissionSourcePublic
 	}
 	ts := now()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -1113,9 +1140,10 @@ func (s *Store) CreateFormSubmission(ctx context.Context, sub *model.FormSubmiss
 	}
 	res, err := tx.ExecContext(ctx, `INSERT INTO form_submissions
 		(form_id, form_version, schema_json, data_json, edit_token_hash, revision, ip, ua,
-		 location_verification_json, created_at, updated_at)
-		VALUES (?, ?, '', '', ?, ?, '', '', '', ?, ?)`,
-		sub.FormID, sub.FormVersion, sub.EditTokenHash, sub.Revision, ts, ts)
+		 location_verification_json, source, created_by, deleted_at, deleted_by, created_at, updated_at)
+		VALUES (?, ?, '', '', ?, ?, '', '', '', ?, ?, 0, NULL, ?, ?)`,
+		sub.FormID, sub.FormVersion, sub.EditTokenHash, sub.Revision, sub.Source,
+		nullableID(sub.CreatedBy), ts, ts)
 	if err != nil {
 		_ = tx.Rollback()
 		return translate(err)
@@ -1153,26 +1181,41 @@ func (s *Store) CreateFormSubmission(ctx context.Context, sub *model.FormSubmiss
 		_ = tx.Rollback()
 		return translate(err)
 	}
+	if logEntry != nil {
+		logEntry.FormID = sub.FormID
+		logEntry.SubmissionID = id
+		if err := s.insertSubmissionLogTx(ctx, tx, logEntry, ts); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
 	sub.ID = id
 	sub.CreatedAt, sub.UpdatedAt = ts, ts
+	sub.DeletedAt = 0
 	return nil
 }
 
-// GetFormSubmission 按表单与提交 ID 获取提交记录。
+// GetFormSubmission 按表单与提交 ID 获取提交记录（包含已逻辑删除记录，供管理端查看/日志/恢复使用）。
 func (s *Store) GetFormSubmission(ctx context.Context, formID, id int64) (*model.FormSubmission, error) {
 	sub, err := s.scanFormSubmission(s.db.QueryRowContext(ctx,
-		`SELECT `+formSubmissionCols+` FROM form_submissions WHERE id = ? AND form_id = ?`, id, formID))
+		`SELECT `+formSubmissionCols+` FROM form_submissions s WHERE s.id = ? AND s.form_id = ?`, id, formID))
 	if err != nil {
 		return nil, translate(err)
 	}
 	return sub, nil
 }
 
-// UpdateFormSubmission 更新提交数据与修订号。
+// UpdateFormSubmission 更新未删除提交记录的数据与修订号。
 func (s *Store) UpdateFormSubmission(ctx context.Context, sub *model.FormSubmission) error {
+	return s.UpdateFormSubmissionWithLog(ctx, sub, nil)
+}
+
+// UpdateFormSubmissionWithLog 在同一事务内更新提交记录并写入修改日志（log 可为 nil）。
+// 已逻辑删除的记录不允许再次更新，返回 ErrNotFound。
+func (s *Store) UpdateFormSubmissionWithLog(ctx context.Context, sub *model.FormSubmission, logEntry *model.FormSubmissionLog) error {
 	ts := now()
 	encData, err := s.encryptField("form_submissions", "data_json", sub.ID, encodeFormData(sub.Data))
 	if err != nil {
@@ -1182,48 +1225,251 @@ func (s *Store) UpdateFormSubmission(ctx context.Context, sub *model.FormSubmiss
 	if err != nil {
 		return err
 	}
-	res, err := s.db.ExecContext(ctx, `UPDATE form_submissions
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE form_submissions
 		SET data_json = ?, revision = ?, location_verification_json = ?, updated_at = ?
-		WHERE id = ? AND form_id = ?`,
+		WHERE id = ? AND form_id = ? AND deleted_at = 0`,
 		encData, sub.Revision, encVerification, ts, sub.ID, sub.FormID)
 	if err != nil {
+		_ = tx.Rollback()
 		return translate(err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		_ = tx.Rollback()
 		return model.ErrNotFound
+	}
+	if logEntry != nil {
+		logEntry.FormID = sub.FormID
+		logEntry.SubmissionID = sub.ID
+		if err := s.insertSubmissionLogTx(ctx, tx, logEntry, ts); err != nil {
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
 	}
 	sub.UpdatedAt = ts
 	return nil
 }
 
-// ListFormSubmissions 分页查询提交记录，按表单和时间筛选。
+// SoftDeleteFormSubmission 逻辑删除提交记录并写入删除日志（log 可为 nil）。
+// 记录不存在返回 ErrNotFound；已删除再次删除返回 conflict。
+func (s *Store) SoftDeleteFormSubmission(ctx context.Context, formID, id int64, deletedBy *int64, logEntry *model.FormSubmissionLog) (*model.FormSubmission, error) {
+	ts := now()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	rollback := func(err error) (*model.FormSubmission, error) {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	var deletedAt int64
+	if err := tx.QueryRowContext(ctx, `SELECT deleted_at FROM form_submissions WHERE id = ? AND form_id = ?`, id, formID).Scan(&deletedAt); err != nil {
+		return rollback(translate(err))
+	}
+	if deletedAt > 0 {
+		return rollback(model.NewError("conflict", "提交记录已删除，请勿重复删除"))
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE form_submissions SET deleted_at = ?, deleted_by = ?, updated_at = ?
+		WHERE id = ? AND form_id = ? AND deleted_at = 0`, ts, nullableID(deletedBy), ts, id, formID)
+	if err != nil {
+		return rollback(translate(err))
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return rollback(model.NewError("conflict", "提交记录已删除，请勿重复删除"))
+	}
+	if logEntry != nil {
+		logEntry.FormID = formID
+		logEntry.SubmissionID = id
+		if err := s.insertSubmissionLogTx(ctx, tx, logEntry, ts); err != nil {
+			return rollback(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetFormSubmission(ctx, formID, id)
+}
+
+// RestoreFormSubmission 恢复已逻辑删除的提交记录并写入恢复日志（log 可为 nil）。
+// 记录不存在返回 ErrNotFound；记录未删除返回 conflict。
+func (s *Store) RestoreFormSubmission(ctx context.Context, formID, id int64, logEntry *model.FormSubmissionLog) (*model.FormSubmission, error) {
+	ts := now()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	rollback := func(err error) (*model.FormSubmission, error) {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	var deletedAt int64
+	if err := tx.QueryRowContext(ctx, `SELECT deleted_at FROM form_submissions WHERE id = ? AND form_id = ?`, id, formID).Scan(&deletedAt); err != nil {
+		return rollback(translate(err))
+	}
+	if deletedAt == 0 {
+		return rollback(model.NewError("conflict", "提交记录未删除，无需恢复"))
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE form_submissions SET deleted_at = 0, deleted_by = NULL, updated_at = ?
+		WHERE id = ? AND form_id = ? AND deleted_at > 0`, ts, id, formID)
+	if err != nil {
+		return rollback(translate(err))
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return rollback(model.NewError("conflict", "提交记录未删除，无需恢复"))
+	}
+	if logEntry != nil {
+		logEntry.FormID = formID
+		logEntry.SubmissionID = id
+		if err := s.insertSubmissionLogTx(ctx, tx, logEntry, ts); err != nil {
+			return rollback(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetFormSubmission(ctx, formID, id)
+}
+
+// insertSubmissionLogTx 在事务内写入一条提交操作日志，并对负载列应用字段加密。
+func (s *Store) insertSubmissionLogTx(ctx context.Context, tx *sql.Tx, logEntry *model.FormSubmissionLog, ts int64) error {
+	if logEntry.CreatedAt <= 0 {
+		logEntry.CreatedAt = ts
+	}
+	if logEntry.ActorType == "" {
+		logEntry.ActorType = model.FormSubmissionLogActorAdmin
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO form_submission_logs
+		(form_id, submission_id, action, actor_type, actor_id, actor_name, summary, detail_json, created_at)
+		VALUES (?, ?, ?, ?, ?, '', '', '', ?)`,
+		logEntry.FormID, logEntry.SubmissionID, logEntry.Action, logEntry.ActorType,
+		nullableID(logEntry.ActorID), logEntry.CreatedAt)
+	if err != nil {
+		return translate(err)
+	}
+	id, _ := res.LastInsertId()
+	encName, err := s.encryptField("form_submission_logs", "actor_name", id, logEntry.ActorName)
+	if err != nil {
+		return err
+	}
+	encSummary, err := s.encryptField("form_submission_logs", "summary", id, logEntry.Summary)
+	if err != nil {
+		return err
+	}
+	detailJSON := ""
+	if len(logEntry.Detail) > 0 {
+		if b, err := json.Marshal(logEntry.Detail); err == nil {
+			detailJSON = string(b)
+		}
+	}
+	encDetail, err := s.encryptField("form_submission_logs", "detail_json", id, detailJSON)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE form_submission_logs
+		SET actor_name = ?, summary = ?, detail_json = ? WHERE id = ?`,
+		encName, encSummary, encDetail, id); err != nil {
+		return translate(err)
+	}
+	logEntry.ID = id
+	return nil
+}
+
+// ListFormSubmissionLogs 返回指定提交记录的全部操作日志（按 created_at、id 正序）。
+func (s *Store) ListFormSubmissionLogs(ctx context.Context, formID, submissionID int64) ([]*model.FormSubmissionLog, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, form_id, submission_id, action, actor_type,
+		actor_id, actor_name, summary, detail_json, created_at
+		FROM form_submission_logs
+		WHERE form_id = ? AND submission_id = ?
+		ORDER BY created_at ASC, id ASC`, formID, submissionID)
+	if err != nil {
+		return nil, translate(err)
+	}
+	defer rows.Close()
+	out := []*model.FormSubmissionLog{}
+	for rows.Next() {
+		item := &model.FormSubmissionLog{}
+		var actorID sql.NullInt64
+		var nameRaw, summaryRaw, detailRaw string
+		if err := rows.Scan(&item.ID, &item.FormID, &item.SubmissionID, &item.Action, &item.ActorType,
+			&actorID, &nameRaw, &summaryRaw, &detailRaw, &item.CreatedAt); err != nil {
+			return nil, err
+		}
+		if actorID.Valid {
+			v := actorID.Int64
+			item.ActorID = &v
+		}
+		name, err := s.decryptField("form_submission_logs", "actor_name", item.ID, nameRaw)
+		if err != nil {
+			return nil, err
+		}
+		summary, err := s.decryptField("form_submission_logs", "summary", item.ID, summaryRaw)
+		if err != nil {
+			return nil, err
+		}
+		detailPlain, err := s.decryptField("form_submission_logs", "detail_json", item.ID, detailRaw)
+		if err != nil {
+			return nil, err
+		}
+		item.ActorName = name
+		item.Summary = summary
+		if strings.TrimSpace(detailPlain) != "" {
+			detail := map[string]any{}
+			if err := json.Unmarshal([]byte(detailPlain), &detail); err == nil {
+				item.Detail = detail
+			}
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// submissionStatusCondition 根据状态筛选生成 SQL 条件与参数；未知值按 active 处理。
+func submissionStatusCondition(status string) (string, []any) {
+	switch strings.ToLower(strings.TrimSpace(status)) {
+	case "deleted":
+		return "s.deleted_at > 0", nil
+	case "all":
+		return "1=1", nil
+	default:
+		return "s.deleted_at = 0", nil
+	}
+}
+
+// ListFormSubmissions 分页查询提交记录，按表单、状态和时间筛选。
 // data_json/ip/ua 为加密列，关键字搜索在应用层解密后过滤再分页。
 func (s *Store) ListFormSubmissions(ctx context.Context, f FormSubmissionFilter) ([]*model.FormSubmission, int64, error) {
 	page, size := normalizePage(f.Page, f.PageSize)
-	where := []string{"1=1"}
-	args := []any{}
+	statusCond, statusArgs := submissionStatusCondition(f.Status)
+	where := []string{"1=1", statusCond}
+	args := append([]any{}, statusArgs...)
 	if f.FormID > 0 {
-		where = append(where, "form_id = ?")
+		where = append(where, "s.form_id = ?")
 		args = append(args, f.FormID)
 	}
 	if f.From > 0 {
-		where = append(where, "created_at >= ?")
+		where = append(where, "s.created_at >= ?")
 		args = append(args, f.From)
 	}
 	if f.To > 0 {
-		where = append(where, "created_at <= ?")
+		where = append(where, "s.created_at <= ?")
 		args = append(args, f.To)
 	}
 	clause := " WHERE " + strings.Join(where, " AND ")
 	keyword := strings.ToLower(strings.TrimSpace(f.Keyword))
 	if keyword == "" {
 		var total int64
-		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM form_submissions`+clause, args...).Scan(&total); err != nil {
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM form_submissions s`+clause, args...).Scan(&total); err != nil {
 			return nil, 0, translate(err)
 		}
 		queryArgs := append(append([]any{}, args...), size, (page-1)*size)
-		rows, err := s.db.QueryContext(ctx, `SELECT `+formSubmissionCols+` FROM form_submissions`+clause+
-			` ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?`, queryArgs...)
+		rows, err := s.db.QueryContext(ctx, `SELECT `+formSubmissionCols+` FROM form_submissions s`+clause+
+			` ORDER BY s.created_at DESC, s.id DESC LIMIT ? OFFSET ?`, queryArgs...)
 		if err != nil {
 			return nil, 0, translate(err)
 		}
@@ -1238,8 +1484,8 @@ func (s *Store) ListFormSubmissions(ctx context.Context, f FormSubmissionFilter)
 		}
 		return out, total, rows.Err()
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT `+formSubmissionCols+` FROM form_submissions`+clause+
-		` ORDER BY created_at DESC, id DESC`, args...)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+formSubmissionCols+` FROM form_submissions s`+clause+
+		` ORDER BY s.created_at DESC, s.id DESC`, args...)
 	if err != nil {
 		return nil, 0, translate(err)
 	}
@@ -1266,8 +1512,16 @@ func (s *Store) ListFormSubmissions(ctx context.Context, f FormSubmissionFilter)
 
 // ListAllFormSubmissions 返回表单全部提交记录（按提交时间升序），供 XLSX 导出使用。
 func (s *Store) ListAllFormSubmissions(ctx context.Context, formID int64) ([]*model.FormSubmission, error) {
+	return s.ListFormSubmissionsByStatus(ctx, formID, "all")
+}
+
+// ListFormSubmissionsByStatus 按状态返回表单全部提交记录（按提交时间升序）。
+func (s *Store) ListFormSubmissionsByStatus(ctx context.Context, formID int64, status string) ([]*model.FormSubmission, error) {
+	statusCond, statusArgs := submissionStatusCondition(status)
+	args := append([]any{formID}, statusArgs...)
 	rows, err := s.db.QueryContext(ctx, `SELECT `+formSubmissionCols+`
-		FROM form_submissions WHERE form_id = ? ORDER BY created_at ASC, id ASC`, formID)
+		FROM form_submissions s WHERE s.form_id = ? AND `+statusCond+`
+		ORDER BY s.created_at ASC, s.id ASC`, args...)
 	if err != nil {
 		return nil, translate(err)
 	}
@@ -1283,14 +1537,8 @@ func (s *Store) ListAllFormSubmissions(ctx context.Context, formID int64) ([]*mo
 	return out, rows.Err()
 }
 
-// DeleteFormSubmission 删除指定表单下的提交记录。
+// DeleteFormSubmission 逻辑删除指定表单下的提交记录（不写操作日志，供内部/兼容调用）。
 func (s *Store) DeleteFormSubmission(ctx context.Context, formID, id int64) error {
-	res, err := s.db.ExecContext(ctx, `DELETE FROM form_submissions WHERE id = ? AND form_id = ?`, id, formID)
-	if err != nil {
-		return translate(err)
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return model.ErrNotFound
-	}
-	return nil
+	_, err := s.SoftDeleteFormSubmission(ctx, formID, id, nil, nil)
+	return err
 }

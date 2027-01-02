@@ -377,8 +377,8 @@ func TestServiceSubmissionLifecycleAndSnapshot(t *testing.T) {
 	if _, err := svc.GetSubmission(ctx, form.ID, sub.ID, created.EditToken); !model.Is(err, model.ErrNotFound) {
 		t.Fatalf("删除提交后应返回 ErrNotFound: %v", err)
 	}
-	if err := svc.DeleteSubmission(ctx, form.ID, sub.ID); !model.Is(err, model.ErrNotFound) {
-		t.Fatalf("重复删除提交应返回 ErrNotFound: %v", err)
+	if err := svc.DeleteSubmission(ctx, form.ID, sub.ID); err == nil || model.ErrorCode(err) != "conflict" {
+		t.Fatalf("重复删除提交应返回 conflict: %v", err)
 	}
 
 	// 超长提交数据通过字段长度或总大小限制拒绝。

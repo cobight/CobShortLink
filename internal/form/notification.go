@@ -182,6 +182,10 @@ func (s *NotificationService) processJob(job notificationJob) {
 		markFailed("提交记录不存在，未发送通知")
 		return
 	}
+	if sub.DeletedAt > 0 {
+		markFailed("提交记录已删除，未发送通知")
+		return
+	}
 	cfg, err := s.Store.GetFormNotification(ctx, job.formID)
 	if err != nil || cfg == nil || !cfg.Enabled || !cfg.NotifyOnCreate || strings.TrimSpace(cfg.WebhookURL) == "" {
 		markFailed("企业微信通知未启用或未配置 Webhook")
@@ -400,6 +404,9 @@ func (s *Service) RetrySubmissionNotification(ctx context.Context, formID, submi
 	sub, err := s.Store.GetFormSubmission(ctx, formID, submissionID)
 	if err != nil {
 		return nil, model.NewError("not_found", "提交记录不存在")
+	}
+	if sub.DeletedAt > 0 {
+		return nil, invalidf("提交记录已删除，无法发送通知")
 	}
 	cfg, err := s.Store.GetFormNotification(ctx, formID)
 	if err != nil || !cfg.Enabled || !cfg.NotifyOnCreate || strings.TrimSpace(cfg.WebhookURL) == "" {

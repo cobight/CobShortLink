@@ -53,6 +53,10 @@ var encryptedColumnSpecs = []encryptedColumnSpec{
 		Table: "form_notification_deliveries", IDColumn: "id",
 		Columns: []string{"last_error"},
 	},
+	{
+		Table: "form_submission_logs", IDColumn: "id",
+		Columns: []string{"actor_name", "summary", "detail_json"},
+	},
 }
 
 // encryptField 使用当前主密钥加密指定表/列/记录 ID 的字段值。

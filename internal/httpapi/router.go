@@ -154,9 +154,12 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("PUT /api/v1/forms/{id}/notification", a.perm(auth.PermFormWrite, a.updateFormNotification))
 	mux.Handle("POST /api/v1/forms/{id}/notification/test", a.perm(auth.PermFormWrite, a.testFormNotification))
 	mux.Handle("GET /api/v1/forms/{id}/submissions", a.perm(auth.PermFormSubmissionRead, a.listFormSubmissions))
+	mux.Handle("POST /api/v1/forms/{id}/submissions", a.perm(auth.PermFormWrite, a.createManualFormSubmission))
 	mux.Handle("GET /api/v1/forms/{id}/submissions/export.xlsx", a.perm(auth.PermFormSubmissionRead, a.exportFormSubmissionsXLSX))
 	mux.Handle("GET /api/v1/forms/{id}/submissions/{sid}", a.perm(auth.PermFormSubmissionRead, a.getFormSubmission))
+	mux.Handle("GET /api/v1/forms/{id}/submissions/{sid}/logs", a.perm(auth.PermFormSubmissionRead, a.listFormSubmissionLogs))
 	mux.Handle("DELETE /api/v1/forms/{id}/submissions/{sid}", a.perm(auth.PermFormSubmissionDelete, a.deleteFormSubmission))
+	mux.Handle("POST /api/v1/forms/{id}/submissions/{sid}/restore", a.perm(auth.PermFormWrite, a.restoreFormSubmission))
 	mux.Handle("POST /api/v1/forms/{id}/submissions/{sid}/notification/retry", a.perm(auth.PermFormWrite, a.retryFormSubmissionNotification))
 
 	// 公开表单接口：匿名、不加载 Session，但保留全局 CSRF/同源校验与 no-store。

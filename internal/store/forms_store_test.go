@@ -300,8 +300,9 @@ func TestFormSubmissionStoreCRUDAndCascade(t *testing.T) {
 	if err := st.DeleteFormSubmission(ctx, form.ID, sub2.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.GetFormSubmission(ctx, form.ID, sub2.ID); !model.Is(err, model.ErrNotFound) {
-		t.Fatalf("删除后提交应不存在: %v", err)
+	softDeleted, err := st.GetFormSubmission(ctx, form.ID, sub2.ID)
+	if err != nil || softDeleted.DeletedAt <= 0 {
+		t.Fatalf("逻辑删除后记录应保留且 deleted_at>0: %+v err=%v", softDeleted, err)
 	}
 	// 删除表单应级联删除剩余提交记录。
 	if err := st.DeleteForm(ctx, form.ID); err != nil {

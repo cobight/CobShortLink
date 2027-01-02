@@ -111,14 +111,16 @@ COB_SHORT_LINK_ADMIN_PATH 非法: adminPath 必须以 / 开头，例如 /admin
 | `form_templates` | `name`、`description`、`fields_json`（其中包含内嵌 `settings` 包装） | `id`、`status`、`version`、`created_by`、`updated_by`、`created_at`、`updated_at` |
 | `form_template_versions` | `name`、`description`、`fields_json`、`settings_json`、`change_note` | `id`、`template_id`、`version`、`status`、`created_by`、`created_at` |
 | `forms` | `name`、`description`、`fields_json`、`password_hash`（bcrypt 哈希再加密） | `id`、`template_id`、`public_id`、`version`、`status`、`password_version`、`allow_edit`、`geofence_revision`、`domain_id`、`link_id`、`created_by`、`updated_by`、`created_at`、`updated_at` |
-| `form_submissions` | `schema_json`、`data_json`、`ip`、`ua`、`location_verification_json` | `id`、`form_id`、`form_version`、`edit_token_hash`（已是随机凭证的 SHA-256 摘要）、`revision`、`created_at`、`updated_at` |
+| `form_submissions` | `schema_json`、`data_json`、`ip`、`ua`、`location_verification_json` | `id`、`form_id`、`form_version`、`edit_token_hash`（已是随机凭证的 SHA-256 摘要）、`revision`、`source`、`created_by`、`deleted_at`、`deleted_by`、`created_at`、`updated_at` |
 | `form_notifications` | `wecom_webhook_url`、`wecom_secret` | `form_id`、`enabled`、`notify_on_create`、`mask_sensitive`、`hide_location`、`created_at`、`updated_at` |
 | `form_notification_deliveries` | `last_error` | `id`、`form_id`、`submission_id`、`status`、`attempts`、`response_code`、`created_at`、`updated_at` |
+| `form_submission_logs` | `actor_name`、`summary`、`detail_json` | `id`、`form_id`、`submission_id`、`action`、`actor_type`、`actor_id`、`created_at` |
 
 说明：
 
 - `form_templates` 当前表结构没有独立 `settings_json` 列，设置项保存在 `fields_json` 的 `settings` 字段内，已随 `fields_json` 加密；`form_template_versions` 有独立的 `settings_json` 列并已加密。
 - `edit_token_hash` 是编辑凭证的 SHA-256 摘要（不是明文凭证或业务负载），保留明文用于编辑凭证校验。
+- `form_submissions` 的 `source`/`created_by`/`deleted_at`/`deleted_by` 与 `form_submission_logs` 的 `id`/`form_id`/`submission_id`/`action`/`actor_type`/`actor_id`/`created_at` 仅用于来源/创建者/软删除状态与日志时间线查询索引，保留明文；日志中的操作人名称、摘要与字段变更明细（`actor_name`/`summary`/`detail_json`）属于业务负载，按记录 ID 绑定 AAD 加密存储。修改日志明细中的手机号/身份证值在写入前已脱敏。
 - 其它非表单模块（`users` 密码仍为 bcrypt 哈希、`sessions` 仅存 token 哈希、`domains`、`links`、`visits`、`media`、`link_operations` 等）不在本次加密范围。需要特别说明：创建表单关联短链时，短链服务会以表单名称作为短链标题，因此 `links.title` 与 `link_operations.title` / `items_json` / `before_json` / `after_json` 会保存该表单名称；这些属于短链模块的展示/审计与恢复数据，本期保持明文（短链列表搜索、恢复审计依赖这些字段）。如对表单名称有更高保密要求，请避免为表单自动生成短链或后续单独评估短链表加密。
 - 业务外部表现不变：API/JSON 响应、XLSX 导出、企业微信通知 Markdown、模板版本恢复、乐观锁 409 冲突信息中的 `changeNote` 均使用解密后的值。
 
@@ -128,9 +130,9 @@ COB_SHORT_LINK_ADMIN_PATH 非法: adminPath 必须以 / 开头，例如 /admin
 
 1. `config.Load` 解析配置与环境变量，完成初始超管用户名/密码、`adminPath` 等校验；若显式配置了主密钥/旧密钥则校验并构建密钥环，主密钥缺失时允许通过并等待下一步生成。
 2. `bootstrap.Ensure` 准备目录、配置模板、合并缺失键（保留已有主密钥与 schemaVersion）；按 2.1 规则准备主密钥：配置已有 `masterKey` 时以其为准（环境变量不同仅打印不含明文的 warning 并忽略，不改写配置）；配置缺失/为空时采用环境变量或自动生成，并在**打开/迁移数据库之前**原子写回配置（日志提示备份，不输出密钥），随后构建密钥环并释放 geo 文件。配置写回失败即报错阻止启动。
-3. `store.OpenWithKeyringVersioned(cfg.DBPath(), cfg.Keyring, opts)` 打开 SQLite（开启 `secure_delete=ON`、WAL、外键等 PRAGMA），按 `config.json` 的 `schemaVersion` 与数据库 `schema_migrations` 差异执行内嵌 SQL 迁移（版本号驱动、每个迁移独立事务并写回配置版本，详见第 8 节；历史迁移 001~011 不修改）。
+3. `store.OpenWithKeyringVersioned(cfg.DBPath(), cfg.Keyring, opts)` 打开 SQLite（开启 `secure_delete=ON`、WAL、外键等 PRAGMA），按 `config.json` 的 `schemaVersion` 与数据库 `schema_migrations` 差异执行内嵌 SQL 迁移（版本号驱动、每个迁移独立事务并写回配置版本，详见第 8 节；历史迁移 001~011 不修改，当前最新迁移为 012_form_submission_lifecycle.sql：新增提交逻辑删除/来源/创建人字段与 `form_submission_logs` 操作日志表，旧提交默认未删除且不补写日志）。
 4. **schema 迁移后**执行应用层字段加密迁移 `migrateFieldEncryption`：
-   - 在单个事务内扫描上述 7 张表的全部加密列；
+   - 在单个事务内扫描上述 8 张表的全部加密列；
    - 空值跳过；
    - 非 `enc:` 前缀的旧明文 → 用当前主密钥加密重写；
    - `enc:v1:` 密文 → 先用当前/旧密钥校验并解密：
@@ -171,7 +173,7 @@ COB_SHORT_LINK_ADMIN_PATH 非法: adminPath 必须以 / 开头，例如 /admin
 
 - 表单模板列表：状态仍由 SQL 过滤；有关键字时按 `updated_at DESC, id DESC` 取出候选模板，解密后匹配 `name` / `description`（大小写不敏感的子串匹配），再按原 `page/pageSize` 分页并返回准确 `total`。无关键字时仍走 SQL 分页，仅在需要时解密当前页。
 - 表单列表：状态、`templateId` 仍由 SQL 过滤；有关键字时解密后匹配 `name` / `description` / `public_id`，应用层分页；无关键字时 SQL 分页。
-- 提交记录列表：`formId`、`from`/`to` 时间范围仍由 SQL 过滤；有关键字时解密后匹配提交数据 JSON（重新序列化后的键值内容）、`ip`、`ua`，应用层分页；无关键字时 SQL 分页。导出接口仍一次读取全部记录并解密后写 XLSX。
+- 提交记录列表：`formId`、`status`（`active` 默认仅 `deleted_at = 0` / `deleted` 仅已删除 / `all` 全部）、`from`/`to` 时间范围仍由 SQL 过滤；有关键字时解密后匹配提交数据 JSON（重新序列化后的键值内容）、`ip`、`ua`，应用层分页；无关键字时 SQL 分页。导出接口按 `status` 过滤并读取对应记录解密后写 XLSX（默认仅正常记录）。提交操作日志按 `form_id`/`submission_id` 明文条件查询并按 `created_at, id` 排序，返回前解密操作人、摘要与变更明细。
 - 版本历史、模板/表单字段变更检测、无变化检测、409 冲突中的最新 `changeNote`、表单密码校验、企业微信通知内容与发送记录均在解密后的值上比较/使用。
 - 性能取舍：正确性优先；无关键字列表不会整表解密，仅解密当前页；关键字搜索会读取并解密满足 SQL 明文字段筛选的候选行后再分页。
 
@@ -184,7 +186,7 @@ COB_SHORT_LINK_ADMIN_PATH 非法: adminPath 必须以 / 开头，例如 /admin
 
 ## 8. config.json schemaVersion 与 SQL 迁移版本驱动
 
-`config.json`（与 `defaults/config.json` 模板、`internal/config.Config`）新增整数字段 `schemaVersion`，含义是**已应用的数据库 SQL 迁移版本号**；`defaults/config.json` 模板值为 `0`（表示尚未应用，首次启动后按实际执行结果写回），最大值为当前程序内嵌迁移的最大编号（由 `migrations/*.sql` 文件名自动解析，当前为 `011`，即 `11`）。数据库内的 `schema_migrations(version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)` 表结构与迁移文件命名/顺序保持不变，继续用于迁移审计与旧库兼容。
+`config.json`（与 `defaults/config.json` 模板、`internal/config.Config`）新增整数字段 `schemaVersion`，含义是**已应用的数据库 SQL 迁移版本号**；`defaults/config.json` 模板值为 `0`（表示尚未应用，首次启动后按实际执行结果写回），最大值为当前程序内嵌迁移的最大编号（由 `migrations/*.sql` 文件名自动解析，当前为 `012`，即 `12`）。数据库内的 `schema_migrations(version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)` 表结构与迁移文件命名/顺序保持不变，继续用于迁移审计与旧库兼容。
 
 ### 8.1 启动迁移流程
 
@@ -194,7 +196,7 @@ COB_SHORT_LINK_ADMIN_PATH 非法: adminPath 必须以 / 开头，例如 /admin
    - `schemaVersion > latest`：配置版本高于当前程序支持的最新迁移，**报错拒绝启动**。
    - 数据库 `applied > latest`：数据库已由更新版本程序迁移，**报错拒绝启动**（请升级程序或恢复备份）。
    - `schemaVersion > applied`：配置版本高于数据库实际（例如手工改高配置或数据库被回退），为避免跳过脚本，**报错拒绝启动**并提示版本不一致。
-   - `schemaVersion < applied`（含旧配置缺失字段为 0 而旧库已有 `schema_migrations` 记录）：视为配置落后，**自动对齐为 `applied` 并原子写回 `config.json`**，不重跑旧迁移（尤其避免重复执行含 `ALTER TABLE` 的非幂等 010/011）。
+   - `schemaVersion < applied`（含旧配置缺失字段为 0 而旧库已有 `schema_migrations` 记录）：视为配置落后，**自动对齐为 `applied` 并原子写回 `config.json`**，不重跑旧迁移（尤其避免重复执行含 `ALTER TABLE` 的非幂等 010/011/012）。
    - `schemaVersion == applied`：从版本号大于该值开始执行待应用脚本。
 4. 按版本号升序逐个执行版本号大于当前有效版本的迁移：每个迁移在**独立事务**内执行 SQL 并写入 `schema_migrations`，提交成功后通过回调把新版本原子写回 `config.json`（保留 `masterKey` 等其它全部字段）。
 5. 全部成功后 `config.json` 的 `schemaVersion` 等于实际应用的最新版本；版本相等且无待执行迁移时不重复执行，也不改写配置文件（幂等）。
@@ -202,14 +204,14 @@ COB_SHORT_LINK_ADMIN_PATH 非法: adminPath 必须以 / 开头，例如 /admin
 典型场景：
 
 - **全新空库 + 缺失 `schemaVersion`（0）**：按序执行 001..latest，每个成功后写回版本，最终 `schemaVersion=latest`。
-- **升级场景**：数据库与配置版本均为 `N`（如 9），新程序 `latest=11` → 只按顺序执行版本号大于 N 的 `010`、`011` 并写回 `11`，不重跑 001..009。
-- **旧库兼容**：旧库已有 `schema_migrations`（如 1..11）但旧 `config.json` 没有 `schemaVersion` → 自动对齐为已应用最大版本并写回，不重跑旧迁移。
+- **升级场景**：数据库与配置版本均为 `N`（如 9），新程序 `latest=12` → 只按顺序执行版本号大于 N 的 `010`、`011`、`012` 并写回 `12`，不重跑 001..009。
+- **旧库兼容**：旧库已有 `schema_migrations`（如 1..12）但旧 `config.json` 没有 `schemaVersion` → 自动对齐为已应用最大版本并写回，不重跑旧迁移。
 - **失败处理**：某个迁移失败时该迁移事务整体回滚、不写入 `schema_migrations`，`config.json` 版本只停留在**已成功提交的前序最大版本**（不会前进到失败版本及之后）；修复后重启从该版本继续。若迁移事务已提交但写回 `config.json` 失败，同样中止启动，下次启动会按数据库已应用版本对齐而不是重复执行。
 - **多实例并发**：沿用 SQLite 单写者、事务、WAL 与 `busy_timeout`；单副本/Recreate 部署语义不变。
 
 ### 8.2 新增 SQL 迁移约定
 
-1. 在 `internal/store/migrations/` 新增文件，命名为 `NNN_说明.sql`（三位及以上递增序号 + 下划线，例如 `012_form_uploads.sql`），版本号必须唯一且递增。
+1. 在 `internal/store/migrations/` 新增文件，命名为 `NNN_说明.sql`（三位及以上递增序号 + 下划线，例如 `013_form_uploads.sql`），版本号必须唯一且递增。
 2. 不要修改已经发布/执行过的历史迁移文件；新变更只追加新文件。`latest` 会自动随最大编号变化，无需改代码或配置默认值。
 3. 迁移 SQL 在事务中执行；避免包含 SQLite 不支持事务的语句（如 `VACUUM`/`PRAGMA journal_mode` 等），并尽量使用 `IF NOT EXISTS` 等安全写法。需要回填数据时注意旧数据兼容。
 4. 升级已有实例时只需替换程序并重启：启动按 `config.schemaVersion` 与 `latest` 差执行新脚本并同步写回版本号。手动改高 `config.json` 的 `schemaVersion` 会导致配置版本高于数据库而拒绝启动，请勿手工跳过迁移。
@@ -307,6 +309,6 @@ Cache-Control: no-store
 - `internal/config`：主密钥不再必填环境变量、配置文件 `masterKey`/`masterKeyPrevious`/`schemaVersion` 解析、配置已有主密钥优先于环境变量、配置缺失时环境变量生效、非法值拒绝、`AsMap` 不泄漏密钥、配置文件原子写回保留其它字段/权限 0600/未变更跳过写入、初始超管与环境变量校验、`adminPath` 校验。
 - `internal/bootstrap`：主密钥缺失自动生成 32 字节 base64 并写回 `config.json`（保留其它字段/权限/日志不打印密钥/重启复用）、已有主密钥复用、配置已有 key 且环境变量不同时忽略环境变量并打印不含明文的 warning 且不改写配置字节、config 缺失时采用环境变量并写回配置/旧密钥、`COB_SHORT_LINK_RESET_CONFIG` 保留主密钥/旧密钥/schemaVersion、写回失败阻止启动、重启后加密数据仍可解密及替换配置密钥安全失败。
 - `internal/auth`：初始超管环境变量必填、首次创建、已有管理员不重置密码但变量仍必填。
-- `internal/store`：版本驱动迁移（全新库 0..latest、旧库对齐不重跑、schemaVersion=9 仅执行 010/011、版本相等幂等、配置高于数据库/latest 与数据库高于 latest 报错、迁移失败回滚且配置版本不前进、写回配置失败中止）；008~011 明文旧库启动升级后所有加密列为 `enc:v1` 密文、文件与 WAL 字节不含测试明文标记、搜索/版本恢复可用、重复启动幂等不二次加密、旧密钥轮换与清理、损坏密文/错误密钥/AAD 搬移拒绝启动且不覆盖、缺失主密钥拒绝打开、旧明文兼容读取。
+- `internal/store`：版本驱动迁移（全新库 0..latest、旧库对齐不重跑、schemaVersion=9 仅执行 010/011/012、版本相等幂等、配置高于数据库/latest 与数据库高于 latest 报错、迁移失败回滚且配置版本不前进、写回配置失败中止）；011→012 升级保留旧提交默认未删除/来源 public/无日志且日志表创建成功；008~012 明文旧库（含提交操作日志明文）启动升级后所有加密列为 `enc:v1` 密文、文件与 WAL 字节不含测试明文标记、搜索/版本恢复/日志读取可用、重复启动幂等不二次加密、旧密钥轮换与清理、损坏密文/错误密钥/AAD 搬移拒绝启动且不覆盖、缺失主密钥拒绝打开、旧明文兼容读取。
 - `internal/apicrypt`：Go/WebCrypto 固定 P-256 ECDH 与 HKDF-SHA256 向量逐字节一致、AES-256-GCM 往返/篡改/AAD 错误/错误密钥/nonce 错误失败、GET/PUT 握手、响应加密头与密文、业务错误加密、重放/过期/篡改/keyId 不匹配错误码、requestId 缓存过期清理。
 - `internal/httpapi`：加密落库后模板/表单/提交关键字搜索、XLSX 导出、密码校验、通知配置、全局配置与解密读取正常；`GET /api/v1/crypto/params` 匿名只读 `no-store`；三个 settings 接口明文请求返回 `crypto_required`；加密客户端覆盖原权限矩阵（401/403 加密返回）/掩码/校验清除语义且 wire 无明文敏感字段；重放/过期/篡改/旧 keyId 返回明确错误码；原有全部 Go 测试、gofmt、go vet、govulncheck、权限检查与前端构建保持通过。

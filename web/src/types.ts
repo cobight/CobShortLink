@@ -314,10 +314,36 @@ export interface FormSubmission {
   revision: number
   ip?: string
   ua?: string
+  source?: 'public' | 'manual' | string
+  createdBy?: number
+  createdByName?: string
+  deletedAt?: number
+  deletedBy?: number
+  deletedByName?: string
   locationVerification?: FormLocationVerification | null
   notification?: FormNotificationDelivery | null
   createdAt: number
   updatedAt: number
+}
+
+export interface FormSubmissionLogChange {
+  field: string
+  label?: string
+  before?: string
+  after?: string
+}
+
+export interface FormSubmissionLog {
+  id: number
+  formId: number
+  submissionId: number
+  action: 'create' | 'update' | 'delete' | 'restore' | string
+  actorType: 'admin' | 'public' | string
+  actorId?: number
+  actorName: string
+  summary?: string
+  detail?: Record<string, any>
+  createdAt: number
 }
 
 export interface AmapSettingsView {

@@ -3,11 +3,13 @@ import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError, download } from '@/api'
-import { formApi } from '@/api/forms'
+import { formApi, type SubmissionStatusFilter } from '@/api/forms'
 import type { FormItem, FormSchemaRule, FormSubmission } from '@/types'
 import { useAuthStore } from '@/stores/auth'
 import { errorText, formatUnixTime } from '@/utils/format'
 import { fieldLabel, formatSubmissionValue, schemaRules } from '@/utils/form'
+import ManualSubmissionDialog from '@/components/ManualSubmissionDialog.vue'
+import SubmissionLogDrawer from '@/components/SubmissionLogDrawer.vue'
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -25,14 +27,33 @@ const page = ref(1)
 const pageSize = ref(20)
 const loading = ref(false)
 const busy = ref(false)
+const actionBusyId = ref<number | null>(null)
 const exporting = ref(false)
 const retryBusy = ref(false)
-const filters = reactive({ keyword: '' })
+const filters = reactive<{ keyword: string; status: SubmissionStatusFilter }>({
+  keyword: '',
+  status: 'active',
+})
+const range = ref<[Date, Date] | null>(null)
+
+const manualOpen = ref(false)
+const logOpen = ref(false)
+const logSubmission = ref<FormSubmission | null>(null)
+const logDrawerRef = ref<InstanceType<typeof SubmissionLogDrawer> | null>(null)
 
 const detailOpen = ref(false)
 const detailLoading = ref(false)
 const detail = ref<FormSubmission | null>(null)
 const detailError = ref('')
+
+// 手动录入与恢复强制要求当前用户是表单创建者（后端仍会再次校验）。
+const isFormCreator = computed(() => {
+  const uid = auth.user?.id
+  const ownerId = formDetail.value?.createdBy
+  return typeof uid === 'number' && typeof ownerId === 'number' && uid === ownerId
+})
+const canManualCreate = computed(() => isFormCreator.value && canWrite.value)
+const canRestore = computed(() => isFormCreator.value && canWrite.value)
 
 // tableColumns 优先按首条提交快照的 schema 生成动态列；
 // 没有提交时退回表单当前 schema，若仍无规则则按提交数据字段兜底。
@@ -53,6 +74,18 @@ function columnLabel(column: FormSchemaRule) {
 function rowValue(row: FormSubmission, column: FormSchemaRule) {
   const rule = schemaRules(row.schema).find((item) => item.field === column.field) || column
   return formatSubmissionValue(rule, row.data?.[column.field])
+}
+
+function isDeleted(row?: FormSubmission | null): boolean {
+  return !!row && typeof row.deletedAt === 'number' && row.deletedAt > 0
+}
+
+function sourceLabel(row?: FormSubmission | null): string {
+  return row?.source === 'manual' ? '手动录入' : '公开填写'
+}
+
+function rowClassName({ row }: { row: FormSubmission }) {
+  return isDeleted(row) ? 'row-deleted' : ''
 }
 
 const detailEntries = computed(() => {
@@ -81,6 +114,20 @@ const detailEntries = computed(() => {
   return entries
 })
 
+function buildQuery(): Record<string, unknown> {
+  const query: Record<string, unknown> = {
+    keyword: filters.keyword.trim(),
+    status: filters.status,
+    page: page.value,
+    pageSize: pageSize.value,
+  }
+  if (range.value?.[0]) query.from = Math.floor(range.value[0].getTime() / 1000)
+  if (range.value?.[1]) {
+    query.to = Math.floor(new Date(range.value[1]).setHours(23, 59, 59, 999) / 1000)
+  }
+  return query
+}
+
 async function load() {
   if (!Number.isFinite(formId.value) || formId.value <= 0) {
     ElMessage.error('表单 ID 不合法')
@@ -88,11 +135,7 @@ async function load() {
   }
   loading.value = true
   try {
-    const res = await formApi.listSubmissions(formId.value, {
-      keyword: filters.keyword.trim(),
-      page: page.value,
-      pageSize: pageSize.value,
-    })
+    const res = await formApi.listSubmissions(formId.value, buildQuery() as any)
     items.value = res.items
     total.value = res.total
   } catch (e) {
@@ -119,6 +162,8 @@ function search() {
 
 function reset() {
   filters.keyword = ''
+  filters.status = 'active'
+  range.value = null
   search()
 }
 
@@ -131,7 +176,7 @@ async function exportXLSX() {
   if (exporting.value || !Number.isFinite(formId.value) || formId.value <= 0) return
   exporting.value = true
   try {
-    await download(formApi.exportSubmissionsPath(formId.value))
+    await download(formApi.exportSubmissionsPath(formId.value, filters.status))
   } catch (e) {
     ElMessage.error(e instanceof ApiError ? e.message : errorText(e, '导出提交记录失败'))
   } finally {
@@ -174,7 +219,7 @@ async function openDetail(row: FormSubmission) {
     const res = await formApi.getSubmission(formId.value, row.id)
     detail.value = { ...res.submission, notification: res.notification ?? null }
   } catch (e) {
-    detailError.value = errorText(e, '读取提交详情失败')
+    detailError.value = e instanceof ApiError ? e.message : errorText(e, '读取提交详情失败')
   } finally {
     detailLoading.value = false
   }
@@ -207,16 +252,23 @@ async function remove(row: FormSubmission) {
   if (busy.value) return
   busy.value = true
   try {
-    await ElMessageBox.confirm(`确定删除提交记录 #${row.id} 吗？此操作不可恢复。`, '删除提交记录', {
-      type: 'warning',
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-    })
+    await ElMessageBox.confirm(
+      `确定删除提交记录 #${row.id} 吗？记录将逻辑删除并保留操作日志，可在「已删除」筛选中由表单创建者恢复。`,
+      '删除提交记录',
+      {
+        type: 'warning',
+        confirmButtonText: '删除',
+        cancelButtonText: '取消',
+      },
+    )
     await formApi.deleteSubmission(formId.value, row.id)
     ElMessage.success('提交记录已删除')
     if (detail.value?.id === row.id) detailOpen.value = false
     if (items.value.length === 1 && page.value > 1) page.value -= 1
-    load()
+    await load()
+    if (logOpen.value && logSubmission.value?.id === row.id) {
+      await logDrawerRef.value?.reload()
+    }
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') {
       ElMessage.error(e instanceof ApiError ? e.message : errorText(e, '删除提交记录失败'))
@@ -226,11 +278,62 @@ async function remove(row: FormSubmission) {
   }
 }
 
+async function restore(row: FormSubmission) {
+  if (actionBusyId.value !== null || !canRestore.value) return
+  actionBusyId.value = row.id
+  try {
+    await ElMessageBox.confirm(
+      `确定恢复提交记录 #${row.id} 吗？恢复后公开接口将按原编辑凭证与表单规则恢复可用。`,
+      '恢复提交记录',
+      {
+        type: 'info',
+        confirmButtonText: '恢复',
+        cancelButtonText: '取消',
+      },
+    )
+    const res = await formApi.restoreSubmission(formId.value, row.id)
+    ElMessage.success('提交记录已恢复')
+    if (detail.value?.id === row.id) detail.value = { ...detail.value, ...res.submission }
+    if (items.value.length === 1 && page.value > 1 && filters.status === 'deleted') {
+      page.value -= 1
+    }
+    await load()
+    if (logOpen.value && logSubmission.value?.id === row.id) {
+      await logDrawerRef.value?.reload()
+    }
+  } catch (e) {
+    if (e !== 'cancel' && e !== 'close') {
+      ElMessage.error(e instanceof ApiError ? e.message : errorText(e, '恢复提交记录失败'))
+    }
+  } finally {
+    actionBusyId.value = null
+  }
+}
+
+function openManual() {
+  if (!canManualCreate.value) return
+  manualOpen.value = true
+}
+
+async function onManualCreated(_submission: FormSubmission) {
+  // 新记录为正常状态，切回正常筛选并回到第一页以便立即看到。
+  filters.status = 'active'
+  page.value = 1
+  await load()
+}
+
+function openLogs(row: FormSubmission) {
+  logSubmission.value = row
+  logOpen.value = true
+}
+
 watch(
   () => route.params.id,
   () => {
     page.value = 1
     formDetail.value = null
+    logOpen.value = false
+    logSubmission.value = null
     load()
     loadForm()
   },
@@ -248,10 +351,21 @@ onMounted(() => {
       <div>
         <h1 class="page-title">提交记录</h1>
         <p class="page-subtitle">
-          {{ formDetail ? `表单「${formDetail.name}」` : `表单 #${route.params.id}` }} 的公开提交记录；表头与详情按提交时的字段快照展示，修改或删除前请核对记录内容。
+          {{ formDetail ? `表单「${formDetail.name}」` : `表单 #${route.params.id}` }} 的提交记录；支持手动录入、逻辑删除/恢复与操作日志，表头与详情按提交时的字段快照展示。
         </p>
       </div>
-      <el-button @click="goBack">返回</el-button>
+      <div class="header-actions">
+        <el-button
+          v-if="canManualCreate"
+          type="primary"
+          data-testid="manual-entry"
+          @click="openManual"
+        >
+          <el-icon><Plus /></el-icon>
+          手动录入
+        </el-button>
+        <el-button @click="goBack">返回</el-button>
+      </div>
     </div>
 
     <div class="card">
@@ -260,9 +374,29 @@ onMounted(() => {
           v-model="filters.keyword"
           placeholder="搜索提交内容"
           clearable
+          data-testid="submission-keyword"
           @keyup.enter="search"
         />
-        <el-button type="primary" @click="search">
+        <el-select
+          v-model="filters.status"
+          data-testid="submission-status-filter"
+          aria-label="记录状态筛选"
+          @change="search"
+        >
+          <el-option label="正常记录" value="active" />
+          <el-option label="已删除" value="deleted" />
+          <el-option label="全部记录" value="all" />
+        </el-select>
+        <el-date-picker
+          v-model="range"
+          type="daterange"
+          start-placeholder="提交开始日期"
+          end-placeholder="提交结束日期"
+          style="width: 250px"
+          data-testid="submission-date-range"
+          @change="search"
+        />
+        <el-button type="primary" data-testid="submission-search" @click="search">
           <el-icon><Search /></el-icon>
           搜索
         </el-button>
@@ -278,8 +412,42 @@ onMounted(() => {
         </el-button>
       </div>
 
-      <el-table v-loading="loading" :data="items" stripe empty-text="还没有提交记录">
+      <el-table
+        v-loading="loading"
+        :data="items"
+        stripe
+        :row-class-name="rowClassName"
+        empty-text="还没有提交记录"
+      >
         <el-table-column label="记录 ID" width="96" prop="id" />
+        <el-table-column label="来源" width="120">
+          <template #default="{ row }">
+            <el-tag
+              size="small"
+              :type="row.source === 'manual' ? 'warning' : 'info'"
+              effect="plain"
+            >
+              {{ sourceLabel(row) }}
+            </el-tag>
+            <div v-if="row.source === 'manual' && row.createdByName" class="cell-meta muted">
+              录入人：{{ row.createdByName }}
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column label="状态" width="190">
+          <template #default="{ row }">
+            <template v-if="isDeleted(row)">
+              <el-tag size="small" type="danger" effect="light" data-testid="deleted-tag">
+                已删除
+              </el-tag>
+              <div class="cell-meta deleted-meta">
+                <div v-if="row.deletedByName">删除人：{{ row.deletedByName }}</div>
+                <div>删除时间：{{ formatUnixTime(row.deletedAt) }}</div>
+              </div>
+            </template>
+            <el-tag v-else size="small" type="success" effect="plain">正常</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column
           v-for="col in tableColumns"
           :key="col.field"
@@ -304,13 +472,45 @@ onMounted(() => {
         <el-table-column label="更新时间" width="166">
           <template #default="{ row }">{{ formatUnixTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="140" fixed="right">
+        <el-table-column label="操作" width="230" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
               <el-button size="small" text @click="openDetail(row)">查看</el-button>
-              <el-button v-if="canDelete" size="small" text type="danger" :disabled="busy" @click="remove(row)">
-                删除
+              <el-button
+                v-if="canSubmissionRead"
+                size="small"
+                text
+                data-testid="submission-logs-btn"
+                @click="openLogs(row)"
+              >
+                操作日志
               </el-button>
+              <template v-if="isDeleted(row)">
+                <el-button
+                  v-if="canRestore"
+                  size="small"
+                  text
+                  type="primary"
+                  :loading="actionBusyId === row.id"
+                  data-testid="restore-submission"
+                  @click="restore(row)"
+                >
+                  恢复
+                </el-button>
+              </template>
+              <template v-else>
+                <el-button
+                  v-if="canDelete"
+                  size="small"
+                  text
+                  type="danger"
+                  :disabled="busy"
+                  data-testid="delete-submission"
+                  @click="remove(row)"
+                >
+                  删除
+                </el-button>
+              </template>
             </div>
           </template>
         </el-table-column>
@@ -330,19 +530,38 @@ onMounted(() => {
       </div>
     </div>
 
-    <el-dialog v-model="detailOpen" title="提交详情" width="760px">
+    <el-dialog v-model="detailOpen" title="提交详情" width="min(800px, 94vw)">
       <div v-loading="detailLoading">
         <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon />
         <template v-else-if="detail">
+          <el-alert
+            v-if="isDeleted(detail)"
+            title="该提交记录已逻辑删除，公开接口不可访问；表单创建者可在「已删除」筛选中恢复。"
+            type="error"
+            :closable="false"
+            show-icon
+            class="deleted-alert"
+            data-testid="detail-deleted-alert"
+          />
           <el-descriptions :column="2" border size="small">
             <el-descriptions-item label="记录 ID">{{ detail.id }}</el-descriptions-item>
             <el-descriptions-item label="表单版本">v{{ detail.formVersion }}</el-descriptions-item>
             <el-descriptions-item label="修订">{{ detail.revision }}</el-descriptions-item>
+            <el-descriptions-item label="来源">{{ sourceLabel(detail) }}</el-descriptions-item>
+            <el-descriptions-item label="录入人">
+              {{ detail.createdByName || '—' }}
+            </el-descriptions-item>
             <el-descriptions-item label="来源 IP">
               <span class="mono">{{ detail.ip || '—' }}</span>
             </el-descriptions-item>
             <el-descriptions-item label="提交时间">{{ formatUnixTime(detail.createdAt) }}</el-descriptions-item>
             <el-descriptions-item label="更新时间">{{ formatUnixTime(detail.updatedAt) }}</el-descriptions-item>
+            <el-descriptions-item v-if="isDeleted(detail)" label="删除信息" :span="2">
+              <el-tag size="small" type="danger" effect="light">已删除</el-tag>
+              <span class="deleted-detail-text">
+                删除人：{{ detail.deletedByName || '—' }} · 删除时间：{{ formatUnixTime(detail.deletedAt) }}
+              </span>
+            </el-descriptions-item>
             <el-descriptions-item label="User-Agent" :span="2">
               <span style="word-break: break-all">{{ detail.ua || '—' }}</span>
             </el-descriptions-item>
@@ -386,7 +605,7 @@ onMounted(() => {
             </div>
           </div>
           <div v-else class="notification-empty muted" data-testid="notification-empty">
-            该提交未触发企业微信通知（未启用通知或历史提交）。仅新增提交会触发通知，修改提交不会重复发送。
+            该提交未触发企业微信通知（未启用通知、手动录入未勾选或历史提交）。仅新增提交可触发通知，修改提交不会重复发送。
           </div>
           <div class="muted" style="margin: 16px 0 8px; font-size: 12px">位置范围验证</div>
           <div v-if="detail.locationVerification" class="location-verification-card" data-testid="submission-location-verification">
@@ -421,10 +640,49 @@ onMounted(() => {
         <el-button @click="detailOpen = false">关闭</el-button>
       </template>
     </el-dialog>
+
+    <ManualSubmissionDialog v-model="manualOpen" :form="formDetail" @created="onManualCreated" />
+    <SubmissionLogDrawer
+      ref="logDrawerRef"
+      v-model="logOpen"
+      :form-id="formId"
+      :submission-id="logSubmission?.id ?? null"
+      :title="logSubmission ? `操作日志 · 记录 #${logSubmission.id}` : '操作日志'"
+    />
   </div>
 </template>
 
 <style scoped>
+.header-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cell-meta {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.deleted-meta {
+  color: #b91c1c;
+}
+
+.deleted-alert {
+  margin-bottom: 12px;
+}
+
+.deleted-detail-text {
+  margin-left: 8px;
+  font-size: 12px;
+}
+
+:deep(.row-deleted) {
+  --el-table-tr-bg-color: #fff7f7;
+}
+
 .notification-status-card {
   padding: 10px 12px;
   border: 1px solid var(--hb-border);
@@ -458,6 +716,7 @@ onMounted(() => {
   border-radius: 8px;
   background: var(--el-fill-color-blank);
 }
+
 .notification-empty {
   padding: 10px 12px;
   border: 1px dashed var(--hb-border);
@@ -480,5 +739,13 @@ onMounted(() => {
   line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-all;
+}
+
+@media (max-width: 720px) {
+  .filter-bar .el-input,
+  .filter-bar .el-select,
+  .filter-bar :deep(.el-date-editor) {
+    width: 100% !important;
+  }
 }
 </style>

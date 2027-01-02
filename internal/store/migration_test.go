@@ -124,10 +124,11 @@ func TestMigrationEmptyDatabase(t *testing.T) {
 		}
 	}
 	if versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" ||
-		versions[10] != "010_form_template_versions.sql" || versions[11] != "011_global_settings_geofence.sql" {
-		t.Fatalf("008/009/010/011 迁移未记录: %v", versions)
+		versions[10] != "010_form_template_versions.sql" || versions[11] != "011_global_settings_geofence.sql" ||
+		versions[12] != "012_form_submission_lifecycle.sql" {
+		t.Fatalf("008~012 迁移未记录: %v", versions)
 	}
-	for _, table := range []string{"form_templates", "form_template_versions", "forms", "form_submissions", "form_notifications", "form_notification_deliveries", "app_settings", "roles", "links", "media"} {
+	for _, table := range []string{"form_templates", "form_template_versions", "forms", "form_submissions", "form_submission_logs", "form_notifications", "form_notification_deliveries", "app_settings", "roles", "links", "media"} {
 		if !tableExists(t, st.DB(), table) {
 			t.Fatalf("缺少表 %s", table)
 		}
@@ -227,7 +228,8 @@ func TestMigrationUpgradesLegacyVersionTable(t *testing.T) {
 		t.Fatalf("版本数=%d 期望=%d: %v", len(versions), len(migrations), versions)
 	}
 	if versions[1] != "001_rbac.sql" || versions[7] != "007_user_media.sql" || versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" ||
-		versions[10] != "010_form_template_versions.sql" || versions[11] != "011_global_settings_geofence.sql" {
+		versions[10] != "010_form_template_versions.sql" || versions[11] != "011_global_settings_geofence.sql" ||
+		versions[12] != "012_form_submission_lifecycle.sql" {
 		t.Fatalf("版本记录不符合预期: %v", versions)
 	}
 	if !tableExists(t, st.DB(), "forms") || !tableExists(t, st.DB(), "form_notifications") || !tableExists(t, st.DB(), "form_template_versions") || !tableExists(t, st.DB(), "app_settings") {
@@ -293,8 +295,9 @@ func TestMigrationBaselinesExistingSchemaWithoutVersionTable(t *testing.T) {
 	}
 	defer st.Close()
 	versions := queryVersions(t, st.DB())
-	if len(versions) != 11 || versions[1] != "001_rbac.sql" || versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" ||
-		versions[10] != "010_form_template_versions.sql" || versions[11] != "011_global_settings_geofence.sql" {
+	if len(versions) != 12 || versions[1] != "001_rbac.sql" || versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" ||
+		versions[10] != "010_form_template_versions.sql" || versions[11] != "011_global_settings_geofence.sql" ||
+		versions[12] != "012_form_submission_lifecycle.sql" {
 		t.Fatalf("版本记录不完整: %v", versions)
 	}
 	var host string
@@ -545,6 +548,73 @@ func TestMigrationUpgradesV10ToV11GlobalSettingsAndGeofence(t *testing.T) {
 	customRole, _ := opened.GetRoleByCode(context.Background(), "custom")
 	if containsString(customRole.Permissions, "settings:write") {
 		t.Fatalf("自定义角色不应被修改: %v", customRole.Permissions)
+	}
+}
+
+// TestMigrationUpgradesV11ToV12SubmissionLifecycle 验证从 011 升级到 012：
+// 旧提交记录默认未删除、来源 public、创建人/删除人为空，且无补写操作日志；日志表与索引创建成功。
+func TestMigrationUpgradesV11ToV12SubmissionLifecycle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "upgrade-v11.db")
+	raw := openRawDB(t, path)
+	all, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := make([]migration, 0, 11)
+	for _, m := range all {
+		if m.Version <= 11 {
+			prefix = append(prefix, m)
+		}
+	}
+	if len(prefix) != 11 {
+		t.Fatalf("1~11 迁移数量=%d", len(prefix))
+	}
+	st := &Store{db: raw}
+	if err := st.applyMigrations(context.Background(), prefix); err != nil {
+		t.Fatalf("应用 1~11 迁移失败: %v", err)
+	}
+	if _, err := raw.Exec(`INSERT INTO forms(name, description, public_id, fields_json, version, status, password_hash, password_version, allow_edit, created_at, updated_at)
+		VALUES('旧表单', '', 'oldpublic12345678', '{"version":1,"rules":[],"settings":{}}', 1, 1, '', 1, 1, 1700000000, 1700000000)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO form_submissions(form_id, form_version, schema_json, data_json, edit_token_hash, revision, ip, ua, created_at, updated_at)
+		VALUES(1, 1, '{"version":1,"rules":[],"settings":{}}', '{"name":"旧提交"}', 'hash', 1, '1.1.1.1', 'ua', 1700000001, 1700000001)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	opened, err := Open(path)
+	if err != nil {
+		t.Fatalf("升级到 012 失败: %v", err)
+	}
+	defer opened.Close()
+	versions := queryVersions(t, opened.DB())
+	if versions[12] != "012_form_submission_lifecycle.sql" {
+		t.Fatalf("012 迁移未记录: %v", versions)
+	}
+	if !tableExists(t, opened.DB(), "form_submission_logs") {
+		t.Fatal("缺少 form_submission_logs 表")
+	}
+	ctx := context.Background()
+	subs, total, err := opened.ListFormSubmissions(ctx, FormSubmissionFilter{FormID: 1})
+	if err != nil || total != 1 || len(subs) != 1 {
+		t.Fatalf("旧提交默认列表查询异常: total=%d err=%v", total, err)
+	}
+	old := subs[0]
+	if old.DeletedAt != 0 || old.DeletedBy != nil || old.Source != model.FormSubmissionSourcePublic ||
+		old.CreatedBy != nil || old.Data["name"] != "旧提交" {
+		t.Fatalf("旧提交默认字段异常: %+v", old)
+	}
+	logs, err := opened.ListFormSubmissionLogs(ctx, 1, old.ID)
+	if err != nil || len(logs) != 0 {
+		t.Fatalf("旧提交不应自动补写日志: %+v err=%v", logs, err)
+	}
+	// 升级后可按 deleted 状态筛选与恢复状态机正常工作。
+	restored, err := opened.RestoreFormSubmission(ctx, 1, old.ID, nil)
+	if err == nil || model.ErrorCode(err) != "conflict" || restored != nil {
+		t.Fatalf("未删除旧记录恢复应返回 conflict: %+v err=%v", restored, err)
 	}
 }
 

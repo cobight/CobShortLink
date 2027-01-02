@@ -133,13 +133,37 @@ func ExportSubmissionsFileName(formName string, now time.Time) string {
 	return fmt.Sprintf("%s-提交记录-%s.xlsx", name, now.In(exportLocation).Format("20060102-150405"))
 }
 
-// BuildSubmissionsWorkbook 使用 excelize StreamWriter 构建全部提交记录的 XLSX 工作簿。
+// NormalizeSubmissionStatus 规范化提交记录状态筛选参数。
+// 空值默认 active；仅接受 active/deleted/all，其它值返回参数错误。
+func NormalizeSubmissionStatus(raw string) (string, error) {
+	status := strings.ToLower(strings.TrimSpace(raw))
+	switch status {
+	case "", "active":
+		return "active", nil
+	case "deleted", "all":
+		return status, nil
+	default:
+		return "", invalidf("status 仅支持 active、deleted 或 all")
+	}
+}
+
+// BuildSubmissionsWorkbook 使用 excelize StreamWriter 构建默认（正常记录）提交记录的 XLSX 工作簿。
 func (s *Service) BuildSubmissionsWorkbook(ctx context.Context, formID int64, now time.Time) (*excelize.File, string, error) {
+	return s.BuildSubmissionsWorkbookWithStatus(ctx, formID, "active", now)
+}
+
+// BuildSubmissionsWorkbookWithStatus 按状态筛选构建提交记录 XLSX 工作簿。
+// 默认仅导出正常记录，支持 deleted（仅已删除）与 all（全部记录）。
+func (s *Service) BuildSubmissionsWorkbookWithStatus(ctx context.Context, formID int64, status string, now time.Time) (*excelize.File, string, error) {
+	normalizedStatus, err := NormalizeSubmissionStatus(status)
+	if err != nil {
+		return nil, "", err
+	}
 	form, err := s.Store.GetForm(ctx, formID)
 	if err != nil {
 		return nil, "", err
 	}
-	submissions, err := s.Store.ListAllFormSubmissions(ctx, formID)
+	submissions, err := s.Store.ListFormSubmissionsByStatus(ctx, formID, normalizedStatus)
 	if err != nil {
 		return nil, "", err
 	}

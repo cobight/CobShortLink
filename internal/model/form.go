@@ -170,6 +170,23 @@ type FormNotificationDelivery struct {
 	UpdatedAt    int64  `json:"updatedAt"`
 }
 
+// 提交记录来源常量。
+const (
+	FormSubmissionSourcePublic = "public"
+	FormSubmissionSourceManual = "manual"
+)
+
+// 提交操作日志动作与操作者类型常量。
+const (
+	FormSubmissionLogActionCreate  = "create"
+	FormSubmissionLogActionUpdate  = "update"
+	FormSubmissionLogActionDelete  = "delete"
+	FormSubmissionLogActionRestore = "restore"
+
+	FormSubmissionLogActorAdmin  = "admin"
+	FormSubmissionLogActorPublic = "public"
+)
+
 // FormSubmission 是表单的一次提交记录。Schema 保存提交时的字段结构快照，
 // Data 为字段 key 到提交值的映射；EditTokenHash 仅内部使用，不通过 JSON 暴露。
 type FormSubmission struct {
@@ -184,6 +201,30 @@ type FormSubmission struct {
 	UA            string         `json:"ua,omitempty"`
 	// LocationVerification 必填位置门禁通过后的审计信息；无位置门禁的表单可为空。
 	LocationVerification *LocationVerification `json:"locationVerification,omitempty"`
-	CreatedAt            int64                 `json:"createdAt"`
-	UpdatedAt            int64                 `json:"updatedAt"`
+	// Source 为提交来源（public 公开填写 / manual 管理员手动录入）。
+	Source string `json:"source"`
+	// CreatedBy 仅手动录入时记录创建管理员 ID；CreatedByName 为展示名（展示名缺失时回退用户名）。
+	CreatedBy     *int64 `json:"createdBy,omitempty"`
+	CreatedByName string `json:"createdByName,omitempty"`
+	// DeletedAt 为逻辑删除时间戳，0 表示未删除；DeletedBy 记录删除管理员。
+	DeletedAt     int64  `json:"deletedAt"`
+	DeletedBy     *int64 `json:"deletedBy,omitempty"`
+	DeletedByName string `json:"deletedByName,omitempty"`
+	CreatedAt     int64  `json:"createdAt"`
+	UpdatedAt     int64  `json:"updatedAt"`
+}
+
+// FormSubmissionLog 是提交记录的操作日志。actor_name/summary/detail_json 在存储层加密。
+// Detail 保存字段变更明细等结构；旧数据无日志时列表返回空数组。
+type FormSubmissionLog struct {
+	ID           int64          `json:"id"`
+	FormID       int64          `json:"formId"`
+	SubmissionID int64          `json:"submissionId"`
+	Action       string         `json:"action"`
+	ActorType    string         `json:"actorType"`
+	ActorID      *int64         `json:"actorId,omitempty"`
+	ActorName    string         `json:"actorName"`
+	Summary      string         `json:"summary,omitempty"`
+	Detail       map[string]any `json:"detail,omitempty"`
+	CreatedAt    int64          `json:"createdAt"`
 }

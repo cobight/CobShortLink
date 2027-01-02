@@ -36,10 +36,13 @@ function looseScalarEqual(a: any, b: any): boolean {
   return String(a) === String(b)
 }
 
-function ruleOptions(rule: FormSchemaRule): FormOption[] {
+// formRuleOptions 返回字段规则中的可选项列表（兼容 options 与 props.options/columns）。
+export function formRuleOptions(rule: FormSchemaRule): FormOption[] {
   const options = rule.options || (rule.props && (rule.props.options || rule.props.columns))
   return Array.isArray(options) ? options.filter((item: any) => item && typeof item === 'object') : []
 }
+
+const ruleOptions = formRuleOptions
 
 function findOption(rule: FormSchemaRule, value: any): FormOption | undefined {
   return ruleOptions(rule).find((option) => looseScalarEqual(option.value, value))

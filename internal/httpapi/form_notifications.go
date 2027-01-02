@@ -99,7 +99,12 @@ func (a *API) exportFormSubmissionsXLSX(w http.ResponseWriter, r *http.Request) 
 		writeError(w, err)
 		return
 	}
-	file, fileName, err := a.Forms.BuildSubmissionsWorkbook(r.Context(), id, time.Now())
+	status, err := form.NormalizeSubmissionStatus(r.URL.Query().Get("status"))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	file, fileName, err := a.Forms.BuildSubmissionsWorkbookWithStatus(r.Context(), id, status, time.Now())
 	if err != nil {
 		writeError(w, err)
 		return

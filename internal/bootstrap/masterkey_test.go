@@ -431,8 +431,8 @@ func TestMasterKeyPersistsAcrossRestartAndWrongKeyFailsSafely(t *testing.T) {
 	if restarted.MasterKey != cfg.MasterKey || restarted.MasterKeyFromEnv {
 		t.Fatal("重启后应以 config.json 主密钥为准，忽略环境变量")
 	}
-	if restarted.SchemaVersion != 11 {
-		t.Fatalf("首次启动后 config.json schemaVersion 应更新为 11，实际 %d", restarted.SchemaVersion)
+	if restarted.SchemaVersion != 12 {
+		t.Fatalf("首次启动后 config.json schemaVersion 应更新为 12，实际 %d", restarted.SchemaVersion)
 	}
 	restartLog, restartBuf := captureLogger()
 	if err := Ensure(restarted, restartLog); err != nil {

@@ -189,16 +189,16 @@ func TestVersionedMigrationsUpgradeFromV9(t *testing.T) {
 		t.Fatalf("从 schemaVersion=9 升级失败: %v", err)
 	}
 	defer st.Close()
-	if persisted != 11 {
-		t.Fatalf("升级后版本=%d，期望 11", persisted)
+	if persisted != 12 {
+		t.Fatalf("升级后版本=%d，期望 12", persisted)
 	}
-	if len(updates) != 2 {
-		t.Fatalf("应只执行 010、011 两次迁移，实际 %+v", updates)
+	if len(updates) != 3 {
+		t.Fatalf("应只执行 010、011、012 三次迁移，实际 %+v", updates)
 	}
 	for i, want := range []struct {
 		version int
 		name    string
-	}{{10, "010_form_template_versions.sql"}, {11, "011_global_settings_geofence.sql"}} {
+	}{{10, "010_form_template_versions.sql"}, {11, "011_global_settings_geofence.sql"}, {12, "012_form_submission_lifecycle.sql"}} {
 		u := updates[i]
 		if u.Reason != "migrated" || u.Version != want.version || u.Migration != want.name {
 			t.Fatalf("第 %d 次升级回调异常: %+v", i, u)

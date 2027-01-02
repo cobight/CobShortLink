@@ -359,8 +359,12 @@ func TestAdminFormPasswordAndSubmissionEndpoints(t *testing.T) {
 	_, rawDetail := e.adminJSON(t, http.MethodGet, "/api/v1/forms/"+itoa64(formID)+"/submissions/"+itoa64(sid1), nil, http.StatusOK)
 	assertNoSecretFields(t, rawDetail, "editTokenHash", "edit_token_hash", "passwordHash", "password_hash", sub1["editToken"].(string))
 	e.adminJSON(t, http.MethodDelete, "/api/v1/forms/"+itoa64(formID)+"/submissions/"+itoa64(sid1), nil, http.StatusOK)
-	e.adminJSON(t, http.MethodGet, "/api/v1/forms/"+itoa64(formID)+"/submissions/"+itoa64(sid1), nil, http.StatusNotFound)
-	e.adminJSON(t, http.MethodDelete, "/api/v1/forms/"+itoa64(formID)+"/submissions/"+itoa64(sid1), nil, http.StatusNotFound)
+	// 逻辑删除后管理端详情仍可查，列表默认不包含已删除记录，重复删除返回冲突。
+	deletedDetail, _ := e.adminJSON(t, http.MethodGet, "/api/v1/forms/"+itoa64(formID)+"/submissions/"+itoa64(sid1), nil, http.StatusOK)
+	if deletedDetail["submission"].(map[string]any)["deletedAt"].(float64) <= 0 {
+		t.Fatalf("逻辑删除后应返回 deletedAt: %v", deletedDetail)
+	}
+	e.adminJSON(t, http.MethodDelete, "/api/v1/forms/"+itoa64(formID)+"/submissions/"+itoa64(sid1), nil, http.StatusConflict)
 	// 删除表单级联删除剩余提交。
 	e.adminJSON(t, http.MethodDelete, "/api/v1/forms/"+itoa64(formID), nil, http.StatusOK)
 	if _, err := e.store.GetFormSubmission(context.Background(), formID, sid2); !model.Is(err, model.ErrNotFound) {

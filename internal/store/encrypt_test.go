@@ -30,6 +30,7 @@ type legacyFixture struct {
 	formID       int64
 	submissionID int64
 	deliveryID   int64
+	logID        int64
 	markers      []string
 }
 
@@ -64,9 +65,12 @@ const (
 	markS3Secret         = "s3-secret-MARKER26"
 	markS3Prefix         = "prefix-marker27"
 	markS3Public         = "https://cdn-marker28.example.com"
+	markLogActor         = "日志操作人MARKER29"
+	markLogSummary       = "日志摘要MARKER30"
+	markLogDetail        = "日志明细MARKER31"
 )
 
-// createLegacyPlaintextDB 构造已执行 001~011 迁移且包含明文敏感数据的旧库。
+// createLegacyPlaintextDB 构造已执行最新迁移且包含明文敏感数据的旧库（含提交操作日志明文）。
 func createLegacyPlaintextDB(t *testing.T, path string) legacyFixture {
 	t.Helper()
 	raw := openRawDB(t, path)
@@ -79,6 +83,7 @@ func createLegacyPlaintextDB(t *testing.T, path string) legacyFixture {
 		markWebhook, markSecret, markLastError,
 		markAmapKey, markAmapCode, markS3Endpoint, markS3Region, markS3Bucket,
 		markS3Access, markS3Secret, markS3Prefix, markS3Public,
+		markLogActor, markLogSummary, markLogDetail,
 	}
 	ctx := context.Background()
 	all, err := loadMigrations()
@@ -154,6 +159,15 @@ func createLegacyPlaintextDB(t *testing.T, path string) legacyFixture {
 		t.Fatal(err)
 	}
 	fx.deliveryID, _ = dres.LastInsertId()
+	lres, err := raw.Exec(`INSERT INTO form_submission_logs
+		(form_id, submission_id, action, actor_type, actor_id, actor_name, summary, detail_json, created_at)
+		VALUES (?, ?, 'create', 'public', NULL, ?, ?, ?, 1700000009)`,
+		fx.formID, fx.submissionID, markLogActor, markLogSummary,
+		`{"changed":[{"field":"name","after":"`+markLogDetail+`"}]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.logID, _ = lres.LastInsertId()
 	if err := raw.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -237,6 +251,9 @@ func TestStartupEncryptsLegacyPlaintextDatabase(t *testing.T) {
 		{"form_notifications", "wecom_webhook_url", "form_id = ?", []any{fx.formID}, []string{markWebhook}},
 		{"form_notifications", "wecom_secret", "form_id = ?", []any{fx.formID}, []string{markSecret}},
 		{"form_notification_deliveries", "last_error", "id = ?", []any{fx.deliveryID}, []string{markLastError}},
+		{"form_submission_logs", "actor_name", "id = ?", []any{fx.logID}, []string{markLogActor}},
+		{"form_submission_logs", "summary", "id = ?", []any{fx.logID}, []string{markLogSummary}},
+		{"form_submission_logs", "detail_json", "id = ?", []any{fx.logID}, []string{markLogDetail}},
 	}
 	for _, c := range checks {
 		raw := rawString(t, st.DB(), "SELECT "+c.column+" FROM "+c.table+" WHERE "+c.where, c.args...)
@@ -293,6 +310,15 @@ func TestStartupEncryptsLegacyPlaintextDatabase(t *testing.T) {
 	delivery, err := st.GetFormNotificationDelivery(ctx, fx.deliveryID)
 	if err != nil || delivery.LastError != markLastError {
 		t.Fatalf("通知发送记录读取异常: %+v err=%v", delivery, err)
+	}
+	logs, err := st.ListFormSubmissionLogs(ctx, fx.formID, fx.submissionID)
+	if err != nil || len(logs) != 1 || logs[0].ActorName != markLogActor ||
+		logs[0].Summary != markLogSummary || !strings.Contains(logs[0].Detail["changed"].([]any)[0].(map[string]any)["after"].(string), markLogDetail) {
+		t.Fatalf("提交操作日志读取异常: %+v err=%v", logs, err)
+	}
+	// 旧提交记录默认未删除、来源 public、创建人为空。
+	if sub.DeletedAt != 0 || sub.Source != model.FormSubmissionSourcePublic || sub.CreatedBy != nil {
+		t.Fatalf("旧提交默认状态异常: %+v", sub)
 	}
 
 	// 关键字搜索在应用层解密过滤后仍可用。
@@ -426,6 +452,7 @@ func TestEncryptMigrationIdempotentAndKeyRotation(t *testing.T) {
 		{"form_templates", "name"}, {"form_template_versions", "settings_json"},
 		{"forms", "password_hash"}, {"form_submissions", "ip"},
 		{"form_notifications", "wecom_secret"}, {"app_settings", "amap_js_api_key"},
+		{"form_submission_logs", "actor_name"}, {"form_submission_logs", "detail_json"},
 	} {
 		var raw string
 		if err := rotated.DB().QueryRow("SELECT " + c.column + " FROM " + c.table + " LIMIT 1").Scan(&raw); err != nil {

@@ -78,12 +78,12 @@ func TestFormNotificationStoreCRUDUniqueDeliveryAndCascade(t *testing.T) {
 		t.Fatalf("不存在发送记录应返回 ErrNotFound: %v", err)
 	}
 
-	// 删除提交级联删除发送记录；删除表单级联删除通知配置与剩余记录。
+	// 逻辑删除提交保留发送记录（仅标记删除）；删除表单才级联删除通知配置与发送记录。
 	if err := st.DeleteFormSubmission(ctx, form.ID, sub1.ID); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.GetFormNotificationDelivery(ctx, d1.ID); !model.Is(err, model.ErrNotFound) {
-		t.Fatalf("删除提交后发送记录应级联删除: %v", err)
+	if _, err := st.GetFormNotificationDelivery(ctx, d1.ID); err != nil {
+		t.Fatalf("逻辑删除提交后发送记录应保留: %v", err)
 	}
 	if err := st.DeleteForm(ctx, form.ID); err != nil {
 		t.Fatal(err)

@@ -651,8 +651,15 @@ func (s *Service) CreateSubmission(ctx context.Context, in CreateSubmissionInput
 		IP:                   truncateText(in.IP, 128),
 		UA:                   truncateText(in.UA, 512),
 		LocationVerification: in.LocationVerification,
+		Source:               model.FormSubmissionSourcePublic,
 	}
-	if err := s.Store.CreateFormSubmission(ctx, sub); err != nil {
+	logEntry := &model.FormSubmissionLog{
+		Action:    model.FormSubmissionLogActionCreate,
+		ActorType: model.FormSubmissionLogActorPublic,
+		ActorName: "公开填写",
+		Summary:   "公开提交",
+	}
+	if err := s.Store.CreateFormSubmissionWithLog(ctx, sub, logEntry); err != nil {
 		return nil, err
 	}
 	// 仅在新增提交创建成功后异步触发通知；修改记录不会进入此分支。
@@ -662,11 +669,14 @@ func (s *Service) CreateSubmission(ctx context.Context, in CreateSubmissionInput
 	return &CreatedSubmission{Submission: sub, EditToken: token}, nil
 }
 
-// GetSubmission 校验编辑凭证后返回提交记录。
+// GetSubmission 校验编辑凭证后返回提交记录；已逻辑删除的记录对公开接口一律视为不存在。
 func (s *Service) GetSubmission(ctx context.Context, formID, submissionID int64, editToken string) (*model.FormSubmission, error) {
 	sub, err := s.Store.GetFormSubmission(ctx, formID, submissionID)
 	if err != nil {
 		return nil, err
+	}
+	if sub.DeletedAt > 0 {
+		return nil, model.ErrNotFound
 	}
 	if !VerifyEditToken(editToken, sub.EditTokenHash) {
 		return nil, model.ErrNotFound
@@ -697,6 +707,9 @@ func (s *Service) UpdateSubmission(ctx context.Context, formID, submissionID int
 	if err != nil {
 		return nil, err
 	}
+	if sub.DeletedAt > 0 {
+		return nil, model.ErrNotFound
+	}
 	if !VerifyEditToken(editToken, sub.EditTokenHash) {
 		return nil, model.ErrNotFound
 	}
@@ -711,12 +724,15 @@ func (s *Service) UpdateSubmission(ctx context.Context, formID, submissionID int
 	if err != nil || len(encoded) > MaxSubmissionBytes {
 		return nil, invalidf("提交数据不能超过 %d 字节", MaxSubmissionBytes)
 	}
+	before := sub.Data
+	logEntry := buildSubmissionUpdateLog(sub.Schema, before, normalized,
+		model.FormSubmissionLogActorPublic, nil, "公开填写")
 	sub.Data = normalized
 	sub.Revision++
 	if verification != nil {
 		sub.LocationVerification = verification
 	}
-	if err := s.Store.UpdateFormSubmission(ctx, sub); err != nil {
+	if err := s.Store.UpdateFormSubmissionWithLog(ctx, sub, logEntry); err != nil {
 		return nil, err
 	}
 	return sub, nil
@@ -727,7 +743,8 @@ func (s *Service) ListSubmissions(ctx context.Context, filter store.FormSubmissi
 	return s.Store.ListFormSubmissions(ctx, filter)
 }
 
-// DeleteSubmission 删除指定表单下的提交记录。
+// DeleteSubmission 逻辑删除指定表单下的提交记录（未携带操作者时记录系统操作日志）。
 func (s *Service) DeleteSubmission(ctx context.Context, formID, submissionID int64) error {
-	return s.Store.DeleteFormSubmission(ctx, formID, submissionID)
+	_, err := s.DeleteSubmissionWithActor(ctx, formID, submissionID, nil)
+	return err
 }

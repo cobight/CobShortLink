@@ -6,6 +6,7 @@ import type {
   FormNotificationTestResult,
   FormSchema,
   FormSubmission,
+  FormSubmissionLog,
   FormTemplate,
   FormTemplateVersion,
   FormTemplateVersionSummary,
@@ -79,12 +80,26 @@ export interface FormUpdatePayload {
   linkId?: number
 }
 
+export type SubmissionStatusFilter = 'active' | 'deleted' | 'all'
+
 export interface FormSubmissionQuery {
   keyword?: string
+  status?: SubmissionStatusFilter
   from?: number
   to?: number
   page?: number
   pageSize?: number
+}
+
+export interface ManualSubmissionPayload {
+  data: Record<string, any>
+  notify?: boolean
+}
+
+export interface SubmissionLogListResult {
+  items: FormSubmissionLog[]
+  total: number
+  order?: string
 }
 
 export interface FormNotificationUpdatePayload {
@@ -159,6 +174,12 @@ export const formApi = {
       query as Record<string, unknown>,
     )
   },
+  createManualSubmission(formId: number, payload: ManualSubmissionPayload) {
+    return api.post<{ submission: FormSubmission }>(
+      `/api/v1/forms/${formId}/submissions`,
+      payload,
+    )
+  },
   getSubmission(formId: number, submissionId: number) {
     return api.get<{ submission: FormSubmission; notification?: FormNotificationDelivery | null }>(
       `/api/v1/forms/${formId}/submissions/${submissionId}`,
@@ -166,6 +187,16 @@ export const formApi = {
   },
   deleteSubmission(formId: number, submissionId: number) {
     return api.delete<{ ok: boolean }>(`/api/v1/forms/${formId}/submissions/${submissionId}`)
+  },
+  restoreSubmission(formId: number, submissionId: number) {
+    return api.post<{ submission: FormSubmission }>(
+      `/api/v1/forms/${formId}/submissions/${submissionId}/restore`,
+    )
+  },
+  listSubmissionLogs(formId: number, submissionId: number) {
+    return api.get<SubmissionLogListResult>(
+      `/api/v1/forms/${formId}/submissions/${submissionId}/logs`,
+    )
   },
   getFormNotification(formId: number) {
     return api.get<{ notification: FormNotificationConfigView }>(
@@ -187,7 +218,10 @@ export const formApi = {
     )
   },
   // exportSubmissionsPath 返回带 Cookie 下载的 XLSX 导出地址，实际请求由 download helper 发起。
-  exportSubmissionsPath(formId: number) {
-    return `/api/v1/forms/${formId}/submissions/export.xlsx`
+  exportSubmissionsPath(formId: number, status: SubmissionStatusFilter = 'active') {
+    const params = new URLSearchParams()
+    if (status) params.set('status', status)
+    const query = params.toString()
+    return `/api/v1/forms/${formId}/submissions/export.xlsx${query ? `?${query}` : ''}`
   },
 }

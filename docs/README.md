@@ -54,7 +54,7 @@
 | `/forms/templates/new` | 新建表单模板 | `form:template:write` |
 | `/forms/templates/:id/design` | 表单模板设计器（懒加载，显示当前版本并支持保存时填写版本说明） | `form:template:write` |
 | `/forms` | 表单管理列表（新建/编辑/启停/密码/二维码与链接/删除） | `form:read`；写操作需 `form:write`；生成短链需额外 `link:write`（域名下拉需 `domain:read`）；提交记录入口需 `form:submission:read` |
-| `/forms/:id/submissions` | 表单提交记录（按提交 schema 动态列/详情、定位坐标/精度与降级状态、企微通知状态与重试、导出 XLSX） | `form:submission:read`；删除记录需 `form:submission:delete`；通知配置/重试需 `form:write` |
+| `/forms/:id/submissions` | 表单提交记录（按提交 schema 动态列/详情、定位坐标/精度与降级状态、企微通知状态与重试、导出 XLSX；手动录入弹窗/状态筛选/已删除标记/操作日志抽屉） | `form:submission:read`；删除记录需 `form:submission:delete`；手动录入与恢复需 `form:write` 且当前用户是该表单创建者（`forms.created_by` 为空则无人可操作）；通知配置/重试需 `form:write` |
 | `/form/:publicId` | 公开移动端填表页（结果/修改为同页状态，刷新凭 localStorage editToken 恢复） | 无需登录、不加载管理端布局；路径不带 `adminPath` 前缀 |
 
 没有 `form:template:write` 权限时，模板列表隐藏新建、设计、删除入口，直接访问设计器路由由前端守卫跳转到 `/403`；页面显隐只是体验，后端接口仍逐请求校验权限。公开填表页不需要登录或权限，页面资源与公开 API 仍走管理端前缀；nginx 需将 `/form/` 转发到管理端。
@@ -87,7 +87,7 @@
 
 **表单（P1A + P1B 后端 + P2 管理端页面 + P3 公开移动端填表页 + P4 短链/二维码与管理端交互 + P5 隐藏定位 + 移动端设计器与表单主题 + 企微通知与 XLSX 导出）**
 
-- ✅ 表单模板/表单/提交记录表与 008 迁移（fields_json 存 form-create 规则包装 JSON）；009 迁移新增表单企业微信通知配置表与唯一提交发送记录表（ON DELETE CASCADE）；010 迁移为模板增加当前 `version` 并新增 `form_template_versions` 版本快照表（唯一 `(template_id, version)`、删除模板级联清理、旧模板自动回填 v1 快照）；011 迁移新增全局集成配置单行表 `app_settings`、表单 `geofence_revision` 与提交 `location_verification_json` 审计字段，并为内置 admin 角色补齐 `settings:write`
+- ✅ 表单模板/表单/提交记录表与 008 迁移（fields_json 存 form-create 规则包装 JSON）；009 迁移新增表单企业微信通知配置表与唯一提交发送记录表（ON DELETE CASCADE）；010 迁移为模板增加当前 `version` 并新增 `form_template_versions` 版本快照表（唯一 `(template_id, version)`、删除模板级联清理、旧模板自动回填 v1 快照）；011 迁移新增全局集成配置单行表 `app_settings`、表单 `geofence_revision` 与提交 `location_verification_json` 审计字段，并为内置 admin 角色补齐 `settings:write`；012 迁移为 `form_submissions` 增加逻辑删除/来源/创建人字段（`deleted_at/deleted_by/source/created_by`）并新增 `form_submission_logs` 操作日志表（加密操作人/摘要/明细，随表单/提交外键级联清理，旧提交默认未删除且不补写日志）
 - ✅ 全局集成配置（011）：系统设置页可编辑卡片（按 `settings:write`，其余只读掩码）；`GET/PUT /api/v1/settings/runtime` 全局掩码视图/保存（高德 JS API Key + 安全密钥 securityJsCode；S3 endpoint/region/bucket/Access Key ID/Secret Access Key/pathPrefix/publicBaseUrl，可选；空 secret 不覆盖、显式清除标记，S3 任一字段非空时核心五项齐全，整组留空合法）；`GET /api/v1/settings/amap` 仅登录且 `form:write`/`form:template:write`/`settings:write` 返回高德明文且不写日志
 - ✅ 敏感 settings 接口应用层加密（事项 40）：仅 `GET/PUT /api/v1/settings/runtime` 与 `GET /api/v1/settings/amap` 启用；服务端进程启动生成临时 P-256 密钥对，匿名 `GET /api/v1/crypto/params` 返回公钥/密钥标识；客户端临时 ECDH + HKDF-SHA256 按方向派生请求/响应 AES-256-GCM 密钥；GET 走请求头、PUT 走加密信封（AAD 绑定 method/path/keyId/requestId/ts，±300s 时间窗 + requestId 防重放）；拒绝明文 `crypto_required`，旧密钥 `409 crypto_key_mismatch` 明文小 JSON 触发前端自动重取参数重试一次；响应统一加密信封 `X-Content-Encrypted: v1` + `no-store`，首页/设置页地图弹窗 UI 正常展示与保存，wire 请求/响应无明文敏感字段；前端 WebCrypto 透明层（`web/src/utils/apiCrypto.ts` + `api/index.ts`）支持密钥缓存/自动重试/解密失败提示；权限脚本新增 `/api/v1/crypto/params` 显式 `a.public(...)` 白名单；安全边界：仍需 HTTPS 防中间人，XSS/浏览器 DevTools 可获取页面内明文
 - ✅ 位置范围限制（geofence）：表单设置 `settings.geofence = {enabled, centerLat, centerLng, centerName/centerAddress, radiusMeters(10-100000), maxAccuracyMeters(10-2000, 默认100)}`，中心坐标 GCJ-02，后端白名单校验、模板快照透传、旧表单默认关闭；管理端表单编辑弹框含开关、中心点/半径/精度与「地图选点」弹窗（仅打开时动态加载高德 JS API 2.0，正确设置 `window._AMapSecurityConfig`，支持 AutoComplete/PlaceSearch 搜索、地图点选/拖动标记、圆形范围预览、当前位置 WGS84→GCJ-02、未配置 Key 提示去系统设置并保留手动经纬度兜底）
@@ -110,8 +110,9 @@
 - ✅ 表单管理端完整交互：从启用模板创建表单（展示字段数/描述、可选密码/短链与域名）、编辑元数据/设置、启停、删除确认、密码设置/清除（只显状态不回显）、二维码与链接弹窗（复制、下载 1024 PNG，无短链时回退公开页地址）
 - ✅ 表单二维码接口 `GET /api/v1/forms/{id}/qrcode?size=`（`form:read`，PNG 128-1024 默认 512，与链接二维码共享 helper）；表单列表/详情返回 `publicUrl`、`passwordEnabled`、`linkId`、`shortUrl`、`domain` 等展示字段且不泄露密码哈希
 - ✅ 提交记录页按提交 schema 动态表头与详情、展示 revision/更新时间、定位字段坐标/精度/降级状态/未采集占位，按 `form:submission:delete` 控制删除
+- ✅ 提交记录手动录入、逻辑删除/恢复、状态筛选与操作日志（事项 47，012 迁移）：`POST /api/v1/forms/{id}/submissions` 手动录入（`form:write` + 表单创建者强制校验，`{data, notify?}`，按当前 schema 校验并写当前版本快照，`source=manual`/`created_by`，`notify` 默认 false 且仅勾选并启用通知时异步入队，写 create 日志）；`DELETE /api/v1/forms/{id}/submissions/{sid}` 改为逻辑删除（权限仍为 `form:submission:delete`，重复删除 409，写 delete 日志、不触发通知，公开 GET/PATCH 返回 404，管理端详情仍可查）；`POST /api/v1/forms/{id}/submissions/{sid}/restore` 仅表单创建者可恢复（未删除返回 409，写 restore 日志，恢复后公开接口按原 editToken/schema 恢复可用）；`GET /api/v1/forms/{id}/submissions/{sid}/logs`（`form:submission:read`，`created_at,id` 正序，含动作/操作者类型与名称/时间/摘要与脱敏前后值，已删除可查、旧数据空数组）；列表与导出支持 `status=active|deleted|all`（默认 active，非法 400，关键字在解密后的当前状态内过滤，分页/总数一致）；前端拆分 `ManualSubmissionDialog.vue`（动态 13 类字段、隐藏定位手动经纬度可留空、默认不勾选企微通知）与 `SubmissionLogDrawer.vue`（时间线/字段变更），仅创建者显示手动录入与恢复按钮，列表已删除行显示红色标签/删除人/删除时间并适配筛选、分页、搜索与导出
 - ✅ 企业微信机器人通知（009 迁移）：表单级配置启用/Webhook URL/加签 Secret/敏感字段脱敏/隐藏定位，管理接口只返回掩码或是否已配置，空值保持原值并支持显式清除；公开新增提交成功后异步入有界队列发送（Markdown 摘要、官方加签算法、选项/多选/开关/定位映射、手机号与身份证脱敏、定位隐藏、超 4096 字节安全截断），失败自动最多 3 次带退避重试并写发送记录；支持测试消息、提交详情展示发送状态/次数/失败原因与手动重试（复用同一记录 attempts+1），修改提交、停用/删除表单不触发；Webhook 保存/发送双重校验仅允许企微机器人域名与路径、禁止重定向，错误信息脱敏
-- ✅ 提交记录 XLSX 导出：`GET /api/v1/forms/{id}/submissions/export.xlsx`（`form:submission:read`，viewer 拒绝、运营/管理员可用），使用 excelize StreamWriter 导出全部提交不分页；固定表头（提交时间/最后更新时间/修改次数）+ 当前字段顺序列，历史快照已删除字段追加到末尾并标注（历史）；按各自 schema 快照映射选项文字/开关/多选/定位，时间使用 Asia/Shanghai，文本防公式注入；空记录仅表头；中文文件名通过 `filename*` UTF-8 输出；表单列表操作与提交记录页工具栏提供导出入口
+- ✅ 提交记录 XLSX 导出：`GET /api/v1/forms/{id}/submissions/export.xlsx`（`form:submission:read`，viewer 拒绝、运营/管理员可用），支持 `status=active|deleted|all`（默认仅正常记录，非法 400），使用 excelize StreamWriter 导出所选状态全部提交不分页；固定表头（提交时间/最后更新时间/修改次数）+ 当前字段顺序列，历史快照已删除字段追加到末尾并标注（历史）；按各自 schema 快照映射选项文字/开关/多选/定位，时间使用 Asia/Shanghai，文本防公式注入；空记录仅表头；中文文件名通过 `filename*` UTF-8 输出；表单列表操作与提交记录页工具栏提供导出入口
 
 **图片与日志**
 
@@ -128,7 +129,7 @@
 - ✅ 挂载 `config/` 与 `data/`，空卷自动初始化
 - ✅ `config/` 目录缺失自动创建；`config.json` 缺失/为空时从 `defaults/config.json` 复制模板；缺键自动备份补全，坏 JSON 拒绝启动
 - ✅ 超管初始账号密码**只从环境变量注入**，不落配置文件；初始超管用户名/密码与非空 `COB_SHORT_LINK_ADMIN_PATH`（默认 `/admin`）为启动必填项，缺失/非法时汇总错误并拒绝启动；已有管理员时不会重置密码。字段加密主密钥不再强制环境变量：`config.json` 已有非空 `masterKey` 时始终以配置为准，环境变量不同只打印 warning 并忽略、绝不改写配置；仅当配置缺失/为空时采用 `COB_SHORT_LINK_MASTER_KEY`（校验并写回配置）或自动生成 32 字节随机密钥并原子写入 `config.json`（保留其它字段/0600/日志提示备份但不打印密钥）；`masterKeyPrevious` 同样配置优先、缺失时环境变量补充（不一致告警忽略）；重置配置时保留主密钥与 schemaVersion
-- ✅ 敏感数据静态加密（事项 35）：AES-256-GCM 应用层加密表单模板/版本/表单/提交/企微通知配置与发送记录/全局 `app_settings` 配置值；旧库启动自动加密迁移并 VACUUM/checkpoint 清理残留，支持 `masterKeyPrevious`/`COB_SHORT_LINK_MASTER_KEY_PREVIOUS` 密钥轮换，无法解密密文安全失败拒绝启动；详见 [data-encryption.md](./data-encryption.md)
+- ✅ 敏感数据静态加密（事项 35）：AES-256-GCM 应用层加密表单模板/版本/表单/提交/提交操作日志（`actor_name`/`summary`/`detail_json`）/企微通知配置与发送记录/全局 `app_settings` 配置值；旧库启动自动加密迁移并 VACUUM/checkpoint 清理残留，支持 `masterKeyPrevious`/`COB_SHORT_LINK_MASTER_KEY_PREVIOUS` 密钥轮换，无法解密密文安全失败拒绝启动；详见 [data-encryption.md](./data-encryption.md)
 - ✅ `config.json` 增加 `schemaVersion`（已应用 SQL 迁移版本）；启动由内嵌迁移最大编号与数据库 `schema_migrations` 驱动：旧库对齐不重跑、全新库按序执行、按版本差升级、失败回滚且版本不前进、版本不一致拒绝启动；新增迁移只需追加 `internal/store/migrations/NNN_*.sql`
 - ✅ 启动引导（entrypoint 语义）内聚在 Go 里，可测、幂等；SQLite 迁移随启动自动执行
 - ✅ 管理面 Session 鉴权 + CSRF 防护；安全响应头（nosniff、X-Frame-Options、Referrer-Policy、Permissions-Policy：`geolocation=(self)` 仅允许同源公开填表页定位，`camera/microphone/payment` 仍禁用）
