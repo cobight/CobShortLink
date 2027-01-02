@@ -224,7 +224,7 @@ function fieldDescription(state: PublicLocationFieldState): string {
 }
 
 .location-input {
-  padding: 8px 0;
+  padding: 10px 0;
 }
 
 .location-manual-error {

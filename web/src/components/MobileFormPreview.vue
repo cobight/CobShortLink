@@ -3,6 +3,7 @@ import { computed, getCurrentInstance, ref } from 'vue'
 import { Button as VanButton } from 'vant'
 import formCreateMobile from '@form-create/vant'
 import type { FormSchema } from '@/types'
+import '@/styles/formFields.css'
 import { normalizeFormTheme } from '@/utils/formThemes'
 import { ensureMobileRenderer } from '@/utils/mobileRenderer'
 import { buildVantRules, hiddenLocationRules, validateFormData } from '@/public/formEngine'
@@ -124,7 +125,7 @@ function resetPreview() {
           <p v-if="description.trim()" class="preview-form-desc">{{ description.trim() }}</p>
         </div>
         <section class="preview-card">
-          <div v-if="formRules.length" class="preview-form-renderer">
+          <div v-if="formRules.length" class="preview-form-renderer cob-form-fields">
             <component
               :is="FormRenderer"
               v-model:api="formApi"
@@ -268,151 +269,6 @@ function resetPreview() {
   width: 100%;
 }
 
-/* form-create 会把每个字段包在 .fc-form-col 中，间距放在列上才能避免 :last-child 误命中每个字段。 */
-.preview-form-renderer :deep(.fc-form-col) {
-  margin-bottom: 14px;
-}
-
-.preview-form-renderer :deep(.fc-form-col:last-child) {
-  margin-bottom: 0;
-}
-
-.preview-form-renderer :deep(.fc-form-item) {
-  margin-bottom: 0;
-  padding: 12px 12px;
-  border: 1px solid var(--form-border);
-  border-radius: 12px;
-  background: var(--form-input-bg);
-  color: var(--form-text);
-  min-height: 48px;
-  transition: border-color 0.15s ease;
-}
-
-.preview-form-renderer :deep(.fc-form-item:has(.van-field__error-message)) {
-  border-color: color-mix(in srgb, var(--form-danger) 55%, var(--form-border));
-}
-
-.preview-form-renderer :deep(.fc-form-item .van-cell) {
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  font-size: 15px;
-  color: var(--form-text);
-  min-height: 24px;
-}
-
-.preview-form-renderer :deep(.van-cell::after) {
-  display: none;
-}
-
-.preview-form-renderer :deep(.fc-form-item .van-field__label) {
-  max-width: 42%;
-  margin-right: 10px;
-  padding-right: 0;
-  color: var(--form-text);
-  font-size: 14px;
-  line-height: 1.5;
-  word-break: break-word;
-}
-
-.preview-form-renderer :deep(.van-field__label--required::before) {
-  color: var(--form-danger);
-}
-
-.preview-form-renderer :deep(.fc-form-title) {
-  font-weight: 500;
-}
-
-.preview-form-renderer :deep(.fc-form-item .van-field__value) {
-  min-width: 0;
-  color: var(--form-text);
-}
-
-.preview-form-renderer :deep(.van-field__body) {
-  min-height: 24px;
-  align-items: center;
-}
-
-.preview-form-renderer :deep(.van-field__control) {
-  color: var(--form-text);
-  font-size: 15px;
-  line-height: 1.5;
-  min-height: 24px;
-  padding: 0;
-}
-
-.preview-form-renderer :deep(.van-field__control--min-height) {
-  min-height: 68px;
-}
-
-.preview-form-renderer :deep(.van-field__control::placeholder) {
-  color: var(--form-placeholder);
-}
-
-.preview-form-renderer :deep(.van-field__right-icon),
-.preview-form-renderer :deep(.van-cell__right-icon) {
-  color: var(--form-muted);
-  font-size: 14px;
-}
-
-.preview-form-renderer :deep(.van-field__error-message) {
-  margin-top: 6px;
-  padding-top: 0;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--form-danger);
-}
-
-.preview-form-renderer :deep(.van-radio-group),
-.preview-form-renderer :deep(.van-checkbox-group) {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 10px 16px;
-  width: 100%;
-  padding: 2px 0;
-}
-
-.preview-form-renderer :deep(.van-radio-group--vertical),
-.preview-form-renderer :deep(.van-checkbox-group--vertical) {
-  flex-direction: column;
-  flex-wrap: nowrap;
-  gap: 10px;
-}
-
-.preview-form-renderer :deep(.van-radio),
-.preview-form-renderer :deep(.van-checkbox) {
-  margin-right: 0;
-  min-height: 24px;
-  align-items: center;
-  color: var(--form-text);
-}
-
-.preview-form-renderer :deep(.van-radio__label),
-.preview-form-renderer :deep(.van-checkbox__label) {
-  color: var(--form-text);
-  font-size: 14px;
-  line-height: 1.5;
-}
-
-.preview-form-renderer :deep(.van-switch) {
-  flex-shrink: 0;
-}
-
-.preview-form-renderer :deep(._fc-date-picker),
-.preview-form-renderer :deep(._fc-time-picker),
-.preview-form-renderer :deep(._fc-select) {
-  width: 100%;
-}
-
-.preview-form-renderer :deep(._fc-date-picker .van-field),
-.preview-form-renderer :deep(._fc-time-picker .van-field),
-.preview-form-renderer :deep(._fc-select .van-field) {
-  padding: 0;
-  width: 100%;
-}
-
 .preview-empty {
   padding: 18px 8px 12px;
   text-align: center;
@@ -547,19 +403,6 @@ function resetPreview() {
 
   .preview-card {
     padding: 14px 10px 18px;
-  }
-
-  .preview-form-renderer :deep(.fc-form-col) {
-    margin-bottom: 12px;
-  }
-
-  .preview-form-renderer :deep(.fc-form-item) {
-    padding: 10px 10px;
-  }
-
-  .preview-form-renderer :deep(.fc-form-item .van-field__label) {
-    margin-right: 8px;
-    font-size: 13px;
   }
 }
 </style>

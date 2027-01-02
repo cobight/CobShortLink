@@ -165,6 +165,7 @@ cob-short-link/
 │   ├── api/{index,settings,forms,publicForms}.ts
 │   ├── utils/{apiCrypto,formSchema,formDesigner,formDesignerHiddenLocation,formDesignerSchema,formThemes,templateConflict,mobileRenderer,form,format,appVersion,appUpdate,chunkRecovery}.ts  # apiCrypto 仅对三个 settings 接口透明加解密
 │   ├── styles/formThemes.css       # 6 套表单主题 --form-*/--van-* 变量
+│   ├── styles/formFields.css       # 公开页与设计器预览共享字段卡片/间距（.cob-form-fields）
 │   ├── {App.vue,styles.css,types.ts,env.d.ts}
 │   └── ...
 ├── scripts/{check-permissions.sh,smoke.sh,dev.ps1}
@@ -647,6 +648,7 @@ CREATE INDEX IF NOT EXISTS idx_form_template_versions_template
 - 公开表单 Cookie 签名密钥：优先 `COB_SHORT_LINK_FORM_SIGNING_KEY`，其次复用 `COB_SHORT_LINK_MEDIA_SIGNING_KEY`，都未配置时启动随机生成（重启后旧 Cookie 失效，需要重新输入表单密码）。
 - 公开移动端填表页路径为管理端域名根路径 `/form/{publicId}`（不带 `adminPath` 前缀），由 Go 管理端口 SPA fallback 提供；页面资源与公开 API 仍按管理端前缀加载。前端按路径选择独立公开入口（`src/public/main.ts`，加载 Vant + `@form-create/vant`），不加载 Element Plus、表单设计器或后台路由/鉴权代码；`meta.public` 页面不要求登录或管理权限，`meta.guestOnly` 仅用于登录页的已登录跳转。公开页主题通过 `document.documentElement` 的 `data-form-theme` 与 `--form-*`/`--van-*` CSS 变量应用到整页及 teleport 弹层/toast，卸载时移除属性。
 - 表单公开链接、关联短链目标与二维码内容由 `publicBaseURL`（或请求推断地址）生成；公开页对外地址与实际填写的 Host 不一致时应在部署配置中固定 `COB_SHORT_LINK_PUBLIC_BASE_URL`。
+- 公开填表页字段布局与设计器手机预览共用 `src/styles/formFields.css`（容器 class `.cob-form-fields`，间距挂在 `@form-create/vant` 的 `.fc-form-col` 上，桌面 14px、≤760px 12px；字段卡片统一圆角/内边距/错误提示间距，公开页移动端标签 14px、输入 16px），仅作用于该命名空间，不影响后台其他页面。
 - 位置范围门禁与安全边界：公开页仅使用标准浏览器 `navigator.geolocation`（不接微信 JS-SDK），需要 HTTPS（localhost 开发例外）；拒绝授权/超时/不支持/非安全上下文均给出可重试中文提示且不展示表单字段，无法通过隐藏定位字段手动填坐标绕过门禁（隐藏定位字段采集继续工作，与门禁定位互不替代）。服务端签发的位置凭证使用与表单访问令牌相同的 HMAC 密钥但独立用途域 `form-location-v1|`，Cookie `cob_form_location` 与密码 Cookie 独立；修改密码不一定影响位置凭证，改变 geofence 配置或重存表单会递增 `geofence_revision` 使旧凭证失效。**安全边界**：网页/浏览器定位由客户端上报，无法从技术上防止恶意用户伪造 GPS 坐标或直接伪造 HTTP 请求；该门禁用于正常填写者的位置范围约束与审计记录，不等同于可信硬件定位或强身份认证。公开页填写过程中若提交返回 `location_verification_required`，前端提示凭证过期并保留已填草稿（PRG 同页状态），重新验证成功后自动恢复表单内容；修改填写的同一流程也适用。
 
 ## 7. 关键实现约定

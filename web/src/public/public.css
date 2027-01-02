@@ -168,8 +168,8 @@ body {
 
 .password-input {
   margin-bottom: 12px;
-  padding: 8px 10px;
-  border-radius: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
   border: 1px solid var(--form-border);
   background: var(--form-card);
 }
@@ -197,68 +197,24 @@ body {
   width: 100%;
 }
 
-.form-renderer .fc-form-item {
-  margin-bottom: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--form-border);
-  border-radius: 10px;
-  background: var(--form-input-bg);
-  color: var(--form-text);
+/* 公开填表页在共享字段样式基础上保留移动端字号与点击区域，375px 下标签 14px、输入 16px。 */
+.form-renderer.cob-form-fields {
+  --cob-field-padding-y: 12px;
+  --cob-field-padding-x: 12px;
+  --cob-label-size: 14px;
+  --cob-label-gap: 10px;
+  --cob-control-size: 16px;
 }
 
-.form-renderer .fc-form-item:last-child {
-  margin-bottom: 0;
-}
-
-.form-renderer .fc-form-item .van-cell {
-  padding: 0;
-  border: none;
-  border-radius: 0;
-  background: transparent;
-  font-size: 15px;
-  color: var(--form-text);
-}
-
-.form-renderer .van-cell::after {
-  display: none;
-}
-
-.form-renderer .van-field__label {
-  max-width: 44%;
-  color: var(--form-text);
-  font-size: 15px;
-  line-height: 1.5;
-}
-
-.form-renderer .van-field__control {
-  color: var(--form-text);
-  font-size: 16px;
-  line-height: 1.5;
-}
-
-.form-renderer .van-field__control::placeholder {
-  color: var(--form-placeholder);
-}
-
-.form-renderer .van-field__error-message {
-  padding-top: 4px;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--form-danger);
-}
-
-.form-renderer .van-radio-group--horizontal,
-.form-renderer .van-checkbox-group--horizontal {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 16px;
-  padding: 4px 0;
-}
-
-.form-renderer .van-radio,
-.form-renderer .van-checkbox {
-  margin-right: 0;
-  color: var(--form-text);
+@media (max-width: 760px) {
+  .form-renderer.cob-form-fields {
+    --cob-field-gap: 12px;
+    --cob-field-padding-y: 10px;
+    --cob-field-padding-x: 12px;
+    --cob-label-size: 14px;
+    --cob-label-gap: 10px;
+    --cob-control-size: 16px;
+  }
 }
 
 .public-btn {
@@ -269,10 +225,13 @@ body {
   color: var(--form-on-primary);
 }
 
-.secondary-btn {
+.public-btn.secondary-btn {
   min-height: 46px;
   margin-top: 10px;
   font-size: 15px;
+  color: var(--form-primary);
+  background: var(--form-card);
+  border-color: var(--form-border);
 }
 
 .empty-form {

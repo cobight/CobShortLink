@@ -1143,7 +1143,7 @@ onMounted(() => {
           @focusin="onFormInteraction"
           @pointerdown="onFormInteraction"
         >
-          <div v-if="formRules.length" class="form-renderer">
+          <div v-if="formRules.length" class="form-renderer cob-form-fields">
             <component
               :is="FormRenderer"
               :key="formKey"
@@ -1179,7 +1179,7 @@ onMounted(() => {
         <section v-else-if="viewMode === 'edit'" class="form-card">
           <h1 class="form-title edit-title">修改填写</h1>
           <div class="edit-tip">修改后原提交记录会更新，修订次数将增加。</div>
-          <div class="form-renderer">
+          <div class="form-renderer cob-form-fields">
             <component
               :is="FormRenderer"
               :key="formKey"

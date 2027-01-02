@@ -1,0 +1,177 @@
+/* CobShortLink 表单字段通用样式：公开填表页与设计器手机预览共用，仅作用于 .cob-form-fields 容器，避免影响后台页面。 */
+
+.cob-form-fields {
+  --cob-field-gap: 14px;
+  --cob-field-padding-y: 12px;
+  --cob-field-padding-x: 12px;
+  --cob-field-radius: 12px;
+  --cob-field-min-height: 48px;
+  --cob-label-size: 14px;
+  --cob-label-gap: 10px;
+  --cob-label-max-width: 42%;
+  --cob-control-size: 15px;
+  --cob-control-line-height: 1.5;
+  --cob-error-gap: 6px;
+  --cob-error-size: 12px;
+  --cob-option-gap-y: 10px;
+  --cob-option-gap-x: 16px;
+  --cob-textarea-min-height: 68px;
+  width: 100%;
+  min-width: 0;
+}
+
+/* form-create 会把每个字段包在 .fc-form-col 中，间距放在列上才能避免 :last-child 误命中每个字段。 */
+.cob-form-fields .fc-form-col {
+  min-width: 0;
+  margin-bottom: var(--cob-field-gap);
+}
+
+.cob-form-fields .fc-form-col:last-child {
+  margin-bottom: 0;
+}
+
+.cob-form-fields .fc-form-item {
+  margin-bottom: 0;
+  padding: var(--cob-field-padding-y) var(--cob-field-padding-x);
+  border: 1px solid var(--form-border);
+  border-radius: var(--cob-field-radius);
+  background: var(--form-input-bg);
+  color: var(--form-text);
+  min-height: var(--cob-field-min-height);
+  transition: border-color 0.15s ease;
+}
+
+.cob-form-fields .fc-form-item:has(.van-field__error-message) {
+  border-color: color-mix(in srgb, var(--form-danger) 55%, var(--form-border));
+}
+
+.cob-form-fields .fc-form-item .van-cell {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-size: 15px;
+  color: var(--form-text);
+  min-height: 24px;
+}
+
+.cob-form-fields .van-cell::after {
+  display: none;
+}
+
+.cob-form-fields .fc-form-item .van-field__label {
+  max-width: var(--cob-label-max-width);
+  margin-right: var(--cob-label-gap);
+  padding-right: 0;
+  color: var(--form-text);
+  font-size: var(--cob-label-size);
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.cob-form-fields .van-field__label--required::before {
+  color: var(--form-danger);
+}
+
+.cob-form-fields .fc-form-title {
+  font-weight: 500;
+}
+
+.cob-form-fields .fc-form-item .van-field__value {
+  min-width: 0;
+  color: var(--form-text);
+}
+
+.cob-form-fields .van-field__body {
+  min-height: 24px;
+  align-items: center;
+}
+
+.cob-form-fields .van-field__control {
+  color: var(--form-text);
+  font-size: var(--cob-control-size);
+  line-height: var(--cob-control-line-height);
+  min-height: 24px;
+  padding: 0;
+}
+
+.cob-form-fields .van-field__control--min-height {
+  min-height: var(--cob-textarea-min-height);
+}
+
+.cob-form-fields .van-field__control::placeholder {
+  color: var(--form-placeholder);
+}
+
+.cob-form-fields .van-field__right-icon,
+.cob-form-fields .van-cell__right-icon {
+  color: var(--form-muted);
+  font-size: 14px;
+}
+
+.cob-form-fields .van-field__error-message {
+  margin-top: var(--cob-error-gap);
+  padding-top: 0;
+  font-size: var(--cob-error-size);
+  line-height: 1.45;
+  color: var(--form-danger);
+}
+
+.cob-form-fields .van-radio-group,
+.cob-form-fields .van-checkbox-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--cob-option-gap-y) var(--cob-option-gap-x);
+  width: 100%;
+  padding: 2px 0;
+}
+
+.cob-form-fields .van-radio-group--vertical,
+.cob-form-fields .van-checkbox-group--vertical {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: var(--cob-option-gap-y);
+}
+
+.cob-form-fields .van-radio,
+.cob-form-fields .van-checkbox {
+  margin-right: 0;
+  min-height: 24px;
+  align-items: center;
+  color: var(--form-text);
+}
+
+.cob-form-fields .van-radio__label,
+.cob-form-fields .van-checkbox__label {
+  color: var(--form-text);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.cob-form-fields .van-switch {
+  flex-shrink: 0;
+}
+
+.cob-form-fields ._fc-date-picker,
+.cob-form-fields ._fc-time-picker,
+.cob-form-fields ._fc-select {
+  width: 100%;
+}
+
+.cob-form-fields ._fc-date-picker .van-field,
+.cob-form-fields ._fc-time-picker .van-field,
+.cob-form-fields ._fc-select .van-field {
+  padding: 0;
+  width: 100%;
+}
+
+@media (max-width: 760px) {
+  .cob-form-fields {
+    --cob-field-gap: 12px;
+    --cob-field-padding-y: 10px;
+    --cob-field-padding-x: 10px;
+    --cob-label-size: 13px;
+    --cob-label-gap: 8px;
+  }
+}
