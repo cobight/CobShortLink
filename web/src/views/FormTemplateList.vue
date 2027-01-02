@@ -13,6 +13,7 @@ import type {
 import { useAuthStore } from '@/stores/auth'
 import { getFormTheme } from '@/utils/formThemes'
 import { errorText, formatUnixTime } from '@/utils/format'
+import { parseTemplateConflict, templateConflictMessage } from '@/utils/templateConflict'
 
 const auth = useAuthStore()
 const router = useRouter()
@@ -168,9 +169,43 @@ function backToCurrentVersion() {
   versionPreview.value = null
 }
 
+async function refreshDetail(templateId: number) {
+  try {
+    const [tplRes, verRes] = await Promise.all([
+      formApi.getTemplate(templateId),
+      formApi.listTemplateVersions(templateId),
+    ])
+    if (detail.value?.id === templateId) {
+      detail.value = tplRes.template
+      versions.value = verRes.items
+      versionPreview.value = null
+    }
+  } catch (e) {
+    ElMessage.error(errorText(e, '刷新模板详情失败'))
+  }
+}
+
+// handleTemplateConflict 处理列表/历史面板的 409 版本冲突：
+// 先刷新模板列表与正在查看的详情/历史，再明确提示最新版本、操作人与时间。
+async function handleTemplateConflict(e: unknown, templateId?: number): Promise<boolean> {
+  const current = parseTemplateConflict(e)
+  if (!current) return false
+  await load()
+  if (detailOpen.value && detail.value && (!templateId || detail.value.id === templateId)) {
+    await refreshDetail(detail.value.id)
+  }
+  await ElMessageBox.alert(
+    `${templateConflictMessage(current)}。已为你刷新最新数据，请基于最新版本重试。`,
+    '模板版本冲突',
+    { type: 'warning', confirmButtonText: '知道了', confirmButtonClass: 'el-button--primary' },
+  ).catch(() => {})
+  return true
+}
+
 async function restoreVersion(item: FormTemplateVersionSummary) {
   if (!detail.value || restoringVersion.value !== null) return
   const templateId = detail.value.id
+  const baseVersion = detail.value.version
   try {
     await ElMessageBox.confirm(
       `确定将模板恢复到 v${item.version} 吗？恢复会生成一个新版本并保留全部历史版本，已创建的表单不受影响。`,
@@ -182,14 +217,18 @@ async function restoreVersion(item: FormTemplateVersionSummary) {
   }
   restoringVersion.value = item.version
   try {
-    const res = await formApi.restoreTemplateVersion(templateId, item.version)
+    const res = await formApi.restoreTemplateVersion(templateId, item.version, baseVersion)
     if (detail.value?.id !== templateId) return
     detail.value = res.template
     versionPreview.value = null
     ElMessage.success(`已恢复到 v${item.version}，当前版本为 v${res.template.version}`)
     await Promise.all([loadVersions(templateId), load()])
   } catch (e) {
-    ElMessage.error(errorText(e, '恢复历史版本失败'))
+    if (await handleTemplateConflict(e, templateId)) {
+      // 冲突已提示并刷新最新列表/详情/历史，用户可基于最新版本重试。
+    } else {
+      ElMessage.error(errorText(e, '恢复历史版本失败'))
+    }
   } finally {
     restoringVersion.value = null
   }
@@ -247,13 +286,17 @@ async function remove(tpl: FormTemplate) {
       '删除表单模板',
       { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
     )
-    await formApi.deleteTemplate(tpl.id)
+    await formApi.deleteTemplate(tpl.id, tpl.version)
     ElMessage.success('模板已删除')
     if (items.value.length === 1 && page.value > 1) page.value -= 1
     load()
   } catch (e) {
     if (e !== 'cancel' && e !== 'close') {
-      ElMessage.error(e instanceof ApiError ? e.message : errorText(e, '删除表单模板失败'))
+      if (await handleTemplateConflict(e, tpl.id)) {
+        // 冲突已提示并刷新列表/详情，用户可基于最新版本重新删除。
+      } else {
+        ElMessage.error(e instanceof ApiError ? e.message : errorText(e, '删除表单模板失败'))
+      }
     }
   } finally {
     busy.value = false

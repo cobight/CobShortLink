@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"github.com/cobight/CobShortLink/internal/auth"
 	"github.com/cobight/CobShortLink/internal/form"
@@ -18,10 +20,38 @@ type formTemplateRequest struct {
 	Schema      json.RawMessage `json:"schema"`
 	Status      *int            `json:"status"`
 	ChangeNote  *string         `json:"changeNote"`
+	// BaseVersion 是模板乐观锁版本号：PATCH 更新必填，POST 创建无需提供。
+	BaseVersion *int `json:"baseVersion"`
 }
 
 type formTemplateRestoreRequest struct {
 	Note string `json:"note"`
+	// BaseVersion 是模板乐观锁版本号，恢复历史版本必填。
+	BaseVersion *int `json:"baseVersion"`
+}
+
+// parseTemplateBaseVersion 解析请求体中的 baseVersion 字段，缺失或非正整数返回 400。
+func parseTemplateBaseVersion(v *int) (int, error) {
+	if v == nil {
+		return 0, badRequest("baseVersion 不能为空且必须为正整数")
+	}
+	if *v <= 0 {
+		return 0, badRequest("baseVersion 必须为正整数")
+	}
+	return *v, nil
+}
+
+// parseTemplateBaseVersionQuery 解析 DELETE 请求 query 中的 baseVersion 参数，缺失或非正整数返回 400。
+func parseTemplateBaseVersionQuery(r *http.Request) (int, error) {
+	raw := strings.TrimSpace(r.URL.Query().Get("baseVersion"))
+	if raw == "" {
+		return 0, badRequest("baseVersion 查询参数不能为空且必须为正整数")
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v <= 0 {
+		return 0, badRequest("baseVersion 查询参数必须为正整数")
+	}
+	return v, nil
 }
 
 type formCreateRequest struct {
@@ -131,14 +161,25 @@ func (a *API) updateFormTemplate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	baseVersion, err := parseTemplateBaseVersion(req.BaseVersion)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	existing, err := a.Forms.GetTemplate(r.Context(), id)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
+	// 局部更新前先比对版本号，避免基于旧版本拼接默认字段；最终以事务内条件更新为准。
+	if existing.Version != baseVersion {
+		writeError(w, a.Forms.TemplateVersionConflict(r.Context(), id))
+		return
+	}
 	status := existing.Status
 	in := form.TemplateInput{
-		Name: existing.Name, Description: existing.Description, Schema: existing.Schema, Status: &status,
+		Name: existing.Name, Description: existing.Description, Schema: existing.Schema,
+		Status: &status, BaseVersion: baseVersion,
 	}
 	if req.Name != nil {
 		in.Name = *req.Name
@@ -166,7 +207,7 @@ func (a *API) updateFormTemplate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// changed 标明本次 PATCH 是否产生实质内容变化并生成新版本。
-	changed := tpl.Version != existing.Version
+	changed := tpl.Version != baseVersion
 	writeJSON(w, http.StatusOK, map[string]any{"template": tpl, "changed": changed})
 }
 
@@ -225,13 +266,20 @@ func (a *API) restoreFormTemplateVersion(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	var req formTemplateRestoreRequest
-	if r.Body != nil && r.ContentLength != 0 {
-		if err := decodeJSON(r, &req); err != nil {
-			writeError(w, err)
-			return
-		}
+	if r.Body == nil || r.ContentLength == 0 {
+		writeError(w, badRequest("baseVersion 不能为空且必须为正整数"))
+		return
 	}
-	tpl, err := a.Forms.RestoreTemplateVersion(r.Context(), id, int(versionID), req.Note, currentUser(r))
+	if err := decodeJSON(r, &req); err != nil {
+		writeError(w, err)
+		return
+	}
+	baseVersion, err := parseTemplateBaseVersion(req.BaseVersion)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	tpl, err := a.Forms.RestoreTemplateVersion(r.Context(), id, int(versionID), baseVersion, req.Note, currentUser(r))
 	if err != nil {
 		writeError(w, err)
 		return
@@ -245,7 +293,12 @@ func (a *API) deleteFormTemplate(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if err := a.Forms.DeleteTemplate(r.Context(), id); err != nil {
+	baseVersion, err := parseTemplateBaseVersionQuery(r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if err := a.Forms.DeleteTemplate(r.Context(), id, baseVersion); err != nil {
 		writeError(w, err)
 		return
 	}

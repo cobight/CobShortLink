@@ -71,7 +71,7 @@ func TestServiceTemplateSnapshotAndDeleteConstraint(t *testing.T) {
 	schema2 := schema1
 	schema2.Rules = append(append([]map[string]any{}, schema1.Rules...),
 		map[string]any{"type": "input", "field": "phone", "title": "手机号"})
-	tpl, err = svc.UpdateTemplate(ctx, tpl.ID, TemplateInput{Name: "报名模板", Description: "新描述", Schema: schema2}, actor)
+	tpl, err = svc.UpdateTemplate(ctx, tpl.ID, TemplateInput{Name: "报名模板", Description: "新描述", Schema: schema2, BaseVersion: 1}, actor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +102,7 @@ func TestServiceTemplateSnapshotAndDeleteConstraint(t *testing.T) {
 	schema3 := schema2
 	schema3.Rules = append(append([]map[string]any{}, schema2.Rules...),
 		map[string]any{"type": "input", "field": "email", "title": "邮箱"})
-	if _, err := svc.UpdateTemplate(ctx, tpl.ID, TemplateInput{Name: "报名模板", Description: "再次更新", Schema: schema3}, actor); err != nil {
+	if _, err := svc.UpdateTemplate(ctx, tpl.ID, TemplateInput{Name: "报名模板", Description: "再次更新", Schema: schema3, BaseVersion: 2}, actor); err != nil {
 		t.Fatal(err)
 	}
 	reloaded, err := svc.GetForm(ctx, form.ID)
@@ -126,16 +126,16 @@ func TestServiceTemplateSnapshotAndDeleteConstraint(t *testing.T) {
 		t.Fatal("非法状态应拒绝")
 	}
 
-	if err := svc.DeleteTemplate(ctx, tpl.ID); err == nil || model.ErrorCode(err) != "in_use" {
+	if err := svc.DeleteTemplate(ctx, tpl.ID, 3); err == nil || model.ErrorCode(err) != "in_use" {
 		t.Fatalf("被引用模板删除应拒绝: %v", err)
 	}
 	if err := svc.DeleteForm(ctx, form.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.DeleteTemplate(ctx, tpl.ID); err != nil {
+	if err := svc.DeleteTemplate(ctx, tpl.ID, 3); err != nil {
 		t.Fatalf("删除无引用模板失败: %v", err)
 	}
-	if err := svc.DeleteTemplate(ctx, tpl.ID); !model.Is(err, model.ErrNotFound) {
+	if err := svc.DeleteTemplate(ctx, tpl.ID, 3); !model.Is(err, model.ErrNotFound) {
 		t.Fatalf("重复删除模板应返回 ErrNotFound: %v", err)
 	}
 	// 创建/更新模板的基础校验。
@@ -428,7 +428,7 @@ func TestServiceTemplateVersionHistoryAndRestore(t *testing.T) {
 
 	// 内容未变化（仅传不同版本说明）时不创建新版本，也不覆盖已有版本说明。
 	unchanged, err := svc.UpdateTemplate(ctx, tpl.ID, TemplateInput{
-		Name: "版本模板", Description: "初始描述", Schema: schema1, ChangeNote: "不应生效",
+		Name: "版本模板", Description: "初始描述", Schema: schema1, ChangeNote: "不应生效", BaseVersion: 1,
 	}, actor)
 	if err != nil {
 		t.Fatal(err)
@@ -446,7 +446,7 @@ func TestServiceTemplateVersionHistoryAndRestore(t *testing.T) {
 	schema2.Rules = append(append([]map[string]any{}, schema1.Rules...),
 		map[string]any{"type": "input", "field": "email", "title": "邮箱"})
 	tpl, err = svc.UpdateTemplate(ctx, tpl.ID, TemplateInput{
-		Name: "版本模板", Description: "修改字段", Schema: schema2, ChangeNote: "增加邮箱字段",
+		Name: "版本模板", Description: "修改字段", Schema: schema2, ChangeNote: "增加邮箱字段", BaseVersion: 1,
 	}, actor)
 	if err != nil {
 		t.Fatal(err)
@@ -475,7 +475,7 @@ func TestServiceTemplateVersionHistoryAndRestore(t *testing.T) {
 		t.Fatalf("表单创建快照异常: %+v", form.Schema)
 	}
 
-	restored, err := svc.RestoreTemplateVersion(ctx, tpl.ID, 1, "", actor)
+	restored, err := svc.RestoreTemplateVersion(ctx, tpl.ID, 1, 2, "", actor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +499,7 @@ func TestServiceTemplateVersionHistoryAndRestore(t *testing.T) {
 	}
 
 	// 恢复内容与当前一致时仍生成新版本，并允许自定义说明。
-	restoredAgain, err := svc.RestoreTemplateVersion(ctx, tpl.ID, 1, "重复恢复校验", actor)
+	restoredAgain, err := svc.RestoreTemplateVersion(ctx, tpl.ID, 1, 3, "重复恢复校验", actor)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -512,7 +512,7 @@ func TestServiceTemplateVersionHistoryAndRestore(t *testing.T) {
 	}
 
 	// 不存在版本、非法版本说明与删除模板清理历史。
-	if _, err := svc.RestoreTemplateVersion(ctx, tpl.ID, 99, "", actor); !model.Is(err, model.ErrNotFound) {
+	if _, err := svc.RestoreTemplateVersion(ctx, tpl.ID, 99, 4, "", actor); !model.Is(err, model.ErrNotFound) {
 		t.Fatalf("恢复不存在版本应返回 ErrNotFound: %v", err)
 	}
 	if _, err := svc.GetTemplateVersion(ctx, tpl.ID, 99); !model.Is(err, model.ErrNotFound) {
@@ -520,14 +520,14 @@ func TestServiceTemplateVersionHistoryAndRestore(t *testing.T) {
 	}
 	longNote := strings.Repeat("长", 201)
 	if _, err := svc.UpdateTemplate(ctx, tpl.ID, TemplateInput{
-		Name: "版本模板", Description: "另一描述", Schema: schema1, ChangeNote: longNote,
+		Name: "版本模板", Description: "另一描述", Schema: schema1, ChangeNote: longNote, BaseVersion: 4,
 	}, actor); err == nil || model.ErrorCode(err) != "invalid_argument" {
 		t.Fatalf("超长版本说明应被拒绝: %v", err)
 	}
 	if err := svc.DeleteForm(ctx, form.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.DeleteTemplate(ctx, tpl.ID); err != nil {
+	if err := svc.DeleteTemplate(ctx, tpl.ID, 4); err != nil {
 		t.Fatal(err)
 	}
 	var remaining int

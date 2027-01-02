@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 
 	"github.com/cobight/CobShortLink/internal/model"
@@ -51,7 +53,7 @@ func TestFormTemplateStoreCRUDAndDeleteConstraint(t *testing.T) {
 	got.Description = "更新说明"
 	got.Schema = testFormSchema()
 	got.Schema.Settings["submitText"] = "提交报名"
-	if err := st.UpdateFormTemplate(ctx, got); err != nil {
+	if err := st.UpdateFormTemplate(ctx, got, 1); err != nil {
 		t.Fatal(err)
 	}
 	updated, _ := st.GetFormTemplate(ctx, tpl.ID)
@@ -66,7 +68,7 @@ func TestFormTemplateStoreCRUDAndDeleteConstraint(t *testing.T) {
 	if err := st.CreateForm(ctx, form); err != nil {
 		t.Fatal(err)
 	}
-	err = st.DeleteFormTemplate(ctx, tpl.ID)
+	err = st.DeleteFormTemplate(ctx, tpl.ID, 2)
 	if err == nil || model.ErrorCode(err) != "in_use" {
 		t.Fatalf("被引用模板删除应被拒绝: %v", err)
 	}
@@ -75,14 +77,72 @@ func TestFormTemplateStoreCRUDAndDeleteConstraint(t *testing.T) {
 	if err := st.CreateFormTemplate(ctx, tpl2); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.DeleteFormTemplate(ctx, tpl2.ID); err != nil {
+	if err := st.DeleteFormTemplate(ctx, tpl2.ID, 1); err != nil {
 		t.Fatalf("删除未使用模板失败: %v", err)
 	}
 	if _, err := st.GetFormTemplate(ctx, tpl2.ID); !model.Is(err, model.ErrNotFound) {
 		t.Fatalf("删除后应不存在: %v", err)
 	}
-	if err := st.DeleteFormTemplate(ctx, 9999); !model.Is(err, model.ErrNotFound) {
+	if err := st.DeleteFormTemplate(ctx, 9999, 1); !model.Is(err, model.ErrNotFound) {
 		t.Fatalf("删除不存在模板应返回 ErrNotFound: %v", err)
+	}
+}
+
+func TestFormTemplateStoreOptimisticLockConcurrent(t *testing.T) {
+	st := newTestStore(t)
+	ctx := context.Background()
+	tpl := &model.FormTemplate{Name: "并发模板", Schema: testFormSchema(), Status: 1, ChangeNote: "初始版本"}
+	if err := st.CreateFormTemplate(ctx, tpl); err != nil {
+		t.Fatal(err)
+	}
+
+	makeUpdate := func(name, note string) *model.FormTemplate {
+		schema := testFormSchema()
+		schema.Rules = append(schema.Rules, map[string]any{"type": "input", "field": "phone", "title": name})
+		return &model.FormTemplate{ID: tpl.ID, Name: name, Description: name, Schema: schema, Status: 1, ChangeNote: note}
+	}
+	updates := []*model.FormTemplate{makeUpdate("并发A", "A 保存"), makeUpdate("并发B", "B 保存")}
+	errs := make(chan error, len(updates))
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for _, item := range updates {
+		wg.Add(1)
+		go func(tplUpdate *model.FormTemplate) {
+			defer wg.Done()
+			<-start
+			errs <- st.UpdateFormTemplate(ctx, tplUpdate, 1)
+		}(item)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+
+	successes, conflicts := 0, 0
+	for err := range errs {
+		if err == nil {
+			successes++
+			continue
+		}
+		var conflict *model.FormTemplateVersionConflictError
+		if errors.As(err, &conflict) {
+			conflicts++
+			if conflict.Current == nil || conflict.Current.CurrentVersion != 2 || conflict.Current.TemplateID != tpl.ID {
+				t.Fatalf("冲突错误携带的最新版本信息异常: %+v", conflict.Current)
+			}
+			continue
+		}
+		t.Fatalf("并发更新返回非预期错误: %v", err)
+	}
+	if successes != 1 || conflicts != 1 {
+		t.Fatalf("并发同 baseVersion 应只有一个成功: success=%d conflict=%d", successes, conflicts)
+	}
+	got, err := st.GetFormTemplate(ctx, tpl.ID)
+	if err != nil || got.Version != 2 {
+		t.Fatalf("并发后模板版本异常: %+v err=%v", got, err)
+	}
+	versions, err := st.ListFormTemplateVersions(ctx, tpl.ID)
+	if err != nil || len(versions) != 2 || versions[0].Version != 2 || versions[1].Version != 1 {
+		t.Fatalf("并发后版本历史异常: %+v err=%v", versions, err)
 	}
 }
 

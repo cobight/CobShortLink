@@ -25,6 +25,12 @@ export interface FormTemplatePayload {
   schema?: FormSchema
   status?: number
   changeNote?: string
+  // baseVersion 是模板乐观锁版本号，更新/恢复/删除时必填；创建时无需提供。
+  baseVersion?: number
+}
+
+export interface FormTemplateUpdatePayload extends FormTemplatePayload {
+  baseVersion: number
 }
 
 export interface FormTemplateUpdateResult {
@@ -102,11 +108,11 @@ export const formApi = {
   getTemplate(id: number) {
     return api.get<{ template: FormTemplate }>(`/api/v1/form-templates/${id}`)
   },
-  updateTemplate(id: number, payload: FormTemplatePayload) {
+  updateTemplate(id: number, payload: FormTemplateUpdatePayload) {
     return api.patch<FormTemplateUpdateResult>(`/api/v1/form-templates/${id}`, payload)
   },
-  deleteTemplate(id: number) {
-    return api.delete<{ ok: boolean }>(`/api/v1/form-templates/${id}`)
+  deleteTemplate(id: number, baseVersion: number) {
+    return api.delete<{ ok: boolean }>(`/api/v1/form-templates/${id}`, { baseVersion })
   },
   listTemplateVersions(id: number) {
     return api.get<FormTemplateVersionListResult>(`/api/v1/form-templates/${id}/versions`)
@@ -116,10 +122,10 @@ export const formApi = {
       `/api/v1/form-templates/${id}/versions/${version}`,
     )
   },
-  restoreTemplateVersion(id: number, version: number, note = '') {
+  restoreTemplateVersion(id: number, version: number, baseVersion: number, note = '') {
     return api.post<{ template: FormTemplate }>(
       `/api/v1/form-templates/${id}/versions/${version}/restore`,
-      note ? { note } : {},
+      { baseVersion, ...(note ? { note } : {}) },
     )
   },
   listForms(query: FormQuery = {}) {

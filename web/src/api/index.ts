@@ -1,11 +1,14 @@
 export class ApiError extends Error {
   status: number
   code: string
+  // data 保存服务端返回的完整错误 JSON（如模板冲突时的 current 对象）。
+  data?: Record<string, any>
 
-  constructor(status: number, message: string, code = '') {
+  constructor(status: number, message: string, code = '', data?: Record<string, any>) {
     super(message)
     this.status = status
     this.code = code
+    this.data = data
   }
 }
 
@@ -51,10 +54,12 @@ export async function http<T = any>(path: string, options: Options = {}): Promis
   if (!res.ok) {
     let message = `请求失败（${res.status}）`
     let code = ''
+    let data: Record<string, any> | undefined
     try {
       const body = await res.json()
       message = body.error || message
       code = body.code || ''
+      if (body && typeof body === 'object') data = body as Record<string, any>
     } catch {
       // 响应不是 JSON 错误结构
     }
@@ -64,7 +69,7 @@ export async function http<T = any>(path: string, options: Options = {}): Promis
     if (res.status === 403 && code === 'password_change_required') {
       window.dispatchEvent(new CustomEvent('cob-short-link:force-password'))
     }
-    throw new ApiError(res.status, message, code)
+    throw new ApiError(res.status, message, code, data)
   }
   if (res.status === 204) return undefined as T
   const ct = res.headers.get('content-type') || ''
@@ -87,8 +92,8 @@ export const api = {
   patch<T = any>(path: string, body?: unknown) {
     return http<T>(path, { method: 'PATCH', body: JSON.stringify(body) })
   },
-  delete<T = any>(path: string) {
-    return http<T>(path, { method: 'DELETE' })
+  delete<T = any>(path: string, query?: Record<string, unknown>) {
+    return http<T>(path, { method: 'DELETE', query })
   },
   upload<T = any>(path: string, file: File, field = 'file') {
     const fd = new FormData()

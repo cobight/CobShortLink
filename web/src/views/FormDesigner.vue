@@ -6,8 +6,9 @@ import 'vant/lib/index.css'
 import '@/styles/formThemes.css'
 import MobileFormPreview from '@/components/MobileFormPreview.vue'
 import { formApi } from '@/api/forms'
-import type { FormSchema, FormSchemaRule, FormTemplate } from '@/types'
+import type { FormSchema, FormSchemaRule, FormTemplate, FormTemplateConflictCurrent } from '@/types'
 import { errorText, formatUnixTime } from '@/utils/format'
+import { parseTemplateConflict, templateConflictMessage } from '@/utils/templateConflict'
 import { normalizeFormSchema } from '@/utils/formSchema'
 import { setUnsavedWork } from '@/utils/appUpdate'
 import {
@@ -49,6 +50,16 @@ const theme = ref('blue')
 const loadedSettings = ref<Record<string, any>>({})
 const loadedTemplate = ref<FormTemplate | null>(null)
 const changeNote = ref('')
+// baseVersion 是编辑器持有的模板乐观锁版本号：加载/保存成功/另存成功后更新，冲突时保持不变。
+const baseVersion = ref(1)
+
+// 模板乐观锁冲突对话框状态。
+const conflictOpen = ref(false)
+const conflictCurrent = ref<FormTemplateConflictCurrent | null>(null)
+const conflictActing = ref(false)
+const conflictText = computed(() =>
+  conflictCurrent.value ? templateConflictMessage(conflictCurrent.value) : '',
+)
 
 const fields = ref<DesignerField[]>([])
 const selectedUid = ref('')
@@ -348,6 +359,7 @@ function setError(message: string) {
 
 function applyTemplateResult(tpl: FormTemplate, options: { preserveField?: string } = {}) {
   loadedTemplate.value = tpl
+  baseVersion.value = tpl.version > 0 ? tpl.version : 1
   name.value = tpl.name
   description.value = tpl.description
   statusEnabled.value = tpl.status === 1
@@ -388,6 +400,8 @@ async function loadTemplate() {
   warningText.value = ''
   loadError.value = ''
   changeNote.value = ''
+  conflictOpen.value = false
+  conflictCurrent.value = null
   ready.value = false
   loading.value = true
   resetDrag()
@@ -396,6 +410,7 @@ async function loadTemplate() {
   try {
     if (!isEdit.value) {
       loadedTemplate.value = null
+      baseVersion.value = 1
       name.value = ''
       description.value = ''
       statusEnabled.value = true
@@ -656,7 +671,7 @@ function openPreview() {
 }
 
 async function save() {
-  if (saving.value) return
+  if (saving.value || conflictActing.value) return
   error.value = ''
   warningText.value = ''
   if (!name.value.trim()) {
@@ -689,7 +704,10 @@ async function save() {
     if (isEdit.value) {
       if (!entityId.value) throw new Error('模板 ID 不合法')
       const preserveField = selectedField.value?.field
-      const res = await formApi.updateTemplate(entityId.value, payload)
+      const res = await formApi.updateTemplate(entityId.value, {
+        ...payload,
+        baseVersion: baseVersion.value,
+      })
       applyTemplateResult(res.template, { preserveField })
       resetSavedSnapshot()
       changeNote.value = ''
@@ -708,9 +726,115 @@ async function save() {
     }
     if (normalized.warnings.length) ElMessage.warning('部分不受支持的校验规则已忽略')
   } catch (e) {
-    setError(errorText(e, '保存表单模板失败'))
+    const current = parseTemplateConflict(e)
+    if (current) {
+      // 409 冲突：保留本地草稿与旧 baseVersion，弹窗让用户选择加载最新、另存为新模板或取消。
+      conflictCurrent.value = current
+      conflictOpen.value = true
+    } else {
+      setError(errorText(e, '保存表单模板失败'))
+    }
   } finally {
     saving.value = false
+  }
+}
+
+// cancelConflict 关闭冲突对话框并继续编辑本地草稿，旧 baseVersion 保持不变。
+function cancelConflict() {
+  conflictOpen.value = false
+}
+
+// loadLatestVersion 二次确认后放弃本地修改，重新拉取服务端最新模板并重置编辑器状态。
+async function loadLatestVersion() {
+  if (conflictActing.value) return
+  try {
+    await ElMessageBox.confirm(
+      '加载最新版本将放弃你当前未保存的本地修改，确定继续吗？',
+      '放弃本地修改',
+      { type: 'warning', confirmButtonText: '放弃并加载最新', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  conflictActing.value = true
+  try {
+    conflictOpen.value = false
+    await loadTemplate()
+    conflictCurrent.value = null
+    ElMessage.success(`已加载最新版本 v${baseVersion.value}`)
+  } finally {
+    conflictActing.value = false
+  }
+}
+
+// saveAsNewTemplate 将当前本地草稿另存为一个新模板，原模板保持他人的最新版本。
+async function saveAsNewTemplate() {
+  if (conflictActing.value) return
+  const sourceVersion = baseVersion.value
+  const suggestion = `${name.value.trim() || '未命名模板'}-副本`
+  let newName = ''
+  try {
+    const result = await ElMessageBox.prompt(
+      '请输入新模板名称，将基于当前本地草稿创建一个新模板，原模板保持不变。',
+      '另存为新模板',
+      {
+        confirmButtonText: '另存为',
+        cancelButtonText: '取消',
+        inputValue: suggestion,
+        inputPlaceholder: '请输入模板名称',
+        inputValidator: (value: string) => {
+          const text = (value || '').trim()
+          if (!text) return '模板名称不能为空'
+          if (Array.from(text).length > 100) return '模板名称不能超过 100 字符'
+          return true
+        },
+      },
+    )
+    newName = String(result.value || '').trim()
+  } catch {
+    return
+  }
+  if (!newName) return
+  let normalized
+  try {
+    normalized = buildNormalizedSchema()
+  } catch (e) {
+    setError(errorText(e, '表单规则校验失败'))
+    return
+  }
+  conflictActing.value = true
+  try {
+    const localNote = changeNote.value.trim()
+    const suffix = `基于 v${sourceVersion} 另存`
+    const mergedNote = localNote.includes(suffix)
+      ? localNote
+      : localNote
+        ? `基于 v${sourceVersion} 另存：${localNote}`
+        : suffix
+    const note = Array.from(mergedNote).slice(0, 200).join('')
+    const res = await formApi.createTemplate({
+      name: newName,
+      description: description.value.trim(),
+      schema: normalized.schema,
+      status: statusEnabled.value ? 1 : 0,
+      changeNote: note,
+    })
+    conflictOpen.value = false
+    conflictCurrent.value = null
+    applyTemplateResult(res.template)
+    resetSavedSnapshot()
+    changeNote.value = ''
+    if (normalized.warnings.length) ElMessage.warning('部分不受支持的校验规则已忽略')
+    ElMessage.success(`已另存为新模板 v${res.template.version}`)
+    if (entityId.value !== res.template.id) {
+      await router.replace(`/forms/templates/${res.template.id}/design`)
+    }
+  } catch (e) {
+    if (!parseTemplateConflict(e)) {
+      setError(errorText(e, '另存为新模板失败'))
+    }
+  } finally {
+    conflictActing.value = false
   }
 }
 
@@ -727,7 +851,7 @@ function isEditingTarget(target: EventTarget | null): boolean {
 function onKeydown(event: KeyboardEvent) {
   if (!ready.value || loadError.value) return
   if (isEditingTarget(event.target)) return
-  if (previewOpen.value || locationDialogOpen.value) return
+  if (previewOpen.value || locationDialogOpen.value || conflictOpen.value) return
   const field = selectedField.value
   const mod = event.ctrlKey || event.metaKey
   if (!field) {
@@ -1665,6 +1789,68 @@ onBeforeUnmount(() => {
       </div>
       <template #footer>
         <el-button type="primary" @click="locationDialogOpen = false">完成</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="conflictOpen"
+      title="模板版本冲突"
+      width="min(560px, 94vw)"
+      append-to-body
+      :close-on-click-modal="false"
+      class="template-conflict-dialog"
+      data-testid="template-conflict-dialog"
+    >
+      <div class="conflict-dialog-body">
+        <el-alert
+          :title="conflictText"
+          type="warning"
+          show-icon
+          :closable="false"
+          data-testid="template-conflict-message"
+        />
+        <p class="muted conflict-dialog-tip">
+          你的本地修改尚未丢失，仍保留在编辑器中。请选择如何处理：
+        </p>
+        <ul class="conflict-dialog-options">
+          <li>
+            <strong>加载最新版本：</strong>放弃本地修改并重新加载服务端最新内容（v{{
+              conflictCurrent?.currentVersion ?? ''
+            }}）。
+          </li>
+          <li>
+            <strong>将我的修改另存为新模板：</strong>基于当前本地草稿创建新模板，原模板保持他人的最新版本。
+          </li>
+          <li><strong>取消：</strong>关闭弹窗继续编辑本地草稿，之后保存仍会提示冲突。</li>
+        </ul>
+      </div>
+      <template #footer>
+        <div class="conflict-dialog-footer">
+          <el-button
+            :disabled="conflictActing"
+            data-testid="template-conflict-cancel"
+            @click="cancelConflict"
+          >
+            取消
+          </el-button>
+          <el-button
+            :loading="conflictActing"
+            :disabled="saving"
+            data-testid="template-conflict-save-as"
+            @click="saveAsNewTemplate"
+          >
+            将我的修改另存为新模板
+          </el-button>
+          <el-button
+            type="primary"
+            :loading="conflictActing"
+            :disabled="saving"
+            data-testid="template-conflict-load-latest"
+            @click="loadLatestVersion"
+          >
+            加载最新版本
+          </el-button>
+        </div>
       </template>
     </el-dialog>
 
@@ -3176,5 +3362,35 @@ kbd {
     grid-column: 3;
     justify-self: end;
   }
+}
+
+.conflict-dialog-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.conflict-dialog-tip {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.conflict-dialog-options {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--hb-text);
+}
+
+.conflict-dialog-footer {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 </style>

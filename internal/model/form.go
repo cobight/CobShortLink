@@ -51,6 +51,35 @@ type FormTemplateVersion struct {
 	CreatedAt     int64      `json:"createdAt"`
 }
 
+// FormTemplateVersionConflict 描述模板乐观锁冲突时的最新版本信息。
+// 仅返回冲突处理需要的非敏感字段，不包含密码、会话等内部数据。
+type FormTemplateVersionConflict struct {
+	TemplateID     int64  `json:"templateId"`
+	CurrentVersion int    `json:"currentVersion"`
+	UpdatedBy      *int64 `json:"updatedBy,omitempty"`
+	UpdatedByName  string `json:"updatedByName"`
+	UpdatedAt      int64  `json:"updatedAt"`
+	ChangeNote     string `json:"changeNote"`
+}
+
+// FormTemplateVersionConflictError 表示模板写入时的乐观锁版本冲突，
+// 携带最新版本信息供前端展示冲突对话框。
+type FormTemplateVersionConflictError struct {
+	AppError
+	Current *FormTemplateVersionConflict `json:"current"`
+}
+
+// NewFormTemplateVersionConflictError 构造模板乐观锁版本冲突错误。
+func NewFormTemplateVersionConflictError(current *FormTemplateVersionConflict) *FormTemplateVersionConflictError {
+	return &FormTemplateVersionConflictError{
+		AppError: AppError{Code: "template_version_conflict", Message: "模板已被其他操作更新，请刷新后重试"},
+		Current:  current,
+	}
+}
+
+// Unwrap 返回内嵌的 AppError，便于通过 errors.As 提取错误码与消息。
+func (e *FormTemplateVersionConflictError) Unwrap() error { return &e.AppError }
+
 // FormTemplateVersionSummary 是模板版本历史列表项，不含完整规则内容。
 type FormTemplateVersionSummary struct {
 	Version       int    `json:"version"`

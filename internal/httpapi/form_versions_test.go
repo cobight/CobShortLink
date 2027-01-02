@@ -40,7 +40,7 @@ func TestAdminFormTemplateVersionHistoryAndRestore(t *testing.T) {
 
 	// PATCH 内容无变化：不递增版本、不生成新版本，也不覆盖版本说明。
 	unchangedRes, _ := e.adminJSON(t, http.MethodPatch, "/api/v1/form-templates/"+itoa64(tplID), map[string]any{
-		"name": "版本模板", "description": "模板描述", "schema": schema, "status": 1, "changeNote": "不应生成",
+		"name": "版本模板", "description": "模板描述", "schema": schema, "status": 1, "changeNote": "不应生成", "baseVersion": 1,
 	}, http.StatusOK)
 	if unchangedRes["changed"] != false || unchangedRes["template"].(map[string]any)["version"].(float64) != 1 {
 		t.Fatalf("无变化 PATCH 响应异常: %v", unchangedRes)
@@ -53,7 +53,7 @@ func TestAdminFormTemplateVersionHistoryAndRestore(t *testing.T) {
 	// 内容变化：生成 v2，记录版本说明与保存人。
 	newRules := append(httpBaseRules(), map[string]any{"type": "input", "field": "email", "title": "邮箱"})
 	changedRes, _ := e.adminJSON(t, http.MethodPatch, "/api/v1/form-templates/"+itoa64(tplID), map[string]any{
-		"schema": httpFormSchema(newRules...), "changeNote": "新增邮箱字段",
+		"schema": httpFormSchema(newRules...), "changeNote": "新增邮箱字段", "baseVersion": 1,
 	}, http.StatusOK)
 	if changedRes["changed"] != true || changedRes["template"].(map[string]any)["version"].(float64) != 2 {
 		t.Fatalf("内容变化 PATCH 响应异常: %v", changedRes)
@@ -79,7 +79,7 @@ func TestAdminFormTemplateVersionHistoryAndRestore(t *testing.T) {
 		t.Fatalf("表单创建快照异常: %v", form)
 	}
 
-	restoreRes, _ := e.adminJSON(t, http.MethodPost, "/api/v1/form-templates/"+itoa64(tplID)+"/versions/1/restore", map[string]any{}, http.StatusOK)
+	restoreRes, _ := e.adminJSON(t, http.MethodPost, "/api/v1/form-templates/"+itoa64(tplID)+"/versions/1/restore", map[string]any{"baseVersion": 2}, http.StatusOK)
 	restored := restoreRes["template"].(map[string]any)
 	if restored["version"].(float64) != 3 || restored["description"] != "模板描述" ||
 		len(restored["schema"].(map[string]any)["rules"].([]any)) != 3 {
@@ -106,7 +106,7 @@ func TestAdminFormTemplateVersionHistoryAndRestore(t *testing.T) {
 	}
 
 	// 重复恢复相同内容仍生成新版本，支持自定义恢复说明。
-	restoreAgain, _ := e.adminJSON(t, http.MethodPost, "/api/v1/form-templates/"+itoa64(tplID)+"/versions/1/restore", map[string]any{"note": "手动回滚"}, http.StatusOK)
+	restoreAgain, _ := e.adminJSON(t, http.MethodPost, "/api/v1/form-templates/"+itoa64(tplID)+"/versions/1/restore", map[string]any{"note": "手动回滚", "baseVersion": 3}, http.StatusOK)
 	if restoreAgain["template"].(map[string]any)["version"].(float64) != 4 {
 		t.Fatalf("重复恢复应生成 v4: %v", restoreAgain)
 	}
@@ -117,19 +117,19 @@ func TestAdminFormTemplateVersionHistoryAndRestore(t *testing.T) {
 
 	// 错误路径：未知版本/模板 404、非法版本号 400、未知字段 400。
 	e.adminJSON(t, http.MethodGet, "/api/v1/form-templates/"+itoa64(tplID)+"/versions/99", nil, http.StatusNotFound)
-	e.adminJSON(t, http.MethodPost, "/api/v1/form-templates/"+itoa64(tplID)+"/versions/99/restore", map[string]any{}, http.StatusNotFound)
+	e.adminJSON(t, http.MethodPost, "/api/v1/form-templates/"+itoa64(tplID)+"/versions/99/restore", map[string]any{"baseVersion": 4}, http.StatusNotFound)
 	e.adminJSON(t, http.MethodGet, "/api/v1/form-templates/999999/versions", nil, http.StatusNotFound)
 	e.adminJSON(t, http.MethodGet, "/api/v1/form-templates/"+itoa64(tplID)+"/versions/abc", nil, http.StatusBadRequest)
-	e.adminJSON(t, http.MethodPost, "/api/v1/form-templates/"+itoa64(tplID)+"/versions/1/restore", map[string]any{"extra": 1}, http.StatusBadRequest)
+	e.adminJSON(t, http.MethodPost, "/api/v1/form-templates/"+itoa64(tplID)+"/versions/1/restore", map[string]any{"extra": 1, "baseVersion": 4}, http.StatusBadRequest)
 	// 超长版本说明参数校验。
 	longNote := strings.Repeat("长", 201)
 	e.adminJSON(t, http.MethodPatch, "/api/v1/form-templates/"+itoa64(tplID), map[string]any{
-		"description": "新描述", "changeNote": longNote,
+		"description": "新描述", "changeNote": longNote, "baseVersion": 4,
 	}, http.StatusBadRequest)
 
 	// 删除模板后历史版本级联清理，接口 404。
 	e.adminJSON(t, http.MethodDelete, "/api/v1/forms/"+itoa64(formID), nil, http.StatusOK)
-	e.adminJSON(t, http.MethodDelete, "/api/v1/form-templates/"+itoa64(tplID), nil, http.StatusOK)
+	e.adminJSON(t, http.MethodDelete, "/api/v1/form-templates/"+itoa64(tplID)+"?baseVersion=4", nil, http.StatusOK)
 	e.adminJSON(t, http.MethodGet, "/api/v1/form-templates/"+itoa64(tplID)+"/versions", nil, http.StatusNotFound)
 	var remaining int
 	if err := e.store.DB().QueryRowContext(context.Background(),
@@ -187,7 +187,7 @@ func TestAdminFormTemplateVersionsPermissionMatrix(t *testing.T) {
 	e.createTestUser(t, "admin2", "admin", "adminpass123")
 	e.logout(t)
 	e.login(t, "admin2", "adminpass123")
-	restored, _ := e.adminJSON(t, http.MethodPost, restorePath, map[string]any{}, http.StatusOK)
+	restored, _ := e.adminJSON(t, http.MethodPost, restorePath, map[string]any{"baseVersion": 1}, http.StatusOK)
 	if restored["template"].(map[string]any)["version"].(float64) != 2 {
 		t.Fatalf("admin 恢复失败: %v", restored)
 	}
@@ -195,7 +195,7 @@ func TestAdminFormTemplateVersionsPermissionMatrix(t *testing.T) {
 	// 超级管理员可恢复。
 	e.logout(t)
 	e.login(t, "admin", "devpassword123")
-	restoredSuper, _ := e.adminJSON(t, http.MethodPost, restorePath, map[string]any{"note": "超管恢复"}, http.StatusOK)
+	restoredSuper, _ := e.adminJSON(t, http.MethodPost, restorePath, map[string]any{"note": "超管恢复", "baseVersion": 2}, http.StatusOK)
 	if restoredSuper["template"].(map[string]any)["version"].(float64) != 3 {
 		t.Fatalf("super_admin 恢复失败: %v", restoredSuper)
 	}

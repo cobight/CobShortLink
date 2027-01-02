@@ -213,10 +213,50 @@ func (s *Store) GetFormTemplate(ctx context.Context, id int64) (*model.FormTempl
 	return t, nil
 }
 
-// UpdateFormTemplate 更新模板内容；仅在实质内容（名称/描述/规则/状态）变化时
-// 递增 version 并写入新的版本快照。无变化时不修改模板，也不生成新版本。
+// templateVersionConflictError 读取模板最新版本信息并构造乐观锁冲突错误。
+// q 可以是 *sql.Tx 或 *sql.DB，错误不包含任何敏感字段。
+func templateVersionConflictError(ctx context.Context, q interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, id int64) error {
+	var cur model.FormTemplateVersionConflict
+	var updatedBy sql.NullInt64
+	err := q.QueryRowContext(ctx, `SELECT t.version, t.updated_by, t.updated_at,
+		COALESCE(NULLIF(TRIM(u.display_name), ''), u.username, ''),
+		COALESCE((SELECT v.change_note FROM form_template_versions v
+			WHERE v.template_id = t.id AND v.version = t.version), '')
+		FROM form_templates t
+		LEFT JOIN users u ON u.id = t.updated_by
+		WHERE t.id = ?`, id).Scan(
+		&cur.CurrentVersion, &updatedBy, &cur.UpdatedAt, &cur.UpdatedByName, &cur.ChangeNote)
+	if err != nil {
+		return translate(err)
+	}
+	cur.TemplateID = id
+	if cur.CurrentVersion <= 0 {
+		cur.CurrentVersion = 1
+	}
+	if updatedBy.Valid {
+		v := updatedBy.Int64
+		cur.UpdatedBy = &v
+	}
+	return model.NewFormTemplateVersionConflictError(&cur)
+}
+
+// FormTemplateVersionConflict 返回模板当前最新版本信息对应的冲突错误；
+// 模板不存在时返回 ErrNotFound。
+func (s *Store) FormTemplateVersionConflict(ctx context.Context, id int64) error {
+	return templateVersionConflictError(ctx, s.db, id)
+}
+
+// UpdateFormTemplate 按乐观锁更新模板内容：必须在事务内校验 baseVersion 等于
+// 当前 version，条件更新使用 WHERE id = ? AND version = ? 并检查影响行数。
+// 仅在实质内容（名称/描述/规则/状态）变化时递增 version 并写入新的版本快照；
+// 无变化时不修改模板，也不生成新版本（仍要求 baseVersion 匹配）。
 // 保存人记录在 updated_by，版本快照的 created_by 使用本次保存人。
-func (s *Store) UpdateFormTemplate(ctx context.Context, t *model.FormTemplate) error {
+func (s *Store) UpdateFormTemplate(ctx context.Context, t *model.FormTemplate, baseVersion int) error {
+	if baseVersion <= 0 {
+		return model.NewError("invalid_argument", "baseVersion 不能为空且必须为正整数")
+	}
 	ts := now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -238,6 +278,10 @@ func (s *Store) UpdateFormTemplate(ctx context.Context, t *model.FormTemplate) e
 	}
 	if curVersion <= 0 {
 		curVersion = 1
+	}
+	// 事务内先校验 baseVersion，冲突时不做任何修改也不写版本历史。
+	if curVersion != baseVersion {
+		return rollback(templateVersionConflictError(ctx, tx, t.ID))
 	}
 	curSchema, err := decodeFormSchema(curFields)
 	if err != nil {
@@ -268,12 +312,12 @@ func (s *Store) UpdateFormTemplate(ctx context.Context, t *model.FormTemplate) e
 		SET name = ?, description = ?, fields_json = ?, status = ?, version = ?, updated_by = ?, updated_at = ?
 		WHERE id = ? AND version = ?`,
 		t.Name, t.Description, nextFields, t.Status, nextVersion,
-		nullableID(t.UpdatedBy), ts, t.ID, curVersion)
+		nullableID(t.UpdatedBy), ts, t.ID, baseVersion)
 	if err != nil {
 		return rollback(translate(err))
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return rollback(model.NewError("conflict", "模板内容已被其他操作更新，请刷新后重试"))
+		return rollback(templateVersionConflictError(ctx, tx, t.ID))
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO form_template_versions
 		(template_id, version, name, description, fields_json, settings_json, status, change_note, created_by, created_at)
@@ -290,33 +334,46 @@ func (s *Store) UpdateFormTemplate(ctx context.Context, t *model.FormTemplate) e
 	return nil
 }
 
-// DeleteFormTemplate 删除未被表单引用的模板，并清理其版本历史。
-func (s *Store) DeleteFormTemplate(ctx context.Context, id int64) error {
+// DeleteFormTemplate 按乐观锁删除未被表单引用的模板，并清理其版本历史。
+// baseVersion 必须匹配当前 version，否则返回版本冲突错误且不删除任何数据。
+func (s *Store) DeleteFormTemplate(ctx context.Context, id int64, baseVersion int) error {
+	if baseVersion <= 0 {
+		return model.NewError("invalid_argument", "baseVersion 不能为空且必须为正整数")
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
+	rollback := func(err error) error {
+		_ = tx.Rollback()
+		return err
+	}
+	var curVersion int
+	if err := tx.QueryRowContext(ctx, `SELECT version FROM form_templates WHERE id = ?`, id).Scan(&curVersion); err != nil {
+		return rollback(translate(err))
+	}
+	if curVersion <= 0 {
+		curVersion = 1
+	}
+	if curVersion != baseVersion {
+		return rollback(templateVersionConflictError(ctx, tx, id))
+	}
 	var count int64
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(1) FROM forms WHERE template_id = ?`, id).Scan(&count); err != nil {
-		_ = tx.Rollback()
-		return translate(err)
+		return rollback(translate(err))
 	}
 	if count > 0 {
-		_ = tx.Rollback()
-		return model.NewError("in_use", "表单模板仍被表单引用，无法删除")
+		return rollback(model.NewError("in_use", "表单模板仍被表单引用，无法删除"))
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM form_template_versions WHERE template_id = ?`, id); err != nil {
-		_ = tx.Rollback()
-		return translate(err)
+		return rollback(translate(err))
 	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM form_templates WHERE id = ?`, id)
+	res, err := tx.ExecContext(ctx, `DELETE FROM form_templates WHERE id = ? AND version = ?`, id, baseVersion)
 	if err != nil {
-		_ = tx.Rollback()
-		return translate(err)
+		return rollback(translate(err))
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		_ = tx.Rollback()
-		return model.ErrNotFound
+		return rollback(templateVersionConflictError(ctx, tx, id))
 	}
 	return tx.Commit()
 }
@@ -390,10 +447,14 @@ func (s *Store) GetFormTemplateVersion(ctx context.Context, templateID int64, ve
 	return v, nil
 }
 
-// RestoreFormTemplateVersion 将历史版本内容写回模板，并追加一个新版本快照。
+// RestoreFormTemplateVersion 按乐观锁将历史版本内容写回模板，并追加一个新版本快照。
+// baseVersion 必须匹配当前 version，冲突时不做任何更改也不生成新版本；
 // 即使恢复内容与当前内容一致也会生成新版本，以保留恢复操作审计记录；
 // 旧版本历史全部保留。
-func (s *Store) RestoreFormTemplateVersion(ctx context.Context, templateID int64, targetVersion int, changeNote string, actorID *int64) (*model.FormTemplate, error) {
+func (s *Store) RestoreFormTemplateVersion(ctx context.Context, templateID int64, targetVersion int, baseVersion int, changeNote string, actorID *int64) (*model.FormTemplate, error) {
+	if baseVersion <= 0 {
+		return nil, model.NewError("invalid_argument", "baseVersion 不能为空且必须为正整数")
+	}
 	ts := now()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -409,6 +470,9 @@ func (s *Store) RestoreFormTemplateVersion(ctx context.Context, templateID int64
 	}
 	if curVersion <= 0 {
 		curVersion = 1
+	}
+	if curVersion != baseVersion {
+		return nil, rollback(templateVersionConflictError(ctx, tx, templateID))
 	}
 	var name, description, fieldsJSON string
 	var status int
@@ -427,12 +491,12 @@ func (s *Store) RestoreFormTemplateVersion(ctx context.Context, templateID int64
 	res, err := tx.ExecContext(ctx, `UPDATE form_templates
 		SET name = ?, description = ?, fields_json = ?, status = ?, version = ?, updated_by = ?, updated_at = ?
 		WHERE id = ? AND version = ?`,
-		name, description, fieldsJSON, status, nextVersion, nullableID(actorID), ts, templateID, curVersion)
+		name, description, fieldsJSON, status, nextVersion, nullableID(actorID), ts, templateID, baseVersion)
 	if err != nil {
 		return nil, rollback(translate(err))
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return nil, rollback(model.NewError("conflict", "模板内容已被其他操作更新，请刷新后重试"))
+		return nil, rollback(templateVersionConflictError(ctx, tx, templateID))
 	}
 	note := strings.TrimSpace(changeNote)
 	if note == "" {

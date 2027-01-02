@@ -228,6 +228,16 @@ export interface FormTemplateVersion {
   createdAt: number
 }
 
+// FormTemplateConflictCurrent 是模板乐观锁 409 响应携带的最新版本信息。
+export interface FormTemplateConflictCurrent {
+  templateId: number
+  currentVersion: number
+  updatedBy?: number
+  updatedByName: string
+  updatedAt: number
+  changeNote: string
+}
+
 export interface FormItem {
   id: number
   templateId?: number

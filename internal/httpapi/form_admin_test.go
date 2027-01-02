@@ -189,7 +189,7 @@ func TestAdminFormTemplateCRUD(t *testing.T) {
 	}
 
 	// 局部 PATCH 只改名称，保留规则与描述。
-	upd, _ := e.adminJSON(t, http.MethodPatch, "/api/v1/form-templates/"+itoa64(id), map[string]any{"name": "报名模板2"}, http.StatusOK)
+	upd, _ := e.adminJSON(t, http.MethodPatch, "/api/v1/form-templates/"+itoa64(id), map[string]any{"name": "报名模板2", "baseVersion": 1}, http.StatusOK)
 	up := upd["template"].(map[string]any)
 	if up["name"] != "报名模板2" || up["description"] != "模板描述" || len(up["schema"].(map[string]any)["rules"].([]any)) != 3 {
 		t.Fatalf("模板局部更新异常: %v", up)
@@ -213,15 +213,15 @@ func TestAdminFormTemplateCRUD(t *testing.T) {
 
 	// 被表单引用时禁止删除模板。
 	form, _ := e.createHTTPForm(t, map[string]any{"templateId": id, "name": "引用模板的表单", "status": 1})
-	res, _ := e.adminJSON(t, http.MethodDelete, "/api/v1/form-templates/"+itoa64(id), nil, http.StatusConflict)
+	res, _ := e.adminJSON(t, http.MethodDelete, "/api/v1/form-templates/"+itoa64(id)+"?baseVersion=2", nil, http.StatusConflict)
 	if res["code"] != "in_use" {
 		t.Fatalf("被引用模板删除错误码异常: %v", res)
 	}
 	formID := int64(form["id"].(float64))
 	e.adminJSON(t, http.MethodDelete, "/api/v1/forms/"+itoa64(formID), nil, http.StatusOK)
-	e.adminJSON(t, http.MethodDelete, "/api/v1/form-templates/"+itoa64(id), nil, http.StatusOK)
+	e.adminJSON(t, http.MethodDelete, "/api/v1/form-templates/"+itoa64(id)+"?baseVersion=2", nil, http.StatusOK)
 	e.adminJSON(t, http.MethodGet, "/api/v1/form-templates/"+itoa64(id), nil, http.StatusNotFound)
-	e.adminJSON(t, http.MethodDelete, "/api/v1/form-templates/"+itoa64(id), nil, http.StatusNotFound)
+	e.adminJSON(t, http.MethodDelete, "/api/v1/form-templates/"+itoa64(id)+"?baseVersion=2", nil, http.StatusNotFound)
 }
 
 func TestAdminFormCRUDSnapshotAndPasswordRedaction(t *testing.T) {
@@ -249,7 +249,7 @@ func TestAdminFormCRUDSnapshotAndPasswordRedaction(t *testing.T) {
 	// 模板后续增加字段，不影响已创建表单快照。
 	newRules := append(httpBaseRules(), map[string]any{"type": "input", "field": "email", "title": "邮箱"})
 	e.adminJSON(t, http.MethodPatch, "/api/v1/form-templates/"+itoa64(tplID), map[string]any{
-		"schema": httpFormSchema(newRules...),
+		"schema": httpFormSchema(newRules...), "baseVersion": 1,
 	}, http.StatusOK)
 	got, rawGot := e.adminJSON(t, http.MethodGet, "/api/v1/forms/"+itoa64(formID), nil, http.StatusOK)
 	gotForm := got["form"].(map[string]any)
@@ -408,8 +408,8 @@ func TestAdminFormPermissionMatrixAndAnonymous(t *testing.T) {
 	// 运营：模板只读，不可设计/删除模板；可管理表单；可看提交，不可删提交。
 	e.adminJSON(t, http.MethodGet, "/api/v1/form-templates", nil, http.StatusOK)
 	e.adminJSON(t, http.MethodPost, "/api/v1/form-templates", map[string]any{"name": "运营建模板", "schema": httpFormSchema()}, http.StatusForbidden)
-	e.adminJSON(t, http.MethodPatch, "/api/v1/form-templates/"+itoa64(tplID), map[string]any{"name": "改模板"}, http.StatusForbidden)
-	e.adminJSON(t, http.MethodDelete, "/api/v1/form-templates/"+itoa64(tplID), nil, http.StatusForbidden)
+	e.adminJSON(t, http.MethodPatch, "/api/v1/form-templates/"+itoa64(tplID), map[string]any{"name": "改模板", "baseVersion": 1}, http.StatusForbidden)
+	e.adminJSON(t, http.MethodDelete, "/api/v1/form-templates/"+itoa64(tplID)+"?baseVersion=1", nil, http.StatusForbidden)
 	e.adminJSON(t, http.MethodGet, "/api/v1/forms", nil, http.StatusOK)
 	formRes, _ := e.adminJSON(t, http.MethodPost, "/api/v1/forms", map[string]any{"name": "运营表单", "schema": httpFormSchema(), "status": 0}, http.StatusCreated)
 	opFormID := int64(formRes["form"].(map[string]any)["id"].(float64))

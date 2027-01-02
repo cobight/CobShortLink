@@ -45,6 +45,8 @@ type TemplateInput struct {
 	Status      *int
 	// ChangeNote 是本次保存的版本说明，选填，最长 200 字符。
 	ChangeNote string
+	// BaseVersion 是更新模板时客户端持有的版本号（乐观锁），更新必填且必须为正整数。
+	BaseVersion int
 }
 
 const maxTemplateVersionNoteLength = 200
@@ -188,11 +190,19 @@ func (s *Service) CreateTemplate(ctx context.Context, in TemplateInput, actor *m
 	return t, nil
 }
 
-// UpdateTemplate 更新表单模板；模板变更不会自动同步到已创建的表单快照。
+// UpdateTemplate 按乐观锁更新表单模板；baseVersion 必须与当前版本一致，
+// 否则返回带最新版本信息的 template_version_conflict 错误且不做任何更改。
+// 模板变更不会自动同步到已创建的表单快照。
 func (s *Service) UpdateTemplate(ctx context.Context, id int64, in TemplateInput, actor *model.User) (*model.FormTemplate, error) {
+	if in.BaseVersion <= 0 {
+		return nil, invalidf("baseVersion 不能为空且必须为正整数")
+	}
 	existing, err := s.Store.GetFormTemplate(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if existing.Version != in.BaseVersion {
+		return nil, s.Store.FormTemplateVersionConflict(ctx, id)
 	}
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
@@ -222,10 +232,15 @@ func (s *Service) UpdateTemplate(ctx context.Context, id int64, in TemplateInput
 	}
 	existing.UpdatedBy = actorIDPtr(actor)
 	existing.ChangeNote = note
-	if err := s.Store.UpdateFormTemplate(ctx, existing); err != nil {
+	if err := s.Store.UpdateFormTemplate(ctx, existing, in.BaseVersion); err != nil {
 		return nil, err
 	}
 	return s.Store.GetFormTemplate(ctx, id)
+}
+
+// TemplateVersionConflict 返回模板当前最新版本对应的冲突错误，供接口层在预检查失败时使用。
+func (s *Service) TemplateVersionConflict(ctx context.Context, id int64) error {
+	return s.Store.FormTemplateVersionConflict(ctx, id)
 }
 
 // GetTemplate 获取模板详情。
@@ -238,9 +253,13 @@ func (s *Service) ListTemplates(ctx context.Context, filter store.FormTemplateFi
 	return s.Store.ListFormTemplates(ctx, filter)
 }
 
-// DeleteTemplate 删除未被引用的模板及其版本历史。
-func (s *Service) DeleteTemplate(ctx context.Context, id int64) error {
-	return s.Store.DeleteFormTemplate(ctx, id)
+// DeleteTemplate 按乐观锁删除未被引用的模板及其版本历史；
+// baseVersion 必须匹配当前版本，否则返回版本冲突错误且保留模板与历史。
+func (s *Service) DeleteTemplate(ctx context.Context, id int64, baseVersion int) error {
+	if baseVersion <= 0 {
+		return invalidf("baseVersion 不能为空且必须为正整数")
+	}
+	return s.Store.DeleteFormTemplate(ctx, id, baseVersion)
 }
 
 // ListTemplateVersions 返回模板历史版本摘要（倒序）。
@@ -256,9 +275,13 @@ func (s *Service) GetTemplateVersion(ctx context.Context, templateID int64, vers
 	return s.Store.GetFormTemplateVersion(ctx, templateID, version)
 }
 
-// RestoreTemplateVersion 将历史版本内容恢复为模板当前内容，并追加一个新版本记录。
+// RestoreTemplateVersion 按乐观锁将历史版本内容恢复为模板当前内容，并追加一个新版本记录。
+// baseVersion 必须匹配当前版本，冲突时返回带最新版本信息的错误且不生成新版本；
 // 恢复不会影响已创建表单（表单保存独立的字段快照）。
-func (s *Service) RestoreTemplateVersion(ctx context.Context, templateID int64, version int, note string, actor *model.User) (*model.FormTemplate, error) {
+func (s *Service) RestoreTemplateVersion(ctx context.Context, templateID int64, version int, baseVersion int, note string, actor *model.User) (*model.FormTemplate, error) {
+	if baseVersion <= 0 {
+		return nil, invalidf("baseVersion 不能为空且必须为正整数")
+	}
 	if version <= 0 {
 		return nil, model.ErrNotFound
 	}
@@ -266,7 +289,7 @@ func (s *Service) RestoreTemplateVersion(ctx context.Context, templateID int64, 
 	if err != nil {
 		return nil, err
 	}
-	return s.Store.RestoreFormTemplateVersion(ctx, templateID, version, note, actorIDPtr(actor))
+	return s.Store.RestoreFormTemplateVersion(ctx, templateID, version, baseVersion, note, actorIDPtr(actor))
 }
 
 // CreateForm 创建表单实例；指定模板时深拷贝模板规则作为表单快照。

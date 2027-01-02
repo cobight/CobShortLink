@@ -10,8 +10,9 @@ import (
 )
 
 type errorBody struct {
-	Error string `json:"error"`
-	Code  string `json:"code,omitempty"`
+	Error   string `json:"error"`
+	Code    string `json:"code,omitempty"`
+	Current any    `json:"current,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -26,12 +27,19 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeError(w http.ResponseWriter, err error) {
+	var tplConflict *model.FormTemplateVersionConflictError
+	if errors.As(err, &tplConflict) {
+		writeJSON(w, http.StatusConflict, errorBody{
+			Error: tplConflict.Message, Code: tplConflict.Code, Current: tplConflict.Current,
+		})
+		return
+	}
 	status := http.StatusInternalServerError
 	code := model.ErrorCode(err)
 	switch code {
 	case "not_found":
 		status = http.StatusNotFound
-	case "conflict", "in_use", "code_conflict":
+	case "conflict", "template_version_conflict", "in_use", "code_conflict":
 		status = http.StatusConflict
 	case "invalid_argument", "invalid_url", "invalid_code", "invalid_country", "invalid_image", "weak_password":
 		status = http.StatusBadRequest
