@@ -48,6 +48,8 @@ const activePreview = computed(() => versionPreview.value ?? detail.value)
 const activeSchema = computed(
   () => activePreview.value?.schema ?? { version: 1, rules: [], settings: {} },
 )
+// activeTheme 为当前预览快照对应的主题标识，用于右侧预览舞台背景与版本标签。
+const activeTheme = computed(() => getFormTheme(activeSchema.value.settings?.theme).id)
 const previewKey = computed(() => {
   if (versionPreview.value) {
     return `history-${versionPreview.value.templateId}-${versionPreview.value.version}`
@@ -439,187 +441,220 @@ onBeforeUnmount(() => {
     <el-dialog
       v-model="detailOpen"
       title="模板详情"
-      width="min(880px, 96vw)"
-      top="2vh"
+      width="min(1120px, 94vw)"
+      top="8vh"
       destroy-on-close
       append-to-body
       class="template-detail-dialog"
     >
-      <div
-        v-loading="detailLoading"
-        class="template-detail"
-        :class="{ 'has-history-banner': !!versionPreview }"
-      >
+      <div v-loading="detailLoading" class="template-detail">
         <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon />
-        <template v-else-if="detail">
-          <el-descriptions :column="2" border size="small" class="template-meta">
-            <el-descriptions-item label="名称">{{ detail.name }}</el-descriptions-item>
-            <el-descriptions-item label="状态">
-              {{ detail.status === 1 ? '启用' : '停用' }}
-            </el-descriptions-item>
-            <el-descriptions-item label="当前版本">
-              v{{ detail.version || 1 }}
-            </el-descriptions-item>
-            <el-descriptions-item label="主题">
-              {{ getFormTheme(detail.schema?.settings?.theme).name }}
-            </el-descriptions-item>
-            <el-descriptions-item label="字段数">{{ fieldCount(detail) }}</el-descriptions-item>
-            <el-descriptions-item label="引用数">{{ detail.formCount || 0 }}</el-descriptions-item>
-            <el-descriptions-item label="更新时间">{{ formatUnixTime(detail.updatedAt) }}</el-descriptions-item>
-            <el-descriptions-item label="创建时间">{{ formatUnixTime(detail.createdAt) }}</el-descriptions-item>
-            <el-descriptions-item label="描述" :span="2">
-              {{ detail.description || '—' }}
-            </el-descriptions-item>
-          </el-descriptions>
-
-          <div
-            v-if="versionPreview"
-            class="history-preview-banner"
-            role="status"
-            data-testid="history-preview-banner"
-          >
-            <el-icon class="history-preview-icon"><WarningFilled /></el-icon>
-            <div class="history-preview-copy">
-              <strong>正在预览历史版本 v{{ versionPreview.version }}</strong>
-              <span class="muted">
-                保存于 {{ formatUnixTime(versionPreview.createdAt) }}
-                <template v-if="versionPreview.createdByName">
-                  · {{ versionPreview.createdByName }}
-                </template>
-              </span>
+        <div v-else-if="detail" class="detail-layout">
+          <!-- 左侧：模板元信息，右侧内容滚动时保持固定可见 -->
+          <aside class="detail-info-col" data-testid="template-info-panel">
+            <div class="info-head">
+              <h2 class="info-name">{{ detail.name }}</h2>
+              <el-tag size="small" :type="detail.status === 1 ? 'success' : 'info'" effect="light">
+                {{ detail.status === 1 ? '启用' : '停用' }}
+              </el-tag>
             </div>
-            <el-button
-              size="small"
-              type="primary"
-              plain
-              data-testid="back-to-current-version"
-              @click="backToCurrentVersion"
-            >
-              回到当前版本 v{{ detail.version || 1 }}
-            </el-button>
-          </div>
-
-          <el-tabs v-model="detailTab" class="template-tabs">
-            <el-tab-pane label="手机预览" name="preview">
-              <div class="preview-pane">
-                <FormTemplatePreview
-                  :key="previewKey"
-                  :rules="activeSchema.rules ?? []"
-                  :settings="activeSchema.settings ?? {}"
-                  :version="activeSchema.version ?? 1"
-                  :name="activePreview?.name ?? ''"
-                  :description="activePreview?.description ?? ''"
-                />
-                <p class="preview-tip">
-                  预览使用与公开填表页相同的渲染器与主题，仅演示外观和校验交互，不会提交或修改真实数据。
-                </p>
+            <p class="info-desc">{{ detail.description || '暂无描述' }}</p>
+            <dl class="info-list">
+              <div class="info-row">
+                <dt>当前版本</dt>
+                <dd>v{{ detail.version || 1 }}</dd>
               </div>
-            </el-tab-pane>
-            <el-tab-pane label="规则 JSON" name="json">
-              <div class="json-pane">
-                <div class="json-toolbar">
-                  <span class="muted json-caption">
+              <div class="info-row">
+                <dt>主题</dt>
+                <dd>{{ getFormTheme(detail.schema?.settings?.theme).name }}</dd>
+              </div>
+              <div class="info-row">
+                <dt>字段数</dt>
+                <dd>{{ fieldCount(detail) }}</dd>
+              </div>
+              <div class="info-row">
+                <dt>引用数</dt>
+                <dd>{{ detail.formCount || 0 }}</dd>
+              </div>
+              <div class="info-row">
+                <dt>更新时间</dt>
+                <dd>{{ formatUnixTime(detail.updatedAt) }}</dd>
+              </div>
+              <div class="info-row">
+                <dt>创建时间</dt>
+                <dd>{{ formatUnixTime(detail.createdAt) }}</dd>
+              </div>
+            </dl>
+            <p class="info-tip muted">
+              预览使用与公开填表页相同的渲染器与主题，仅演示外观和校验交互，不会提交或修改真实数据。
+            </p>
+          </aside>
+
+          <!-- 右侧：手机预览 / 规则 JSON / 历史版本，内容占主要宽高并可独立滚动 -->
+          <section class="detail-content-col" :class="{ 'has-history-banner': !!versionPreview }">
+            <div
+              v-if="versionPreview"
+              class="history-preview-banner"
+              role="status"
+              data-testid="history-preview-banner"
+            >
+              <el-icon class="history-preview-icon"><WarningFilled /></el-icon>
+              <div class="history-preview-copy">
+                <strong>正在预览历史版本 v{{ versionPreview.version }}</strong>
+                <span class="muted">
+                  保存于 {{ formatUnixTime(versionPreview.createdAt) }}
+                  <template v-if="versionPreview.createdByName">
+                    · {{ versionPreview.createdByName }}
+                  </template>
+                </span>
+              </div>
+              <el-button
+                size="small"
+                type="primary"
+                plain
+                data-testid="back-to-current-version"
+                @click="backToCurrentVersion"
+              >
+                回到当前版本 v{{ detail.version || 1 }}
+              </el-button>
+            </div>
+
+            <el-tabs v-model="detailTab" class="template-tabs">
+              <el-tab-pane label="手机预览" name="preview">
+                <div
+                  class="preview-pane"
+                  :data-form-theme="activeTheme"
+                  data-testid="template-preview-stage"
+                >
+                  <span
+                    class="preview-version-tag"
+                    :class="{ history: !!versionPreview }"
+                    data-testid="preview-version-tag"
+                  >
                     {{
                       versionPreview
-                        ? `历史版本 v${versionPreview.version} 的 rules 与 settings（格式化展示）`
-                        : '模板 rules 与 settings（格式化展示）'
+                        ? `历史版本 v${versionPreview.version}`
+                        : `当前版本 v${detail.version || 1}`
                     }}
                   </span>
-                  <el-button
-                    size="small"
-                    type="primary"
-                    plain
-                    data-testid="copy-template-json"
-                    @click="copySchemaJson"
-                  >
-                    <el-icon><CopyDocument /></el-icon>
-                    {{ copied ? '已复制' : '复制 JSON' }}
-                  </el-button>
+                  <FormTemplatePreview
+                    :key="previewKey"
+                    :rules="activeSchema.rules ?? []"
+                    :settings="activeSchema.settings ?? {}"
+                    :version="activeSchema.version ?? 1"
+                    :name="activePreview?.name ?? ''"
+                    :description="activePreview?.description ?? ''"
+                  />
                 </div>
-                <pre class="schema-preview" data-testid="template-schema-json">{{ detailSchemaJson }}</pre>
-              </div>
-            </el-tab-pane>
-            <el-tab-pane label="历史版本" name="history">
-              <div v-loading="versionsLoading" class="history-pane" data-testid="template-version-history">
-                <el-alert
-                  v-if="versionsError"
-                  :title="versionsError"
-                  type="error"
-                  :closable="false"
-                  show-icon
-                />
-                <div v-else-if="!versions.length && !versionsLoading" class="history-empty muted">
-                  暂无历史版本
-                </div>
-                <el-timeline v-else class="version-timeline">
-                  <el-timeline-item
-                    v-for="item in versions"
-                    :key="item.version"
-                    :timestamp="formatUnixTime(item.createdAt)"
-                    placement="top"
-                    :type="item.current ? 'primary' : undefined"
-                    :hollow="!item.current"
-                  >
-                    <div
-                      class="version-item"
-                      :class="{ current: item.current }"
-                      :data-testid="`version-item-${item.version}`"
+              </el-tab-pane>
+              <el-tab-pane label="规则 JSON" name="json">
+                <div class="json-pane">
+                  <div class="json-toolbar">
+                    <span class="muted json-caption">
+                      {{
+                        versionPreview
+                          ? `历史版本 v${versionPreview.version} 的 rules 与 settings（格式化展示）`
+                          : '模板 rules 与 settings（格式化展示）'
+                      }}
+                    </span>
+                    <el-button
+                      size="small"
+                      type="primary"
+                      plain
+                      data-testid="copy-template-json"
+                      @click="copySchemaJson"
                     >
-                      <div class="version-head">
-                        <div class="version-title">
-                          <span class="version-number">v{{ item.version }}</span>
-                          <el-tag
-                            v-if="item.current"
-                            size="small"
-                            type="success"
-                            effect="light"
-                          >
-                            当前版本
-                          </el-tag>
+                      <el-icon><CopyDocument /></el-icon>
+                      {{ copied ? '已复制' : '复制 JSON' }}
+                    </el-button>
+                  </div>
+                  <pre class="schema-preview" data-testid="template-schema-json">{{ detailSchemaJson }}</pre>
+                </div>
+              </el-tab-pane>
+              <el-tab-pane label="历史版本" name="history">
+                <div v-loading="versionsLoading" class="history-pane" data-testid="template-version-history">
+                  <el-alert
+                    v-if="versionsError"
+                    :title="versionsError"
+                    type="error"
+                    :closable="false"
+                    show-icon
+                  />
+                  <div v-else-if="!versions.length && !versionsLoading" class="history-empty muted">
+                    暂无历史版本
+                  </div>
+                  <el-timeline v-else class="version-timeline">
+                    <el-timeline-item
+                      v-for="item in versions"
+                      :key="item.version"
+                      :timestamp="formatUnixTime(item.createdAt)"
+                      placement="top"
+                      :type="item.current ? 'primary' : undefined"
+                      :hollow="!item.current"
+                    >
+                      <div
+                        class="version-item"
+                        :class="{ current: item.current }"
+                        :data-testid="`version-item-${item.version}`"
+                      >
+                        <div class="version-head">
+                          <div class="version-title">
+                            <span class="version-number">v{{ item.version }}</span>
+                            <el-tag
+                              v-if="item.current"
+                              size="small"
+                              type="success"
+                              effect="light"
+                            >
+                              当前版本
+                            </el-tag>
+                          </div>
+                          <div class="version-actions">
+                            <el-button
+                              size="small"
+                              text
+                              type="primary"
+                              :loading="previewLoadingVersion === item.version"
+                              :disabled="
+                                previewLoadingVersion !== null &&
+                                previewLoadingVersion !== item.version
+                              "
+                              :data-testid="`version-preview-${item.version}`"
+                              @click="previewVersion(item)"
+                            >
+                              预览
+                            </el-button>
+                            <el-button
+                              v-if="canWrite && !item.current"
+                              size="small"
+                              text
+                              type="warning"
+                              :loading="restoringVersion === item.version"
+                              :disabled="
+                                restoringVersion !== null && restoringVersion !== item.version
+                              "
+                              :data-testid="`version-restore-${item.version}`"
+                              @click="restoreVersion(item)"
+                            >
+                              恢复到此版本
+                            </el-button>
+                          </div>
                         </div>
-                        <div class="version-actions">
-                          <el-button
-                            size="small"
-                            text
-                            type="primary"
-                            :loading="previewLoadingVersion === item.version"
-                            :disabled="
-                              previewLoadingVersion !== null &&
-                              previewLoadingVersion !== item.version
-                            "
-                            :data-testid="`version-preview-${item.version}`"
-                            @click="previewVersion(item)"
-                          >
-                            预览
-                          </el-button>
-                          <el-button
-                            v-if="canWrite && !item.current"
-                            size="small"
-                            text
-                            type="warning"
-                            :loading="restoringVersion === item.version"
-                            :disabled="restoringVersion !== null && restoringVersion !== item.version"
-                            :data-testid="`version-restore-${item.version}`"
-                            @click="restoreVersion(item)"
-                          >
-                            恢复到此版本
-                          </el-button>
+                        <div class="version-meta muted">
+                          <span>操作人：{{ item.createdByName || '系统' }}</span>
+                          <span>{{ item.fieldCount }} 个字段</span>
+                        </div>
+                        <div class="version-note">
+                          {{ item.changeNote || '未填写版本说明' }}
                         </div>
                       </div>
-                      <div class="version-meta muted">
-                        <span>操作人：{{ item.createdByName || '系统' }}</span>
-                        <span>{{ item.fieldCount }} 个字段</span>
-                      </div>
-                      <div class="version-note">
-                        {{ item.changeNote || '未填写版本说明' }}
-                      </div>
-                    </div>
-                  </el-timeline-item>
-                </el-timeline>
-              </div>
-            </el-tab-pane>
-          </el-tabs>
-        </template>
+                    </el-timeline-item>
+                  </el-timeline>
+                </div>
+              </el-tab-pane>
+            </el-tabs>
+          </section>
+        </div>
       </div>
       <template #footer>
         <el-button @click="detailOpen = false">关闭</el-button>
@@ -640,30 +675,180 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+/* 查看弹框：固定宽高并采用自定义 flex 布局，头部/底部定高，主体与右侧内容区独立滚动。 */
+:global(.template-detail-dialog) {
+  display: flex;
+  flex-direction: column;
+  height: min(840px, 84vh);
+  max-height: 84vh;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 14px;
+}
+
+:global(.template-detail-dialog .el-dialog__header) {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: 40px;
+  margin: 0;
+  padding: 0 18px;
+  border-bottom: 1px solid var(--hb-border);
+  box-sizing: border-box;
+}
+
+:global(.template-detail-dialog .el-dialog__title) {
+  font-size: 15px;
+  font-weight: 650;
+  line-height: 40px;
+}
+
+:global(.template-detail-dialog .el-dialog__headerbtn) {
+  top: 0;
+  width: 40px;
+  height: 40px;
+}
+
+:global(.template-detail-dialog .el-dialog__body) {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 8px 16px;
+  overflow: hidden;
+}
+
+:global(.template-detail-dialog .el-dialog__footer) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: 0 0 auto;
+  gap: 8px;
+  padding: 6px 16px;
+  border-top: 1px solid var(--hb-border);
+  box-sizing: border-box;
+}
+
+:global(.template-detail-dialog .el-dialog__footer .el-button + .el-button) {
+  margin-left: 0;
+}
+
 .template-detail {
-  min-height: 120px;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
-.template-meta :deep(.el-descriptions__label) {
-  white-space: nowrap;
+.detail-layout {
+  display: grid;
+  grid-template-columns: minmax(220px, 272px) minmax(0, 1fr);
+  gap: 16px;
+  height: 100%;
+  min-height: 0;
 }
 
-.template-meta :deep(.el-descriptions__content) {
+.detail-info-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  padding: 14px;
+  border: 1px solid var(--hb-border);
+  border-radius: 12px;
+  background: #f8fafc;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.info-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.info-name {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.4;
+  font-weight: 650;
+  color: var(--hb-text);
   word-break: break-word;
 }
 
-/* 历史版本横幅会占用额外高度，预览历史快照时同步收紧手机外框，保持 9:16 且不超出视口。 */
-.template-detail.has-history-banner :deep(.template-phone-frame) {
-  --phone-frame-height: min(580px, calc(100dvh - 500px), calc(100cqi * 16 / 9));
+.info-head .el-tag {
+  flex-shrink: 0;
+}
+
+.info-desc {
+  margin: 0;
+  padding-bottom: 10px;
+  border-bottom: 1px dashed var(--hb-border);
+  color: var(--hb-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.info-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+}
+
+.info-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.info-row dt {
+  flex-shrink: 0;
+  color: var(--hb-muted);
+}
+
+.info-row dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--hb-text);
+  font-weight: 500;
+  text-align: right;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.info-tip {
+  margin: auto 0 0;
+  padding-top: 10px;
+  border-top: 1px dashed var(--hb-border);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.detail-content-col {
+  --template-phone-frame-height: min(640px, calc(84vh - 150px), calc((94vw - 64px) * 16 / 9));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.detail-content-col.has-history-banner {
+  --template-phone-frame-height: min(640px, calc(84vh - 190px), calc((94vw - 64px) * 16 / 9));
 }
 
 .history-preview-banner {
   display: flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: 10px;
   flex-wrap: wrap;
-  margin-top: 14px;
-  padding: 10px 12px;
+  padding: 7px 12px;
   border-radius: 8px;
   border: 1px solid #f3d19e;
   background: #fdf6ec;
@@ -679,11 +864,13 @@ onBeforeUnmount(() => {
 
 .history-preview-copy {
   display: flex;
-  flex-direction: column;
-  gap: 2px;
+  flex-direction: row;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 1px 8px;
   flex: 1;
   min-width: 160px;
-  line-height: 1.5;
+  line-height: 1.45;
   word-break: break-word;
 }
 
@@ -693,32 +880,92 @@ onBeforeUnmount(() => {
 }
 
 .template-tabs {
-  margin-top: 14px;
-}
-
-.template-tabs :deep(.el-tabs__header) {
-  margin-bottom: 12px;
-}
-
-.preview-pane {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
-  align-items: center;
-  gap: 10px;
+  min-height: 0;
   min-width: 0;
 }
 
-.preview-tip {
-  margin: 0;
-  max-width: 540px;
-  text-align: center;
-  color: var(--hb-muted);
+.template-tabs :deep(.el-tabs__header) {
+  flex: 0 0 auto;
+  margin-bottom: 6px;
+}
+
+.template-tabs :deep(.el-tabs__item) {
+  height: 32px;
+  line-height: 32px;
+}
+
+.template-tabs :deep(.el-tabs__content) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.template-tabs :deep(.el-tab-pane) {
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+}
+
+.preview-pane {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 100%;
+  padding: 4px 8px 6px;
+  border: 1px solid color-mix(in srgb, var(--form-primary) 16%, var(--hb-border));
+  border-radius: 12px;
+  background:
+    radial-gradient(
+      circle at 50% 18%,
+      color-mix(in srgb, var(--form-primary) 14%, transparent) 0%,
+      transparent 62%
+    ),
+    var(--form-stage-bg, #eef2f7);
+  box-sizing: border-box;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+/* 预览舞台上的手机外框加强一圈浅色描边，暗黑主题下也能与深色背景区分。 */
+.preview-pane :deep(.phone-frame) {
+  box-shadow:
+    0 22px 50px rgba(2, 6, 23, 0.38),
+    0 0 0 1px rgba(148, 163, 184, 0.3),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+.preview-version-tag {
+  position: absolute;
+  top: 8px;
+  left: 10px;
+  z-index: 2;
+  max-width: calc(100% - 20px);
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--form-primary) 30%, transparent);
+  background: color-mix(in srgb, var(--form-primary-soft) 88%, #ffffff);
+  color: var(--form-primary-strong);
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.5;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.preview-version-tag.history {
+  border-color: #f3d19e;
+  background: #fdf6ec;
+  color: #8a5a00;
 }
 
 .json-pane {
   min-width: 0;
+  padding-bottom: 4px;
 }
 
 .json-toolbar {
@@ -738,8 +985,7 @@ onBeforeUnmount(() => {
 .schema-preview {
   margin: 0;
   padding: 12px;
-  max-height: min(460px, 52vh);
-  overflow: auto;
+  overflow: visible;
   border-radius: 8px;
   background: #f6f8fa;
   border: 1px solid var(--hb-border);
@@ -754,6 +1000,7 @@ onBeforeUnmount(() => {
 .history-pane {
   min-height: 120px;
   min-width: 0;
+  padding-bottom: 4px;
 }
 
 .history-empty {
@@ -764,9 +1011,6 @@ onBeforeUnmount(() => {
 
 .version-timeline {
   padding: 4px 0 0 2px;
-  max-height: min(460px, 52vh);
-  overflow-y: auto;
-  overflow-x: hidden;
 }
 
 .version-timeline :deep(.el-timeline-item__timestamp) {
@@ -833,80 +1077,109 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
 }
 
-/* 窄视口下压缩模板元信息与标签栏高度，把更多空间留给 9:16 手机预览。 */
-@media (max-width: 760px) {
+/* 窄屏（<900px）：上下堆叠并优先展示手机预览选项卡，元信息排在下方；弹窗主体可滚动且无横向溢出。 */
+@media (max-width: 900px) {
   :global(.template-detail-dialog) {
-    padding: 12px;
-    margin-top: 2vh !important;
+    height: 88vh;
+    max-height: 88vh;
+    margin-top: 6vh !important;
+    border-radius: 12px;
   }
 
   :global(.template-detail-dialog .el-dialog__header) {
-    padding-bottom: 8px;
+    height: 38px;
+    padding: 0 14px;
+  }
+
+  :global(.template-detail-dialog .el-dialog__title) {
+    line-height: 38px;
+  }
+
+  :global(.template-detail-dialog .el-dialog__headerbtn) {
+    width: 38px;
+    height: 38px;
   }
 
   :global(.template-detail-dialog .el-dialog__body) {
-    padding: 8px 0;
+    padding: 8px 12px;
   }
 
   :global(.template-detail-dialog .el-dialog__footer) {
-    padding-top: 8px;
+    padding: 6px 12px;
   }
 
-  .template-meta :deep(.el-descriptions__body) {
-    font-size: 11px;
-    line-height: 1.4;
+  .template-detail {
+    overflow-y: auto;
+    scrollbar-width: thin;
   }
 
-  .template-meta :deep(.el-descriptions__label),
-  .template-meta :deep(.el-descriptions__content) {
-    padding: 4px 6px !important;
-    font-size: 11px;
-    line-height: 1.4;
+  .detail-layout {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    height: auto;
+    min-height: 0;
+  }
+
+  .detail-content-col,
+  .detail-content-col.has-history-banner {
+    --template-phone-frame-height: min(640px, calc((94vw - 60px) * 16 / 9));
+    order: 1;
+    flex: none;
+  }
+
+  .detail-info-col {
+    order: 2;
+    flex: none;
+    overflow: visible;
+    padding: 12px;
   }
 
   .template-tabs {
-    margin-top: 8px;
+    display: block;
   }
 
-  .template-tabs :deep(.el-tabs__header) {
-    margin-bottom: 8px;
+  .template-tabs :deep(.el-tabs__content) {
+    overflow: visible;
   }
 
-  .template-tabs :deep(.el-tabs__item) {
-    height: 34px;
-    line-height: 34px;
-    padding: 0 10px;
-    font-size: 13px;
+  .template-tabs :deep(.el-tab-pane) {
+    height: auto;
+    overflow: visible;
   }
 
   .preview-pane {
-    gap: 6px;
+    min-height: 0;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 8px 8px 10px;
   }
 
-  .preview-tip {
-    max-width: 330px;
-    font-size: 11px;
-    line-height: 1.45;
+  .history-preview-copy {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+
+  .preview-version-tag {
+    position: static;
+    align-self: flex-start;
   }
 
   .history-preview-banner {
-    margin-top: 8px;
-    padding: 6px 8px;
-    gap: 6px;
-    font-size: 11px;
+    padding: 6px 10px;
+    gap: 8px;
+    font-size: 12px;
   }
 
   .history-preview-copy {
     min-width: 120px;
-    line-height: 1.35;
+    line-height: 1.4;
   }
 
   .history-preview-copy strong {
     font-size: 12px;
   }
-
-  .template-detail.has-history-banner :deep(.template-phone-frame) {
-    --phone-frame-height: min(540px, calc(100dvh - 440px), calc(100cqi * 16 / 9));
-  }
 }
 </style>
+

@@ -59,13 +59,20 @@ const displayName = computed(() => props.name.trim() || '未命名表单')
   container-type: inline-size;
 }
 
+/* 父级可通过 --template-phone-frame-height 覆盖手机外框高度（如模板查看弹框左右布局）；未覆盖时沿用默认自适应规则。 */
 .template-preview :deep(.template-phone-frame) {
-  --phone-frame-height: min(580px, calc(100dvh - 440px), calc(100cqi * 16 / 9));
+  --phone-frame-height: var(
+    --template-phone-frame-height,
+    min(580px, calc(100dvh - 440px), calc(100cqi * 16 / 9))
+  );
 }
 
 @media (max-width: 760px) {
   .template-preview :deep(.template-phone-frame) {
-    --phone-frame-height: min(540px, calc(100dvh - 376px), calc(100cqi * 16 / 9));
+    --phone-frame-height: var(
+      --template-phone-frame-height,
+      min(540px, calc(100dvh - 376px), calc(100cqi * 16 / 9))
+    );
   }
 }
 </style>
