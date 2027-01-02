@@ -49,7 +49,7 @@
 
 | 路由 | 页面 | 所需权限 |
 | --- | --- | --- |
-| `/forms/templates` | 表单模板列表（查看、删除确认、进入设计、从启用模板创建表单） | `form:template:read`；新建/设计/删除需 `form:template:write`；从模板创建表单需 `form:write` |
+| `/forms/templates` | 表单模板列表（查看弹框默认手机预览、可切换规则 JSON 并复制；删除确认、进入设计、从启用模板创建表单） | `form:template:read`；新建/设计/删除需 `form:template:write`；从模板创建表单需 `form:write` |
 | `/forms/templates/new` | 新建表单模板 | `form:template:write` |
 | `/forms/templates/:id/design` | 表单模板设计器（懒加载） | `form:template:write` |
 | `/forms` | 表单管理列表（新建/编辑/启停/密码/二维码与链接/删除） | `form:read`；写操作需 `form:write`；生成短链需额外 `link:write`（域名下拉需 `domain:read`）；提交记录入口需 `form:submission:read` |

@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError } from '@/api'
 import { formApi } from '@/api/forms'
+import FormTemplatePreview from '@/components/FormTemplatePreview.vue'
 import type { FormTemplate } from '@/types'
 import { useAuthStore } from '@/stores/auth'
+import { getFormTheme } from '@/utils/formThemes'
 import { errorText, formatUnixTime } from '@/utils/format'
 
 const auth = useAuthStore()
@@ -25,6 +27,14 @@ const detailOpen = ref(false)
 const detailLoading = ref(false)
 const detail = ref<FormTemplate | null>(null)
 const detailError = ref('')
+const detailTab = ref<'preview' | 'json'>('preview')
+const copied = ref(false)
+let copyTimer: number | undefined
+
+const detailSchemaJson = computed(() => {
+  const schema = detail.value?.schema ?? { version: 1, rules: [], settings: {} }
+  return JSON.stringify(schema, null, 2)
+})
 
 async function load() {
   loading.value = true
@@ -76,6 +86,8 @@ async function openDetail(tpl: FormTemplate) {
   detailOpen.value = true
   detailLoading.value = true
   detailError.value = ''
+  detailTab.value = 'preview'
+  copied.value = false
   detail.value = tpl
   try {
     const res = await formApi.getTemplate(tpl.id)
@@ -84,6 +96,49 @@ async function openDetail(tpl: FormTemplate) {
     detailError.value = errorText(e, '读取模板详情失败')
   } finally {
     detailLoading.value = false
+  }
+}
+
+// fallbackCopyText 在非安全上下文或 clipboard 不可用时通过隐藏文本域复制文本。
+function fallbackCopyText(text: string) {
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.setAttribute('readonly', '')
+  textarea.style.position = 'fixed'
+  textarea.style.top = '-9999px'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  textarea.select()
+  let ok = false
+  try {
+    ok = document.execCommand('copy')
+  } finally {
+    document.body.removeChild(textarea)
+  }
+  if (!ok) throw new Error('copy failed')
+}
+
+async function copySchemaJson() {
+  const text = detailSchemaJson.value
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(text)
+      } catch {
+        // clipboard API 被权限或焦点策略拒绝时回退到文本域复制。
+        fallbackCopyText(text)
+      }
+    } else {
+      fallbackCopyText(text)
+    }
+    copied.value = true
+    ElMessage.success('规则 JSON 已复制到剪贴板')
+    if (copyTimer !== undefined) window.clearTimeout(copyTimer)
+    copyTimer = window.setTimeout(() => {
+      copied.value = false
+    }, 2000)
+  } catch {
+    ElMessage.error('复制失败，请手动选中文本后复制')
   }
 }
 
@@ -110,6 +165,10 @@ async function remove(tpl: FormTemplate) {
 }
 
 onMounted(load)
+
+onBeforeUnmount(() => {
+  if (copyTimer !== undefined) window.clearTimeout(copyTimer)
+})
 </script>
 
 <template>
@@ -233,14 +292,27 @@ onMounted(load)
       </div>
     </div>
 
-    <el-dialog v-model="detailOpen" title="模板详情" width="720px">
-      <div v-loading="detailLoading">
+    <el-dialog
+      v-model="detailOpen"
+      title="模板详情"
+      width="min(880px, 94vw)"
+      top="4vh"
+      destroy-on-close
+      append-to-body
+    >
+      <div v-loading="detailLoading" class="template-detail">
         <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon />
         <template v-else-if="detail">
-          <el-descriptions :column="2" border size="small">
+          <el-descriptions :column="2" border size="small" class="template-meta">
             <el-descriptions-item label="名称">{{ detail.name }}</el-descriptions-item>
             <el-descriptions-item label="状态">
               {{ detail.status === 1 ? '启用' : '停用' }}
+            </el-descriptions-item>
+            <el-descriptions-item label="版本">
+              v{{ detail.schema?.version ?? 1 }}
+            </el-descriptions-item>
+            <el-descriptions-item label="主题">
+              {{ getFormTheme(detail.schema?.settings?.theme).name }}
             </el-descriptions-item>
             <el-descriptions-item label="字段数">{{ fieldCount(detail) }}</el-descriptions-item>
             <el-descriptions-item label="引用数">{{ detail.formCount || 0 }}</el-descriptions-item>
@@ -250,8 +322,42 @@ onMounted(load)
               {{ detail.description || '—' }}
             </el-descriptions-item>
           </el-descriptions>
-          <div class="muted" style="margin: 16px 0 8px; font-size: 12px">规则 JSON</div>
-          <pre class="schema-preview">{{ JSON.stringify(detail.schema, null, 2) }}</pre>
+
+          <el-tabs v-model="detailTab" class="template-tabs">
+            <el-tab-pane label="手机预览" name="preview">
+              <div class="preview-pane">
+                <FormTemplatePreview
+                  :key="`${detail.id}-${detail.updatedAt}`"
+                  :rules="detail.schema?.rules ?? []"
+                  :settings="detail.schema?.settings ?? {}"
+                  :version="detail.schema?.version ?? 1"
+                  :name="detail.name"
+                  :description="detail.description"
+                />
+                <p class="preview-tip">
+                  预览使用与公开填表页相同的渲染器与主题，仅演示外观和校验交互，不会提交或修改真实数据。
+                </p>
+              </div>
+            </el-tab-pane>
+            <el-tab-pane label="规则 JSON" name="json">
+              <div class="json-pane">
+                <div class="json-toolbar">
+                  <span class="muted json-caption">模板 rules 与 settings（格式化展示）</span>
+                  <el-button
+                    size="small"
+                    type="primary"
+                    plain
+                    data-testid="copy-template-json"
+                    @click="copySchemaJson"
+                  >
+                    <el-icon><CopyDocument /></el-icon>
+                    {{ copied ? '已复制' : '复制 JSON' }}
+                  </el-button>
+                </div>
+                <pre class="schema-preview" data-testid="template-schema-json">{{ detailSchemaJson }}</pre>
+              </div>
+            </el-tab-pane>
+          </el-tabs>
         </template>
       </div>
       <template #footer>
@@ -273,10 +379,65 @@ onMounted(load)
 </template>
 
 <style scoped>
+.template-detail {
+  min-height: 120px;
+}
+
+.template-meta :deep(.el-descriptions__label) {
+  white-space: nowrap;
+}
+
+.template-meta :deep(.el-descriptions__content) {
+  word-break: break-word;
+}
+
+.template-tabs {
+  margin-top: 14px;
+}
+
+.template-tabs :deep(.el-tabs__header) {
+  margin-bottom: 12px;
+}
+
+.preview-pane {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.preview-tip {
+  margin: 0;
+  max-width: 540px;
+  text-align: center;
+  color: var(--hb-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.json-pane {
+  min-width: 0;
+}
+
+.json-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+
+.json-caption {
+  font-size: 12px;
+  line-height: 1.5;
+}
+
 .schema-preview {
   margin: 0;
   padding: 12px;
-  max-height: 360px;
+  max-height: min(460px, 52vh);
   overflow: auto;
   border-radius: 8px;
   background: #f6f8fa;
@@ -285,6 +446,7 @@ onMounted(load)
   font-size: 12px;
   line-height: 1.6;
   white-space: pre-wrap;
-  word-break: break-all;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 </style>

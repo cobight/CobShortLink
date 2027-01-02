@@ -144,7 +144,11 @@ function resetPreview() {
               :option="formOption"
             />
           </div>
-          <div v-else class="preview-empty">该表单暂未配置可填写字段。</div>
+          <div v-else class="preview-empty">
+            <div class="preview-empty-icon" aria-hidden="true">＋</div>
+            <div class="preview-empty-title">该模板暂未配置可填写字段</div>
+            <div class="preview-empty-desc">添加字段后即可在此预览手机端填写效果</div>
+          </div>
           <div v-if="locationRules.length" class="preview-location-note">
             包含隐藏定位字段
             <template v-for="rule in locationRules" :key="rule.field">
@@ -324,10 +328,37 @@ function resetPreview() {
 }
 
 .preview-empty {
-  padding: 22px 0;
+  padding: 18px 8px 12px;
   text-align: center;
   color: var(--form-muted);
   font-size: 14px;
+}
+
+.preview-empty-icon {
+  width: 42px;
+  height: 42px;
+  margin: 0 auto 10px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--form-primary-soft);
+  color: var(--form-primary);
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.preview-empty-title {
+  color: var(--form-text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+.preview-empty-desc {
+  margin-top: 4px;
+  color: var(--form-muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .preview-location-note {
