@@ -27,6 +27,8 @@ const (
 	PermDomainRead   = "domain:read"
 	PermDomainWrite  = "domain:write"
 	PermSettingsRead = "settings:read"
+	// PermSettingsWrite 允许修改全局集成配置（高德 Key 与 S3 桶配置），仅内置 admin/super_admin 拥有。
+	PermSettingsWrite = "settings:write"
 
 	PermFormTemplateRead     = "form:template:read"
 	PermFormTemplateWrite    = "form:template:write"
@@ -53,6 +55,7 @@ var registry = []Permission{
 	{PermDomainRead, "查看短链域名", "短链域名"},
 	{PermDomainWrite, "管理短链域名", "短链域名"},
 	{PermSettingsRead, "查看系统设置", "系统设置"},
+	{PermSettingsWrite, "修改全局集成配置", "系统设置"},
 	{PermFormTemplateRead, "查看表单模板", "表单"},
 	{PermFormTemplateWrite, "设计/管理表单模板", "表单"},
 	{PermFormRead, "查看表单", "表单"},
@@ -105,7 +108,7 @@ func BuiltinRoles() []*model.Role {
 			PermLinkRead, PermLinkWrite, PermLinkDelete, PermLinkAudit, PermLinkRestore,
 			PermMediaRead, PermMediaWrite, PermMediaDelete,
 			PermVisitRead, PermVisitExport, PermVisitDelete,
-			PermDomainRead, PermDomainWrite, PermSettingsRead,
+			PermDomainRead, PermDomainWrite, PermSettingsRead, PermSettingsWrite,
 			PermFormTemplateRead, PermFormTemplateWrite, PermFormRead, PermFormWrite,
 			PermFormSubmissionRead, PermFormSubmissionDelete,
 		}},

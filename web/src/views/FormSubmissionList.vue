@@ -388,6 +388,24 @@ onMounted(() => {
           <div v-else class="notification-empty muted" data-testid="notification-empty">
             该提交未触发企业微信通知（未启用通知或历史提交）。仅新增提交会触发通知，修改提交不会重复发送。
           </div>
+          <div class="muted" style="margin: 16px 0 8px; font-size: 12px">位置范围验证</div>
+          <div v-if="detail.locationVerification" class="location-verification-card" data-testid="submission-location-verification">
+            <div class="notification-status-row">
+              <el-tag type="success" size="small" effect="light">已验证</el-tag>
+              <span class="muted">
+                验证坐标（GCJ-02）：{{ detail.locationVerification.lat }}, {{ detail.locationVerification.lng }}
+              </span>
+            </div>
+            <div class="muted" style="margin-top: 6px; font-size: 12px; line-height: 1.8">
+              定位精度：±{{ detail.locationVerification.accuracyMeters }} 米 ·
+              距中心点约 {{ detail.locationVerification.distanceMeters }} 米 ·
+              验证时间：{{ formatUnixTime(detail.locationVerification.verifiedAt) }} ·
+              凭证过期：{{ formatUnixTime(detail.locationVerification.expiresAt) }}
+            </div>
+          </div>
+          <div v-else class="notification-empty muted" data-testid="submission-location-verification-empty">
+            该提交未经过位置范围验证（表单未启用位置门禁或历史提交）。
+          </div>
           <div class="muted" style="margin: 16px 0 8px; font-size: 12px">提交内容（按提交时的字段顺序展示）</div>
           <el-descriptions v-if="detailEntries.length" :column="1" border size="small">
             <el-descriptions-item v-for="entry in detailEntries" :key="entry.field" :label="entry.label">
@@ -434,6 +452,12 @@ onMounted(() => {
   word-break: break-word;
 }
 
+.location-verification-card {
+  padding: 10px 12px;
+  border: 1px solid var(--hb-border);
+  border-radius: 8px;
+  background: var(--el-fill-color-blank);
+}
 .notification-empty {
   padding: 10px 12px;
   border: 1px dashed var(--hb-border);

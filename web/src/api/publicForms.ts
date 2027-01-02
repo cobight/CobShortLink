@@ -8,11 +8,14 @@ import type {
 export class PublicFormApiError extends Error {
   status: number
   code: string
+  // data 保存服务端返回的非敏感补充数据（例如位置验证失败时的距离/半径）。
+  data?: Record<string, any>
 
-  constructor(status: number, message: string, code = '') {
+  constructor(status: number, message: string, code = '', data?: Record<string, any>) {
     super(message)
     this.status = status
     this.code = code
+    this.data = data
   }
 }
 
@@ -54,14 +57,16 @@ async function publicRequest<T>(url: string, options: PublicRequestOptions = {})
   if (!res.ok) {
     let message = `请求失败（${res.status}）`
     let code = ''
+    let details: Record<string, any> | undefined
     try {
       const data = await res.json()
       if (typeof data?.error === 'string' && data.error) message = data.error
       if (typeof data?.code === 'string') code = data.code
+      if (data && typeof data === 'object') details = data as Record<string, any>
     } catch {
       // 响应不是 JSON 错误结构时保留通用提示。
     }
-    throw new PublicFormApiError(res.status, message, code)
+    throw new PublicFormApiError(res.status, message, code, details)
   }
   if (res.status === 204) return undefined as T
   const contentType = res.headers.get('content-type') || ''
@@ -79,6 +84,33 @@ export function verifyPublicFormPassword(publicId: string, password: string) {
   return publicRequest<{ ok: boolean }>(publicFormURL(publicId, '/verify-password'), {
     method: 'POST',
     body: { password },
+  })
+}
+
+export interface VerifyLocationPayload {
+  latitude: number
+  longitude: number
+  accuracy: number
+  capturedAt?: number
+}
+
+export interface VerifyLocationResult {
+  ok: boolean
+  verified: boolean
+  locationRequired: boolean
+  distanceMeters: number
+  radiusMeters: number
+  accuracyMeters: number
+  maxAccuracyMeters: number
+  verifiedAt: number
+  expiresAt: number
+  centerName?: string
+}
+
+export function verifyPublicFormLocation(publicId: string, payload: VerifyLocationPayload) {
+  return publicRequest<VerifyLocationResult>(publicFormURL(publicId, '/verify-location'), {
+    method: 'POST',
+    body: payload,
   })
 }
 

@@ -4,11 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/cobight/CobShortLink/internal/form"
+	"github.com/cobight/CobShortLink/internal/geo"
 	"github.com/cobight/CobShortLink/internal/model"
 )
 
@@ -50,6 +54,55 @@ func (a *API) hasFormAccess(r *http.Request, f *model.Form) bool {
 	return a.FormSecurity.VerifyAccessToken(f, cookie.Value)
 }
 
+// locationClaimFromRequest 校验请求携带的位置验证 Cookie，返回通过门禁的声明。
+func (a *API) locationClaimFromRequest(r *http.Request, f *model.Form) (*LocationClaim, bool) {
+	if f == nil || a.FormSecurity == nil {
+		return nil, false
+	}
+	if _, enabled := form.FormGeofence(f); !enabled {
+		return nil, true
+	}
+	cookie, err := r.Cookie(formLocationCookieName)
+	if err != nil || cookie == nil {
+		return nil, false
+	}
+	return a.FormSecurity.VerifyLocationToken(f, cookie.Value)
+}
+
+// locationVerificationForRequest 把位置凭证转换为提交记录审计信息。
+func (a *API) locationVerificationForRequest(r *http.Request, f *model.Form) (*model.LocationVerification, bool) {
+	claim, ok := a.locationClaimFromRequest(r, f)
+	if !ok {
+		return nil, false
+	}
+	if claim == nil {
+		return nil, true
+	}
+	return &model.LocationVerification{
+		Verified: true, Lat: claim.Lat, Lng: claim.Lng,
+		AccuracyMeters: claim.AccuracyMeters, DistanceMeters: claim.DistanceMeters,
+		VerifiedAt: claim.VerifiedAt, ExpiresAt: claim.ExpiresAt,
+	}, true
+}
+
+// publicLocationInfo 返回位置门禁所需的非敏感提示信息（不包含中心精确坐标）。
+func publicLocationInfo(cfg form.GeofenceConfig) map[string]any {
+	return map[string]any{
+		"centerName":        cfg.CenterName,
+		"centerAddress":     cfg.CenterAddress,
+		"radiusMeters":      cfg.RadiusMeters,
+		"maxAccuracyMeters": cfg.MaxAccuracyMeters,
+	}
+}
+
+func roundMeters(v float64) float64 {
+	return math.Round(v*100) / 100
+}
+
+func roundCoord(v float64) float64 {
+	return math.Round(v*1e6) / 1e6
+}
+
 func (a *API) formAccessCookiePath(publicID string) string {
 	base := ""
 	if a.Cfg != nil {
@@ -85,7 +138,7 @@ func decodePublicJSON(w http.ResponseWriter, r *http.Request, dst any, maxBytes 
 	return nil
 }
 
-func publicFormPayload(f *model.Form, unlocked bool) map[string]any {
+func publicFormPayload(f *model.Form, unlocked, locationVerified bool) map[string]any {
 	payload := map[string]any{
 		"publicId":         f.PublicID,
 		"name":             f.Name,
@@ -98,6 +151,16 @@ func publicFormPayload(f *model.Form, unlocked bool) map[string]any {
 		payload["theme"] = theme
 	}
 	if !f.HasPassword || unlocked {
+		if cfg, enabled := form.FormGeofence(f); enabled {
+			payload["location"] = publicLocationInfo(cfg)
+			if !locationVerified {
+				// 位置门禁必须先于字段规则：未验证位置时不返回 rules/settings/schema。
+				payload["locationRequired"] = true
+				payload["message"] = "请先完成位置范围验证"
+				return payload
+			}
+		}
+		payload["locationRequired"] = false
 		payload["version"] = f.Version
 		payload["formVersion"] = f.Version
 		payload["schemaVersion"] = f.Schema.Version
@@ -124,7 +187,7 @@ func publicSubmissionPayload(sub *model.FormSubmission) map[string]any {
 	}
 }
 
-// publicGetForm 返回公开表单元数据；未验证密码时不返回字段规则。
+// publicGetForm 返回公开表单元数据；门禁顺序为密码 -> 位置范围限制 -> 字段规则。
 func (a *API) publicGetForm(w http.ResponseWriter, r *http.Request) {
 	f, err := a.loadPublicForm(r.Context(), r)
 	if err != nil {
@@ -132,7 +195,129 @@ func (a *API) publicGetForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	unlocked := !f.HasPassword || a.hasFormAccess(r, f)
-	writeJSON(w, http.StatusOK, publicFormPayload(f, unlocked))
+	locationVerified := false
+	if unlocked {
+		if _, enabled := form.FormGeofence(f); enabled {
+			_, locationVerified = a.locationClaimFromRequest(r, f)
+		}
+	}
+	writeJSON(w, http.StatusOK, publicFormPayload(f, unlocked, locationVerified))
+}
+
+// publicVerifyLocation 校验收到的浏览器 WGS84 定位是否在表单允许的 GCJ-02 圆形范围内，
+// 通过后下发绑定 publicId、geofence 配置指纹与过期时间的 HttpOnly 定位凭证 Cookie。
+func (a *API) publicVerifyLocation(w http.ResponseWriter, r *http.Request) {
+	f, err := a.loadPublicForm(r.Context(), r)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	if f.HasPassword && !a.hasFormAccess(r, f) {
+		writeError(w, model.NewError("form_password_required", "请先验证表单访问密码"))
+		return
+	}
+	cfg, enabled := form.FormGeofence(f)
+	if !enabled {
+		writeError(w, badRequest("该表单未启用位置范围限制"))
+		return
+	}
+	sec := a.FormSecurity
+	ip := a.clientIP(r)
+	if sec == nil {
+		writeError(w, model.NewError("internal_error", "位置验证服务未配置"))
+		return
+	}
+	if !sec.AllowLocationVerify(f.ID, ip) {
+		writeError(w, model.ErrRateLimited)
+		return
+	}
+	var req struct {
+		Latitude   *float64 `json:"latitude"`
+		Longitude  *float64 `json:"longitude"`
+		Accuracy   *float64 `json:"accuracy"`
+		CapturedAt *int64   `json:"capturedAt"`
+	}
+	if err := decodePublicJSON(w, r, &req, maxPublicVerifyBodyBytes); err != nil {
+		writeError(w, err)
+		return
+	}
+	if req.Latitude == nil || req.Longitude == nil || req.Accuracy == nil {
+		writeError(w, badRequest("定位信息不完整，缺少 latitude、longitude 或 accuracy"))
+		return
+	}
+	lat, lng, accuracy := *req.Latitude, *req.Longitude, *req.Accuracy
+	if math.IsNaN(lat) || math.IsInf(lat, 0) || lat < -90 || lat > 90 {
+		writeError(w, badRequest("纬度必须为 -90 到 90 之间的有效数字"))
+		return
+	}
+	if math.IsNaN(lng) || math.IsInf(lng, 0) || lng < -180 || lng > 180 {
+		writeError(w, badRequest("经度必须为 -180 到 180 之间的有效数字"))
+		return
+	}
+	if math.IsNaN(accuracy) || math.IsInf(accuracy, 0) || accuracy <= 0 {
+		writeError(w, badRequest("定位精度 accuracy 必须为大于 0 的有效数字"))
+		return
+	}
+	if req.CapturedAt != nil && (*req.CapturedAt < 0 || *req.CapturedAt > (int64(1)<<40)) {
+		writeError(w, badRequest("定位采集时间 capturedAt 不合法"))
+		return
+	}
+	if accuracy > cfg.MaxAccuracyMeters {
+		err := model.NewError("location_accuracy_too_low",
+			fmt.Sprintf("定位精度不足（当前约 ±%.0f 米，要求不超过 %.0f 米），请到开阔处或开启系统高精度定位后重试",
+				accuracy, cfg.MaxAccuracyMeters))
+		err.Data = map[string]any{
+			"accuracyMeters":    roundMeters(accuracy),
+			"maxAccuracyMeters": cfg.MaxAccuracyMeters,
+		}
+		writeError(w, err)
+		return
+	}
+	gcjLat, gcjLng := geo.WGS84ToGCJ02(lat, lng)
+	distance := geo.HaversineMeters(gcjLat, gcjLng, cfg.CenterLat, cfg.CenterLng)
+	if distance > cfg.RadiusMeters {
+		err := model.NewError("location_out_of_range",
+			fmt.Sprintf("当前位置不在允许范围内（距离约 %.0f 米，允许半径 %.0f 米），请靠近允许区域后重试",
+				distance, cfg.RadiusMeters))
+		err.Data = map[string]any{
+			"distanceMeters": roundMeters(distance),
+			"radiusMeters":   cfg.RadiusMeters,
+		}
+		writeError(w, err)
+		return
+	}
+	now := time.Now()
+	if sec.now != nil {
+		now = sec.currentTime()
+	}
+	token, maxAge, expiresAt := sec.IssueLocationToken(f, LocationClaim{
+		Lat:            roundCoord(gcjLat),
+		Lng:            roundCoord(gcjLng),
+		AccuracyMeters: roundMeters(accuracy),
+		DistanceMeters: roundMeters(distance),
+		VerifiedAt:     now.Unix(),
+	})
+	http.SetCookie(w, &http.Cookie{
+		Name:     formLocationCookieName,
+		Value:    token,
+		Path:     a.formAccessCookiePath(f.PublicID),
+		HttpOnly: true,
+		Secure:   a.secureCookie(r),
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   maxAge,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":                true,
+		"verified":          true,
+		"locationRequired":  false,
+		"distanceMeters":    roundMeters(distance),
+		"radiusMeters":      cfg.RadiusMeters,
+		"accuracyMeters":    roundMeters(accuracy),
+		"maxAccuracyMeters": cfg.MaxAccuracyMeters,
+		"verifiedAt":        now.Unix(),
+		"expiresAt":         expiresAt,
+		"centerName":        cfg.CenterName,
+	})
 }
 
 // publicVerifyPassword 校验表单访问密码并下发签名 HttpOnly Cookie。
@@ -194,6 +379,11 @@ func (a *API) publicCreateSubmission(w http.ResponseWriter, r *http.Request) {
 		writeError(w, model.NewError("form_password_required", "请先验证表单访问密码"))
 		return
 	}
+	verification, locationOK := a.locationVerificationForRequest(r, f)
+	if !locationOK {
+		writeError(w, model.NewError("location_verification_required", "请先完成位置范围验证"))
+		return
+	}
 	ip := a.clientIP(r)
 	if !a.FormSecurity.AllowSubmission(f.ID, ip) {
 		writeError(w, model.ErrRateLimited)
@@ -211,6 +401,7 @@ func (a *API) publicCreateSubmission(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := a.Forms.CreateSubmission(r.Context(), form.CreateSubmissionInput{
 		FormID: f.ID, Data: req.Data, IP: ip, UA: truncate(r.UserAgent(), 512),
+		LocationVerification: verification,
 	})
 	if err != nil {
 		writeError(w, err)
@@ -262,6 +453,11 @@ func (a *API) publicUpdateSubmission(w http.ResponseWriter, r *http.Request) {
 		writeError(w, model.NewError("form_password_required", "请先验证表单访问密码"))
 		return
 	}
+	verification, locationOK := a.locationVerificationForRequest(r, f)
+	if !locationOK {
+		writeError(w, model.NewError("location_verification_required", "请先完成位置范围验证"))
+		return
+	}
 	sid, err := parseID(r, "sid")
 	if err != nil {
 		writeError(w, err)
@@ -282,7 +478,7 @@ func (a *API) publicUpdateSubmission(w http.ResponseWriter, r *http.Request) {
 	if req.Data == nil {
 		req.Data = map[string]any{}
 	}
-	sub, err := a.Forms.UpdateSubmission(r.Context(), f.ID, sid, token, req.Data)
+	sub, err := a.Forms.UpdateSubmission(r.Context(), f.ID, sid, token, req.Data, verification)
 	if err != nil {
 		writeError(w, err)
 		return

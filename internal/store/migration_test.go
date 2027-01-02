@@ -123,10 +123,11 @@ func TestMigrationEmptyDatabase(t *testing.T) {
 			t.Fatalf("版本 %d 名称=%q，期望=%q", m.Version, versions[m.Version], m.Name)
 		}
 	}
-	if versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" || versions[10] != "010_form_template_versions.sql" {
-		t.Fatalf("008/009/010 迁移未记录: %v", versions)
+	if versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" ||
+		versions[10] != "010_form_template_versions.sql" || versions[11] != "011_global_settings_geofence.sql" {
+		t.Fatalf("008/009/010/011 迁移未记录: %v", versions)
 	}
-	for _, table := range []string{"form_templates", "form_template_versions", "forms", "form_submissions", "form_notifications", "form_notification_deliveries", "roles", "links", "media"} {
+	for _, table := range []string{"form_templates", "form_template_versions", "forms", "form_submissions", "form_notifications", "form_notification_deliveries", "app_settings", "roles", "links", "media"} {
 		if !tableExists(t, st.DB(), table) {
 			t.Fatalf("缺少表 %s", table)
 		}
@@ -225,18 +226,19 @@ func TestMigrationUpgradesLegacyVersionTable(t *testing.T) {
 	if len(versions) != len(migrations) {
 		t.Fatalf("版本数=%d 期望=%d: %v", len(versions), len(migrations), versions)
 	}
-	if versions[1] != "001_rbac.sql" || versions[7] != "007_user_media.sql" || versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" || versions[10] != "010_form_template_versions.sql" {
+	if versions[1] != "001_rbac.sql" || versions[7] != "007_user_media.sql" || versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" ||
+		versions[10] != "010_form_template_versions.sql" || versions[11] != "011_global_settings_geofence.sql" {
 		t.Fatalf("版本记录不符合预期: %v", versions)
 	}
-	if !tableExists(t, st.DB(), "forms") || !tableExists(t, st.DB(), "form_notifications") || !tableExists(t, st.DB(), "form_template_versions") {
-		t.Fatal("008/009/010 表单相关表未创建")
+	if !tableExists(t, st.DB(), "forms") || !tableExists(t, st.DB(), "form_notifications") || !tableExists(t, st.DB(), "form_template_versions") || !tableExists(t, st.DB(), "app_settings") {
+		t.Fatal("008/009/010/011 表单相关表未创建")
 	}
 	ctx := context.Background()
 	admin, err := st.GetRoleByCode(ctx, "admin")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, perm := range []string{"form:template:read", "form:template:write", "form:read", "form:write", "form:submission:read", "form:submission:delete"} {
+	for _, perm := range []string{"form:template:read", "form:template:write", "form:read", "form:write", "form:submission:read", "form:submission:delete", "settings:write"} {
 		if !containsString(admin.Permissions, perm) {
 			t.Fatalf("admin 缺少权限 %s: %v", perm, admin.Permissions)
 		}
@@ -250,7 +252,7 @@ func TestMigrationUpgradesLegacyVersionTable(t *testing.T) {
 			t.Fatalf("operator 缺少权限 %s: %v", perm, operator.Permissions)
 		}
 	}
-	for _, perm := range []string{"form:template:write", "form:submission:delete"} {
+	for _, perm := range []string{"form:template:write", "form:submission:delete", "settings:write"} {
 		if containsString(operator.Permissions, perm) {
 			t.Fatalf("operator 不应有权限 %s: %v", perm, operator.Permissions)
 		}
@@ -261,7 +263,7 @@ func TestMigrationUpgradesLegacyVersionTable(t *testing.T) {
 			t.Fatalf("viewer 缺少权限 %s: %v", perm, viewer.Permissions)
 		}
 	}
-	for _, perm := range []string{"form:template:write", "form:write", "form:submission:read", "form:submission:delete"} {
+	for _, perm := range []string{"form:template:write", "form:write", "form:submission:read", "form:submission:delete", "settings:write"} {
 		if containsString(viewer.Permissions, perm) {
 			t.Fatalf("viewer 不应有权限 %s: %v", perm, viewer.Permissions)
 		}
@@ -291,7 +293,8 @@ func TestMigrationBaselinesExistingSchemaWithoutVersionTable(t *testing.T) {
 	}
 	defer st.Close()
 	versions := queryVersions(t, st.DB())
-	if len(versions) != 10 || versions[1] != "001_rbac.sql" || versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" || versions[10] != "010_form_template_versions.sql" {
+	if len(versions) != 11 || versions[1] != "001_rbac.sql" || versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" ||
+		versions[10] != "010_form_template_versions.sql" || versions[11] != "011_global_settings_geofence.sql" {
 		t.Fatalf("版本记录不完整: %v", versions)
 	}
 	var host string
@@ -446,6 +449,95 @@ func TestMigrationBackfillsFormTemplateVersionsFromV9(t *testing.T) {
 	}
 	if got, err := reopened.GetFormTemplate(context.Background(), tplID); err != nil || got.Version != 1 {
 		t.Fatalf("重复打开后模板状态异常: %+v err=%v", got, err)
+	}
+}
+
+// TestMigrationUpgradesV10ToV11GlobalSettingsAndGeofence 验证从 010 升级到 011：
+// 创建 app_settings 单行表并写入默认空配置、为 forms/form_submissions 增加位置门禁审计列，
+// 且仅内置 admin 角色补齐 settings:write，operator 与自定义角色不变；旧数据保留。
+func TestMigrationUpgradesV10ToV11GlobalSettingsAndGeofence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "upgrade-v10.db")
+	raw := openRawDB(t, path)
+	all, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := make([]migration, 0, 10)
+	for _, m := range all {
+		if m.Version <= 10 {
+			prefix = append(prefix, m)
+		}
+	}
+	st := &Store{db: raw}
+	if err := st.applyMigrations(context.Background(), prefix); err != nil {
+		t.Fatalf("应用 1~10 迁移失败: %v", err)
+	}
+	for _, item := range []struct {
+		code  string
+		perms string
+		sys   int
+	}{
+		{"admin", `["link:read","settings:read"]`, 1},
+		{"operator", `["link:read"]`, 1},
+		{"custom", `["link:read"]`, 0},
+	} {
+		if _, err := raw.Exec(`INSERT INTO roles(code, name, permissions, is_system, created_at, updated_at)
+			VALUES(?, ?, ?, ?, 1, 1)`, item.code, item.code, item.perms, item.sys); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := raw.Exec(`INSERT INTO forms(name, description, public_id, fields_json, version, status, password_hash, password_version, allow_edit, created_at, updated_at)
+		VALUES('旧表单', '', 'oldpublic12345678', '{"version":1,"rules":[],"settings":{}}', 2, 1, '', 1, 1, 1700000000, 1700000000)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO form_submissions(form_id, form_version, schema_json, data_json, edit_token_hash, revision, ip, ua, created_at, updated_at)
+		VALUES(1, 2, '{"version":1,"rules":[],"settings":{}}', '{"name":"旧提交"}', 'hash', 1, '1.1.1.1', 'ua', 1700000001, 1700000001)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	opened, err := Open(path)
+	if err != nil {
+		t.Fatalf("升级到 011 失败: %v", err)
+	}
+	defer opened.Close()
+	versions := queryVersions(t, opened.DB())
+	if versions[11] != "011_global_settings_geofence.sql" {
+		t.Fatalf("011 迁移未记录: %v", versions)
+	}
+	// 全局配置默认单行。
+	cfg, err := opened.GetAppSettings(context.Background())
+	if err != nil {
+		t.Fatalf("读取默认全局配置失败: %v", err)
+	}
+	if cfg.ID != 1 || cfg.AmapJSAPIKey != "" || cfg.S3Endpoint != "" || cfg.UpdatedAt != 0 {
+		t.Fatalf("默认全局配置异常: %+v", cfg)
+	}
+	var revision int
+	if err := opened.DB().QueryRow(`SELECT geofence_revision FROM forms WHERE public_id = 'oldpublic12345678'`).Scan(&revision); err != nil || revision != 0 {
+		t.Fatalf("旧表单 geofence_revision=%d err=%v", revision, err)
+	}
+	old, err := opened.GetFormByPublicID(context.Background(), "oldpublic12345678")
+	if err != nil || old.Version != 2 || old.Schema.Version != 1 {
+		t.Fatalf("旧表单数据丢失: %+v err=%v", old, err)
+	}
+	subs, total, err := opened.ListFormSubmissions(context.Background(), FormSubmissionFilter{FormID: old.ID})
+	if err != nil || total != 1 || len(subs) != 1 || subs[0].Data["name"] != "旧提交" || subs[0].LocationVerification != nil {
+		t.Fatalf("旧提交数据异常: %+v total=%d err=%v", subs, total, err)
+	}
+	adminRole, _ := opened.GetRoleByCode(context.Background(), "admin")
+	if !containsString(adminRole.Permissions, "settings:write") || !containsString(adminRole.Permissions, "link:read") {
+		t.Fatalf("admin 权限补齐异常: %v", adminRole.Permissions)
+	}
+	operatorRole, _ := opened.GetRoleByCode(context.Background(), "operator")
+	if containsString(operatorRole.Permissions, "settings:write") {
+		t.Fatalf("operator 不应获得 settings:write: %v", operatorRole.Permissions)
+	}
+	customRole, _ := opened.GetRoleByCode(context.Background(), "custom")
+	if containsString(customRole.Permissions, "settings:write") {
+		t.Fatalf("自定义角色不应被修改: %v", customRole.Permissions)
 	}
 }
 

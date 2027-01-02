@@ -10,9 +10,10 @@ import (
 )
 
 type errorBody struct {
-	Error   string `json:"error"`
-	Code    string `json:"code,omitempty"`
-	Current any    `json:"current,omitempty"`
+	Error   string         `json:"error"`
+	Code    string         `json:"code,omitempty"`
+	Current any            `json:"current,omitempty"`
+	Data    map[string]any `json:"data,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -45,7 +46,7 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case "unauthorized", "invalid_credentials":
 		status = http.StatusUnauthorized
-	case "forbidden", "form_password_required":
+	case "forbidden", "form_password_required", "location_verification_required":
 		status = http.StatusForbidden
 	case "form_unavailable":
 		status = http.StatusGone
@@ -53,13 +54,20 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusForbidden
 	case "rate_limited":
 		status = http.StatusTooManyRequests
+	case "location_accuracy_too_low", "location_out_of_range":
+		status = http.StatusUnprocessableEntity
 	case "disabled":
 		status = http.StatusUnauthorized
 	}
 	if status >= 500 {
 		code = "internal_error"
 	}
-	writeJSON(w, status, errorBody{Error: model.ErrorMessage(err), Code: code})
+	var data map[string]any
+	var appErr *model.AppError
+	if errors.As(err, &appErr) {
+		data = appErr.Data
+	}
+	writeJSON(w, status, errorBody{Error: model.ErrorMessage(err), Code: code, Data: data})
 }
 
 func badRequest(msg string) error { return model.NewError("invalid_argument", msg) }

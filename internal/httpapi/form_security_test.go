@@ -150,4 +150,103 @@ func TestFormSecurityLimitMethodsAndClock(t *testing.T) {
 	if !sec.AllowSubmission(1, "1.2.3.4") {
 		t.Fatal("提交限流窗口过期后应恢复")
 	}
+	// 位置验证限流：每分钟最多 12 次，按 IP+表单隔离，窗口过期后恢复。
+	for i := 0; i < 12; i++ {
+		if !sec.AllowLocationVerify(3, "9.9.9.9") {
+			t.Fatalf("位置验证第 %d 次应允许", i+1)
+		}
+	}
+	if sec.AllowLocationVerify(3, "9.9.9.9") {
+		t.Fatal("位置验证超过 12 次应限流")
+	}
+	if !sec.AllowLocationVerify(4, "9.9.9.9") || !sec.AllowLocationVerify(3, "8.8.8.8") {
+		t.Fatal("位置验证限流应按 IP+表单隔离")
+	}
+	now = now.Add(61 * time.Second)
+	if !sec.AllowLocationVerify(3, "9.9.9.9") {
+		t.Fatal("位置验证限流窗口过期后应恢复")
+	}
+}
+
+func geofenceTestForm() *model.Form {
+	return &model.Form{
+		ID: 1, PublicID: "geofence12345678", GeofenceRevision: 3,
+		Schema: model.FormSchema{Version: 1, Rules: []map[string]any{}, Settings: map[string]any{
+			"geofence": map[string]any{
+				"enabled": true, "centerLat": 31.228546, "centerLng": 121.478011,
+				"centerName": "人民广场", "radiusMeters": 500.0, "maxAccuracyMeters": 100.0,
+			},
+		}},
+	}
+}
+
+func TestFormSecurityLocationTokenAndExpiry(t *testing.T) {
+	cfg := config.Default()
+	cfg.FormSigningKey = "0123456789abcdef0123456789abcdef"
+	now := time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	sec := NewFormSecurity(cfg, nil)
+	sec.now = func() time.Time { return now }
+	form := geofenceTestForm()
+	token, maxAge, expiresAt := sec.IssueLocationToken(form, LocationClaim{
+		Lat: 31.228546, Lng: 121.478011, AccuracyMeters: 15.5, DistanceMeters: 8.2,
+	})
+	if token == "" || maxAge != 30*60 || expiresAt != now.Unix()+1800 {
+		t.Fatalf("定位凭证签发异常: token=%q maxAge=%d expiresAt=%d", token, maxAge, expiresAt)
+	}
+	if strings.Contains(token, "|") || !strings.Contains(token, ".") {
+		t.Fatalf("定位凭证格式异常: %q", token)
+	}
+	claim, ok := sec.VerifyLocationToken(form, token)
+	if !ok || claim.Lat != 31.228546 || claim.AccuracyMeters != 15.5 || claim.DistanceMeters != 8.2 ||
+		claim.VerifiedAt != now.Unix() || claim.ExpiresAt != expiresAt || claim.Fingerprint == "" {
+		t.Fatalf("定位凭证校验结果异常: %+v ok=%v", claim, ok)
+	}
+	// 篡改签名或 payload 失败；不同用途域（表单访问令牌）也不能通过。
+	if _, ok := sec.VerifyLocationToken(form, token+"x"); ok {
+		t.Fatal("篡改签名应失败")
+	}
+	accessToken, _ := sec.IssueAccessToken(form)
+	if _, ok := sec.VerifyLocationToken(form, accessToken); ok {
+		t.Fatal("表单访问令牌不应通过位置凭证校验")
+	}
+	// publicId 不匹配。
+	otherForm := geofenceTestForm()
+	otherForm.PublicID = "otherform1234567"
+	if _, ok := sec.VerifyLocationToken(otherForm, token); ok {
+		t.Fatal("publicId 不匹配应失败")
+	}
+	// geofence 配置变更（revision 递增或半径修改）使旧凭证失效。
+	revised := geofenceTestForm()
+	revised.GeofenceRevision = 4
+	if _, ok := sec.VerifyLocationToken(revised, token); ok {
+		t.Fatal("重存表单后旧定位凭证应失效")
+	}
+	changed := geofenceTestForm()
+	changed.Schema.Settings["geofence"] = map[string]any{
+		"enabled": true, "centerLat": 31.228546, "centerLng": 121.478011,
+		"centerName": "人民广场", "radiusMeters": 800.0, "maxAccuracyMeters": 100.0,
+	}
+	if _, ok := sec.VerifyLocationToken(changed, token); ok {
+		t.Fatal("geofence 配置变更后旧定位凭证应失效")
+	}
+	// 过期失效（30 分钟）。
+	now = now.Add(30*time.Minute + time.Second)
+	if _, ok := sec.VerifyLocationToken(form, token); ok {
+		t.Fatal("过期定位凭证应失效")
+	}
+	// 同密钥新实例可校验；不同密钥拒绝。
+	now = time.Date(2027, 1, 2, 10, 0, 0, 0, time.UTC)
+	token2, _, _ := sec.IssueLocationToken(form, LocationClaim{Lat: 31.228546, Lng: 121.478011, AccuracyMeters: 10})
+	same := NewFormSecurity(cfg, nil)
+	same.now = func() time.Time { return now }
+	if _, ok := same.VerifyLocationToken(form, token2); !ok {
+		t.Fatal("相同密钥实例应通过")
+	}
+	otherCfg := config.Default()
+	otherCfg.FormSigningKey = "ffffffffffffffffffffffffffffffff"
+	other := NewFormSecurity(otherCfg, nil)
+	other.now = func() time.Time { return now }
+	if _, ok := other.VerifyLocationToken(form, token2); ok {
+		t.Fatal("不同密钥实例不应通过")
+	}
 }

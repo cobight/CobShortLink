@@ -466,7 +466,8 @@ CREATE INDEX IF NOT EXISTS idx_form_template_versions_template
 - 表单以 `forms.fields_json` 保存 form-create 规则包装 JSON（`version`/`rules`/`settings`）；创建表单时从模板深拷贝快照，提交时在 `form_submissions.schema_json` 再保存一份结构快照。编辑凭证只存 SHA-256 哈希，密码使用 bcrypt 哈希与 `password_version` 失效版本。
 - `form_notifications` 按表单唯一保存通知配置（Webhook/Secret 属敏感配置，管理接口只返回 `hasWebhook`/`webhookMasked`/`hasSecret`）；`form_notification_deliveries` 按提交唯一记录发送状态、尝试次数、脱敏后的最后错误与 HTTP 响应码，删除表单或提交记录时级联清理。
 - 模板版本：`form_templates.version` 为当前版本号；`form_template_versions` 保存每个版本的完整快照（`unique(template_id, version)` + `(template_id, version DESC)` 索引，`fields_json` 与模板列保持相同包装结构，`settings_json` 为 settings 对象副本），`created_by` 记录本次保存/恢复操作人，`change_note` 为版本说明（可空），删除模板时级联清理历史。创建模板写入 v1（未填说明时记为“初始版本”）；PATCH 仅在 `name/description/fields_json/settings_json/status` 实质变化时递增版本并插入快照，无变化不递增也不建版本（响应 `changed=false`）；恢复历史版本总是追加一个新版本（默认说明“恢复自 vN”，可传 `note`），旧版本全部保留，不影响已创建表单的字段快照。乐观锁：更新 PATCH、恢复 POST 请求体与删除 DELETE query 必须携带 `baseVersion`（正整数），存储层在 SQLite 事务内先校验 `baseVersion == 当前 version`，再以 `WHERE id = ? AND version = ?` 条件更新/删除并检查影响行数；同一 `baseVersion` 并发写只有一个成功，其余返回 409 `template_version_conflict`，冲突时回滚事务、模板内容/版本号与历史快照均不改变、不产生跳号或重复快照。
-- 迁移使用 `embed` + `schema_migrations(version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)`，服务启动时按版本差升序执行；每个迁移在独立事务中执行并记录版本，失败回滚且版本不前进。旧版以迁移文件名为 `version` 的 `schema_migrations` 会自动无损转换为整数版本表；已有业务表但无版本表的旧库会按序幂等执行并补齐版本记录。当前已有 `001_rbac` ~ `010_form_template_versions`。**不要修改已执行的历史迁移，新增迁移按序号追加**；迁移内可用 `UPDATE roles` 为已有内置角色补充权限。
+- 全局集成配置与位置门禁（011 迁移）：`app_settings` 为单行表（`CHECK (id = 1)`，启动迁移写入空默认行），保存高德 Web 端 JS API Key / 安全密钥与 S3 桶配置（endpoint/region/bucket/accessKeyId/secretAccessKey/pathPrefix/publicBaseUrl）及 `updated_by`/`updated_at`；`forms.geofence_revision` 在每次表单更新时递增，用于旧位置凭证失效；`form_submissions.location_verification_json` 保存通过位置门禁时的 GCJ-02 坐标、精度、距中心距离、验证/过期时间。`settings:write` 权限仅内置 `admin`/`super_admin` 拥有（迁移为已有内置 admin 补齐，operator/viewer 与自定义角色不变）。
+- 迁移使用 `embed` + `schema_migrations(version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)`，服务启动时按版本差升序执行；每个迁移在独立事务中执行并记录版本，失败回滚且版本不前进。旧版以迁移文件名为 `version` 的 `schema_migrations` 会自动无损转换为整数版本表；已有业务表但无版本表的旧库会按序幂等执行并补齐版本记录。当前已有 `001_rbac` ~ `011_global_settings_geofence`。**不要修改已执行的历史迁移，新增迁移按序号追加**；迁移内可用 `UPDATE roles` 为已有内置角色补充权限。
 
 ## 6. 接口清单
 
@@ -548,7 +549,10 @@ CREATE INDEX IF NOT EXISTS idx_form_template_versions_template
 | `GET` | `/visits/export` | `visit:export`；CSV 导出，带 BOM 与防公式注入转义 |
 | `GET` | `/countries` | 登录即可 |
 | `GET` | `/ping` | 匿名探针与版本接口；返回 `{status,time,version,buildId}`，`Cache-Control: no-store`；权限脚本按 ping 探针白名单放行 |
-| `GET` | `/settings` | `settings:read`；**只读**，无 `PUT`，值来自配置文件与环境变量 |
+| `GET` | `/settings` | `settings:read`；**运行期配置只读**，无 `PUT`，值来自配置文件与环境变量 |
+| `GET` | `/settings/runtime` | `settings:read`；返回全局集成配置的非敏感掩码视图（高德 Key/安全密钥、S3 Access Key/Secret 只返回是否已配置与掩码，不返回明文） |
+| `PUT` | `/settings/runtime` | `settings:write`（内置仅 admin/super_admin）；保存高德 Key/安全密钥与 S3 桶配置；非敏感字段用指针区分省略（保持原值）与空字符串（清除），敏感字段留空不覆盖已保存明文并支持 `clear*` 显式清除；校验长度、http/https URL（endpoint 可带路径，publicBaseUrl 不带路径/query/fragment）、S3 任一字段非空时 Endpoint/Region/Bucket/Access Key ID/Secret Access Key 必须齐全（整组留空合法）；返回更新后的掩码视图 |
+| `GET` | `/settings/amap` | 登录且拥有 `form:write` 或 `form:template:write` 或 `settings:write`；返回 `{configured,jsApiKey,securityJsCode,jsApiVersion}` 明文供管理端地图选点弹窗动态加载高德 JS API 2.0；只读/未登录 403/401；两者未同时配置时返回 `configured:false` 与空字符串；明文不写日志 |
 | `GET` | `/server/status` | `settings:read`；返回规范化版本、构建标识 `buildId`、构建时间、运行时长、DB/geo 就绪状态等 |
 
 - `POST /links` 支持 `codeLength`（4-32，默认取配置 `codeLength`）与 `count`（1-100）。`count > 1` 时不能指定 `code`，整批链接与操作记录在同一事务内写入。
@@ -590,7 +594,7 @@ CREATE INDEX IF NOT EXISTS idx_form_template_versions_template
 | `POST` | `/forms` | `form:write`；`createShortLink` 时额外需 `link:write` | 支持 `templateId`（深拷贝模板规则快照）或自定义 `schema`；`password` 可选（bcrypt，不回显）；可选 `createShortLink:true` + `domainId` 创建指向公开页的跳转短链，回写 `link_id/domain_id` 并写短链创建操作日志，短链创建/回写失败回滚表单；返回 `{form}`（不含 `passwordHash`） |
 | `GET` | `/forms/{id}` | `form:read` | 表单详情（`schema`、`publicId`、`hasPassword`、`passwordEnabled`、`publicUrl`、`linkId`、`shortUrl`、`domain`、`passwordVersion` 等） |
 | `GET` | `/forms/{id}/qrcode?size=512` | `form:read` | 返回表单二维码 PNG，`size` 限制 128-1024（默认 512）；优先编码有效关联短链（`status=1` 且 `mode=redirect` 且 `shortUrl` 非空），否则编码公开页地址；与链接二维码共享 PNG helper；表单停用后仍可生成，删除后 404 |
-| `PATCH` | `/forms/{id}` | `form:write` | 局部更新 name/description/schema/status/allowEdit/domainId/linkId；规则实际变化时 `version+1`；返回展示字段 |
+| `PATCH` | `/forms/{id}` | `form:write` | 局部更新 name/description/schema/status/allowEdit/domainId/linkId；规则实际变化时 `version+1`；每次更新递增 `geofence_revision` 使旧位置验证凭证失效；`schema.settings.geofence` 非法返回 400；返回展示字段 |
 | `DELETE` | `/forms/{id}` | `form:write` | 删除表单并级联删除提交记录与关联短链（短链删除会写操作日志，短链已不存在则忽略）；停用表单只影响公开访问（公开页 410，短链保留） |
 | `PUT` | `/forms/{id}/password` | `form:write` | `{password}` 设置/修改密码（6-72 字节），`password_version+1`；响应不含密码/哈希 |
 | `DELETE` | `/forms/{id}/password` | `form:write` | 清除密码，`password_version+1`；旧访问 Cookie 失效 |
@@ -599,7 +603,7 @@ CREATE INDEX IF NOT EXISTS idx_form_template_versions_template
 | `POST` | `/forms/{id}/notification/test` | `form:write` | 使用已保存配置同步发送测试 Markdown 消息（允许未启用但已配置 Webhook 时测试）；返回 `{ok,message?,error?,responseCode?}`，失败原因脱敏且不泄露 URL/Secret |
 | `GET` | `/forms/{id}/submissions` | `form:submission:read` | 分页、`keyword`、`from`、`to`；字段数据在 `items[].data`，不返回 `editTokenHash` |
 | `GET` | `/forms/{id}/submissions/export.xlsx` | `form:submission:read` | 导出全部提交记录（不分页不筛选）为流式 XLSX：固定列 `提交时间/最后更新时间/修改次数` + 当前字段顺序列 + 历史快照已删除字段（标注“（历史）”）；按每条提交 schema 快照映射选项/开关/多选/定位，时间按 Asia/Shanghai，文本防公式注入；空记录仅表头；`Content-Disposition` 使用 `filename*=UTF-8''` 中文文件名；viewer 403，运营/管理员可用 |
-| `GET` | `/forms/{id}/submissions/{sid}` | `form:submission:read` | 提交详情（含 schema 快照/data/revision/IP/UA），不返回 `editTokenHash`；附带 `notification` 发送记录（未触发通知时为 `null`） |
+| `GET` | `/forms/{id}/submissions/{sid}` | `form:submission:read` | 提交详情（含 schema 快照/data/revision/IP/UA，启用 geofence 表单含 `locationVerification` 验证坐标/精度/距离/时间），不返回 `editTokenHash`；附带 `notification` 发送记录（未触发通知时为 `null`） |
 | `DELETE` | `/forms/{id}/submissions/{sid}` | `form:submission:delete` | 删除提交记录并级联删除通知发送记录；操作者无权时 403 |
 | `POST` | `/forms/{id}/submissions/{sid}/notification/retry` | `form:write` | 对失败通知记录同步重试一次并复用同一记录 `attempts+1`；已成功/进行中、表单停用、通知未启用或未找到记录返回清晰错误（404/400） |
 
@@ -611,7 +615,9 @@ CREATE INDEX IF NOT EXISTS idx_form_template_versions_template
 - 隐藏定位字段（`type=hidden_location`）为非必填字段，schema 白名单新增 `props.allowManual`（布尔，默认 true），`props.precision`（0-10 整数，默认 6 位小数，与 `validateProps` 一致）；`validate` 中 `required:true` 被拒绝。提交对象允许 `source=browser/manual`（必须同时带合法 `lat`/`lng`）与降级来源 `denied/unavailable/timeout/unsupported`（可不带坐标且绝不接受编造坐标）；经纬度按字段精度四舍五入，`accuracy` 保留 2 位小数、限制 0-1000000，`capturedAt` 为整数秒。
 - 表单主题通过 `settings.theme` 持久化，schema 白名单仅允许 `^[a-z][a-z0-9_-]{0,31}$`；模板创建表单时复制完整 settings 快照；旧模板无 `theme` 时前端回退默认蓝主题。公开 GET 在密码未解锁时额外返回非敏感 `theme` 字段供密码页保持主题一致，仍绝不返回 `rules`/`schema`/完整 `settings`。
 - 企业微信通知：仅管理端 `form:write` 可读写配置/测试/手动重试；发送配置与运行时均校验 Webhook `https + qyapi.weixin.qq.com + /cgi-bin/webhook/send + 单个合法 key`，HTTP 客户端禁止重定向防 SSRF。公开新增提交成功后在 `form.Service.CreateSubmission` 内检查启用配置并创建唯一 `pending` 发送记录，非阻塞入有界队列（2 worker、容量 128）；worker 使用最长 10 秒超时的 HTTP 请求、最多 3 次总尝试（初始 + 2 次指数退避）并逐次累计 attempts，成功/失败写回记录；修改提交不会调用通知，停用/删除表单不发送（已删除时发送记录随外键级联清理）；服务优雅关闭时关闭队列并等待已入队任务处理完成。加签按官方算法 `HMAC-SHA256(key=secret, msg=timestamp+"\n"+secret)` 后 Base64 并 URL 编码追加 `timestamp`/`sign`；无 Secret 不加签。错误与 `last_error` 统一清除 URL、key、secret 并限长 300/500 字符。Markdown 摘要包含表单名、提交时间与按快照顺序的字段 label/value：选项映射文字标签、多选用“、”连接、开关自定义文案或 是/否、定位使用与前端一致的“纬度/经度/±精度米/来源”或降级状态；`mask_sensitive=true` 时手机号保留前 3 后 4（`138****8000`）、身份证保留前 3 后 4 中间星号；`hide_location=true` 时完全省略定位字段；超过企微 4096 字节时按 UTF-8 安全截断并追加“请登录 CobShortLink 后台查看完整提交记录”；不包含公开链接、editToken 或密码。测试消息不写发送记录。
-- 提交记录 XLSX 导出：`BuildSubmissionsWorkbook` 在领域层用 `excelize/v2` StreamWriter 生成（列宽在首行前设置），表头固定三列 + 当前 `form.Schema.Rules` 字段顺序列（含隐藏定位），再扫描全部提交快照追加当前已不存在的历史字段并标注“（历史）”；行按提交 `created_at ASC, id ASC` 输出，时间固定按 Asia/Shanghai（UTC+8）格式化 `YYYY-MM-DD HH:MM:SS`；每个字段优先用该提交快照规则格式化（选项文字、多选“、”连接、开关文案或是否、定位/降级），缺失字段留空；所有文本单元以 `= + - @`、制表符、回车或控制字符开头时前置单引号 `'` 防 Excel 公式注入；`Content-Disposition` 同时给出 ASCII 回退 `filename="form-{id}-submissions.xlsx"` 与 `filename*=UTF-8''<url.PathEscape(文件名)>`，文件名格式 `{表单名称}-提交记录-{yyyyMMdd-HHmmss}.xlsx`（名称中的路径/非法字符替换为下划线并限 80 字符）。
+- 提交记录 XLSX 导出：`BuildSubmissionsWorkbook` 在领域层用 `excelize/v2` StreamWriter 生成（列宽在首行前设置），表头固定三列 + 当前 `form.Schema.Rules` 字段顺序列（含隐藏定位），再扫描全部提交快照追加当前已不存在的历史字段并标注“（历史）”；行按提交 `created_at ASC, id ASC` 输出，时间固定按 Asia/Shanghai（UTC+8）格式化 `YYYY-MM-DD HH:MM:SS`；每个字段优先用该提交快照规则格式化（选项文字、多选“、”连接、开关文案或是否、定位/降级），缺失字段留空；所有文本单元以 `= + - @`、制表符、回车或控制字符开头时前置单引号 `'` 防 Excel 公式注入；`Content-Disposition` 同时给出 ASCII 回退 `filename="form-{id}-submissions.xlsx"` 与 `filename*=UTF-8''<url.PathEscape(文件名)>`，文件名格式 `{表单名称}-提交记录-{yyyyMMdd-HHmmss}.xlsx`（名称中的路径/非法字符替换为下划线并限 80 字符）。位置验证信息在管理端提交详情展示，本期 XLSX 列保持不变以免影响现有导出格式。
+- 位置范围限制（`settings.geofence`）：表单设置 JSON 新增白名单字段 `settings.geofence`，结构 `{enabled:boolean, centerLat, centerLng, centerName?, centerAddress?, radiusMeters, maxAccuracyMeters}`；中心坐标为 GCJ-02。`enabled=true` 时必填合法 `centerLat`（-90~90）/`centerLng`（-180~180）/`radiusMeters`（10-100000），`maxAccuracyMeters`（10-2000，缺省默认 100）；`centerName` ≤200 字符、`centerAddress` ≤500 字符；`enabled=false` 时也校验已提供的字段；未知字段/类型或范围非法返回 400 `invalid_argument`。旧表单无 geofence 默认关闭；模板创建表单深拷贝 settings 时透传 geofence 与主题等现有 settings。管理端表单编辑弹框提供开关、中心点名称/地址与经纬度、半径、最大精度与「地图选点」弹窗：弹窗打开时才按需读取 `/api/v1/settings/amap` 并动态加载高德 JS API 2.0（脚本加载前设置 `window._AMapSecurityConfig.securityJsCode`，需在高德控制台为该 Web 端 Key 配置域名白名单），支持地名/POI 搜索（AutoComplete/PlaceSearch）、地图点选与标记拖动、圆形半径预览、使用浏览器当前位置（WGS84→GCJ-02 转换）以及未配置 Key 时提示前往系统设置并回退手动输入 GCJ-02 经纬度。
+- 坐标转换与距离：`internal/geo/coord.go` 提供标准 `WGS84ToGCJ02`、`GCJ02ToWGS84`（迭代反算）与 `HaversineMeters`（地球半径 6371000 米）；前端 `src/utils/geo.ts` 使用同一算法实现 `wgs84ToGcj02`/`gcj02ToWgs84`/`haversineMeters`。境外坐标不做 GCJ-02 偏移；后端位置验证将浏览器上传的 WGS84 经纬度转为 GCJ-02 后与表单中心点计算球面距离。
 
 ### 6.7 公开表单接口（匿名，显式 `a.public(...)` 包装）
 
@@ -619,17 +625,19 @@ CREATE INDEX IF NOT EXISTS idx_form_template_versions_template
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `GET` | `/public/forms/{publicId}` | 停用 410（`form_unavailable`）、未知/已删除 404；始终返回 `publicId/name/title/description/passwordRequired`，配置了主题时额外返回非敏感 `theme`；无密码或 Cookie 已验证时返回 `version/formVersion/schemaVersion/allowEdit/rules/settings/schema`；需密码且未验证时只返回 `passwordRequired:true`、提示与非敏感 `theme`，绝不返回字段规则/完整 settings |
+| `GET` | `/public/forms/{publicId}` | 停用 410（`form_unavailable`）、未知/已删除 404；始终返回 `publicId/name/title/description/passwordRequired`，配置了主题时额外返回非敏感 `theme`。门禁顺序：先密码（未验证只返回 `passwordRequired:true`/提示/主题，不返回规则与完整 settings）→ 再位置（启用 geofence 且无有效定位凭证时返回 `locationRequired:true`、非敏感 `location:{centerName,centerAddress,radiusMeters,maxAccuracyMeters}` 与主题，不返回 `rules/settings/schema/version/allowEdit/formVersion/schemaVersion`，也不返回中心精确坐标）→ 最后返回 `version/formVersion/schemaVersion/allowEdit/rules/settings/schema` 与 `locationRequired:false` |
 | `POST` | `/public/forms/{publicId}/verify-password` | `{password}`；bcrypt 校验；按 IP+表单统计失败，达到上限返回 429 `rate_limited`；错误返回 401 `invalid_credentials`；成功下发 `cob_form_access` Cookie（HttpOnly、SameSite=Lax、按请求协议 Secure、Path 包含 adminPath 与 publicId、有效期 `formAccessTTLMinutes`）；Cookie 使用 HMAC-SHA256 签名，绑定 publicId、`password_version`、过期时间 |
-| `POST` | `/public/forms/{publicId}/submissions` | 请求体 `{data:{...}}`（最大 256KB）；有密码时必须带有效访问 Cookie（否则 403 `form_password_required`）；按 IP+表单提交限流；成功 201 返回 `{submission, editToken}`（`editToken` 仅本次明文返回，DB 存 SHA-256 哈希） |
+| `POST` | `/public/forms/{publicId}/verify-location` | 匿名公开路由（`a.public`，保留 CSRF/同源与 no-store）；有密码表单需先有有效访问 Cookie（否则 403 `form_password_required`）；表单未启用 geofence 返回 400。请求体 `{latitude,longitude,accuracy,capturedAt?}`（浏览器 WGS84，纬度 -90~90、经度 -180~180、accuracy>0）；缺失/非法返回 400 `invalid_argument`；按 IP+表单限流（每分钟 12 次尝试）超限 429 `rate_limited`；`accuracy > maxAccuracyMeters` 返回 422 `location_accuracy_too_low`（error `data` 仅含 `accuracyMeters/maxAccuracyMeters`）；服务端 WGS84→GCJ-02 后 haversine 距离 `> radiusMeters` 返回 422 `location_out_of_range`（`data` 仅含 `distanceMeters/radiusMeters`，不泄露中心精确坐标）；成功签发 `cob_form_location` Cookie（HttpOnly、SameSite=Lax、按协议 Secure、Path 含 adminPath 与 publicId、30 分钟有效），HMAC 签名绑定 publicId + geofence 配置与 `geofence_revision` 指纹 + 过期时间，并返回 `{ok,verified,locationRequired:false,distanceMeters,radiusMeters,accuracyMeters,maxAccuracyMeters,verifiedAt,expiresAt,centerName}`；配置变更或重存表单（`geofence_revision` 递增）后旧凭证自动失效；停用/删除表单返回 410/404 |
+| `POST` | `/public/forms/{publicId}/submissions` | 请求体 `{data:{...}}`（最大 256KB）；有密码时必须带有效访问 Cookie（否则 403 `form_password_required`）；启用 geofence 时必须带有效 `cob_form_location` 凭证（缺失/过期/配置变更返回 403 `location_verification_required`）；提交记录保存 `locationVerification`（GCJ-02 验证坐标、精度、距离、验证与过期时间）供后台审计，公开响应不暴露该审计字段；按 IP+表单提交限流；成功 201 返回 `{submission, editToken}`（`editToken` 仅本次明文返回，DB 存 SHA-256 哈希） |
 | `GET` | `/public/forms/{publicId}/submissions/{sid}` | 需请求头 `X-Edit-Token`；有密码表单同时要求有效访问 Cookie；错误/缺失 token 或跨表单访问 404；返回 schema 快照、data、revision、createdAt/updatedAt |
-| `PATCH` | `/public/forms/{publicId}/submissions/{sid}` | 需 `X-Edit-Token`；有密码表单需有效访问 Cookie；表单启用且 `allow_edit=1` 才允许；按提交时的 schema 快照校验数据；`revision+1` 并更新 `updated_at`；停用/删除返回 410/404 |
+| `PATCH` | `/public/forms/{publicId}/submissions/{sid}` | 需 `X-Edit-Token`；有密码表单需有效访问 Cookie；启用 geofence 时同样必须带有效位置验证凭证（否则 403 `location_verification_required`，前端保留草稿引导重新验证）；表单启用且 `allow_edit=1` 才允许；按提交时的 schema 快照校验数据；`revision+1`、更新验证信息与 `updated_at`；停用/删除返回 410/404 |
 
 - 公开接口响应统一 `Cache-Control: no-store`；日志只记录方法/路径/状态/IP，不记录请求体、密码或表单 PII。
 - 密码表单修改密码后 `password_version` 变化，旧 Cookie 立即失效；旧的 edit token 仍绑定提交记录，但再次访问/修改前需用新密码重新验证 Cookie。
 - 公开表单 Cookie 签名密钥：优先 `COB_SHORT_LINK_FORM_SIGNING_KEY`，其次复用 `COB_SHORT_LINK_MEDIA_SIGNING_KEY`，都未配置时启动随机生成（重启后旧 Cookie 失效，需要重新输入表单密码）。
 - 公开移动端填表页路径为管理端域名根路径 `/form/{publicId}`（不带 `adminPath` 前缀），由 Go 管理端口 SPA fallback 提供；页面资源与公开 API 仍按管理端前缀加载。前端按路径选择独立公开入口（`src/public/main.ts`，加载 Vant + `@form-create/vant`），不加载 Element Plus、表单设计器或后台路由/鉴权代码；`meta.public` 页面不要求登录或管理权限，`meta.guestOnly` 仅用于登录页的已登录跳转。公开页主题通过 `document.documentElement` 的 `data-form-theme` 与 `--form-*`/`--van-*` CSS 变量应用到整页及 teleport 弹层/toast，卸载时移除属性。
 - 表单公开链接、关联短链目标与二维码内容由 `publicBaseURL`（或请求推断地址）生成；公开页对外地址与实际填写的 Host 不一致时应在部署配置中固定 `COB_SHORT_LINK_PUBLIC_BASE_URL`。
+- 位置范围门禁与安全边界：公开页仅使用标准浏览器 `navigator.geolocation`（不接微信 JS-SDK），需要 HTTPS（localhost 开发例外）；拒绝授权/超时/不支持/非安全上下文均给出可重试中文提示且不展示表单字段，无法通过隐藏定位字段手动填坐标绕过门禁（隐藏定位字段采集继续工作，与门禁定位互不替代）。服务端签发的位置凭证使用与表单访问令牌相同的 HMAC 密钥但独立用途域 `form-location-v1|`，Cookie `cob_form_location` 与密码 Cookie 独立；修改密码不一定影响位置凭证，改变 geofence 配置或重存表单会递增 `geofence_revision` 使旧凭证失效。**安全边界**：网页/浏览器定位由客户端上报，无法从技术上防止恶意用户伪造 GPS 坐标或直接伪造 HTTP 请求；该门禁用于正常填写者的位置范围约束与审计记录，不等同于可信硬件定位或强身份认证。公开页填写过程中若提交返回 `location_verification_required`，前端提示凭证过期并保留已填草稿（PRG 同页状态），重新验证成功后自动恢复表单内容；修改填写的同一流程也适用。
 
 ## 7. 关键实现约定
 
@@ -694,20 +702,21 @@ link:read    link:write    link:delete    link:audit    link:restore
 media:read   media:write   media:delete
 visit:read   visit:export  visit:delete
 domain:read  domain:write
-settings:read
+settings:read  settings:write
 form:template:read  form:template:write
 form:read           form:write
 form:submission:read  form:submission:delete
 ```
 
-- **没有 `settings:write`**：系统配置只能由部署时的 `config.json` / 环境变量决定，后台只读。任何角色（包括超管）都不能通过 API 修改运行期配置。
+- `settings:write` 仅允许修改数据库中的单一全局集成配置（`GET/PUT /api/v1/settings/runtime`，高德 Key/安全密钥与 S3 桶配置）；运行期配置（端口、代理、国家策略、保留期等）仍**没有写接口**，只能由部署时的 `config.json` / 环境变量决定，任何角色都不能通过 API 修改运行期配置。内置角色中仅 `super_admin`/`admin` 拥有 `settings:write`，`operator`/`viewer` 不可写。
+- `GET /api/v1/settings/amap` 仅向拥有 `form:write`、`form:template:write` 或 `settings:write` 的已登录用户返回高德 Key/安全密钥明文，用于管理端地图选点动态加载；只读角色与未登录用户被拒绝。
 - 超管 = `role.code == "super_admin"`，绕过所有业务权限判断；`user:*`/`role:*` 不进入注册表，用户/角色接口用 `requireSuper()` 硬校验。
 - 内置角色种子（幂等）：
 
 | code | name | permissions |
 | --- | --- | --- |
 | `super_admin` | 超级管理员 | `["*"]` |
-| `admin` | 管理员 | 除用户/角色外的全部业务权限，含 `link:delete`、`link:audit`、`link:restore`、`media:delete`、`domain:write`、`settings:read` 及全部 `form:*` 权限 |
+| `admin` | 管理员 | 除用户/角色外的全部业务权限，含 `link:delete`、`link:audit`、`link:restore`、`media:delete`、`domain:write`、`settings:read`、`settings:write` 及全部 `form:*` 权限 |
 | `operator` | 运营 | `link:read/write`、`media:read/write`、`visit:read`、`domain:read`、`form:template:read`、`form:read`、`form:write`、`form:submission:read`。**无 `link:delete`、无 `media:delete`、无 `link:audit`/`link:restore`、无 `form:template:write`、无 `form:submission:delete`**，只能禁用链接 |
 | `viewer` | 只读 | `link:read`、`media:read`、`visit:read`、`domain:read`、`form:template:read`、`form:read`；**无 `link:audit`/`link:restore`、无 `settings:read`、无 `form:write`、无 `form:submission:read`/`delete`** |
 
@@ -850,7 +859,7 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
    - 配置初始化：`COB_SHORT_LINK_RESET_CONFIG=1` 时先把旧配置重命名为 `config.json.reset-<ts>`；`config/config.json` 不存在、0 字节或只有空白 → 从 `defaults.ConfigJSON()` 复制（经临时文件 + fsync + rename）；存在但 JSON 非法 → **拒绝启动、不覆盖**；存在且合法 → 与内嵌模板做键补齐（缺失键从模板复制并备份为 `config.json.bak-<ts>`）。
    - 写权限自检：`data/`、`data/<mediaDir>`、`data/tmp/`。
    - geo 库：目标路径不存在且内嵌 `assets/ip2region_v4.xdb` 非空 → 原子释放；随后校验库文件，损坏时仅告警，运行时 geo 降级为 `geoReady=false`。
-3. `store.Open(cfg.DBPath())`：创建/打开 SQLite，执行 `migrations/001~010`（按 `schema_migrations` 记录跳过已执行项），启用 WAL 等 PRAGMA，`SetMaxOpenConns(1)`。
+3. `store.Open(cfg.DBPath())`：创建/打开 SQLite，执行 `migrations/001~011`（按 `schema_migrations` 记录跳过已执行项），启用 WAL 等 PRAGMA，`SetMaxOpenConns(1)`。
 4. `auth.Seed`：内置角色按 code 仅在不存在时插入；`users` 表为空时读取 `COB_SHORT_LINK_INIT_ADMIN_USERNAME/PASSWORD` 创建超管（密码缺失/弱密码直接返回错误退出，不打印明文）。
 5. `domain.SeedDefault`：`domains` 表为空且配置了 `COB_SHORT_LINK_DEFAULT_DOMAIN` 时创建默认短链域名。
 6. 初始化 `geo`、`auth.Service`、`shortlink.Service`、`media.Service`、`visit` 提取/批量记录/保留期清理。
@@ -949,7 +958,8 @@ Windows 本机推荐 `scripts/dev.ps1`（PowerShell 7 `pwsh`，执行策略受�
 | 敏感信息 | 密码哈希、token 明文、临时密码都不进日志/响应（临时密码仅创建时回显一次） |
 | 暴力破解 | 登录限流（IP 与用户名分别计数）+ 会话过期 + 密码策略 |
 | 操作审计 | 链接新增/修改/删除（含批量）写入 `link_operations` 快照，恢复前重新校验且不覆盖现有数据 |
-| 公开表单 | 可选密码 bcrypt 校验；HMAC 签名 HttpOnly/SameSite=Lax 访问 Cookie（按协议 Secure，绑定 publicId/password_version/过期时间）；未验证密码不返回规则；密码校验/提交按 IP+表单限流；提交请求体 ≤256KB 且响应 `no-store`；编辑需 `X-Edit-Token`（DB 仅存哈希） |
+| 公开表单 | 可选密码 bcrypt 校验；HMAC 签名 HttpOnly/SameSite=Lax 访问 Cookie（按协议 Secure，绑定 publicId/password_version/过期时间）；未验证密码不返回规则；启用 geofence 时先密码后位置验证，位置凭证独立 Cookie `cob_form_location`（HMAC 绑定 publicId + geofence 配置/revision 指纹 + 30 分钟过期），提交/修改强制校验，服务端 WGS84→GCJ-02 + haversine 校验半径与精度且不返回中心精确坐标；网页定位无法防伪造，仅作正常填写者范围约束与审计；密码校验/位置验证/提交按 IP+表单限流；提交请求体 ≤256KB 且响应 `no-store`；编辑需 `X-Edit-Token`（DB 仅存哈希） |
+| 全局集成配置 | 单一全局配置存 DB `app_settings`；接口只返回掩码/是否已配置，绝不返回明文；`PUT` 需 `settings:write`（仅内置 admin/super_admin），空 secret 不覆盖已保存明文、支持显式清除；高德明文仅 `GET /api/v1/settings/amap` 向可写表单/模板/设置角色返回且不写日志；S3 本期仅保存/校验/掩码（供后续表单文件上传使用），不做文件上传字段 |
 | 公开表单隐私 | 管理端/公开端响应不返回 `passwordHash`/`passwordVersion`（公开端）/`editTokenHash`；访问日志不记录请求体、密码或表单 PII；隐藏定位字段按规则校验 `precision` 范围、WGS84 经纬度范围与 `accuracy` 上限，降级来源可不带坐标且不编造坐标，`Permissions-Policy: geolocation=(self)` 仅放行同源 |
 | 企业微信通知 | Webhook/Secret 属敏感配置：GET 配置只返回 `hasWebhook`/`webhookMasked`（key 仅尾 4 位）/`hasSecret`，PUT 空值保持原值、显式标记才清除；Webhook 仅允许 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...` 且在保存与发送前双重校验，禁止 HTTP 重定向，HTTP 错误与发送记录 `last_error` 统一脱敏 URL/key/secret，不写完整 URL/Secret 到日志；Markdown 不包含公开链接、editToken 或密码，默认脱敏手机号/身份证并支持隐藏定位；测试/重试仅 `form:write` 可用 |
 | XLSX 导出 | 需 `form:submission:read`（viewer 无此权限）；读取提交快照映射字段，不包含 IP/UA/凭证等未导出字段（默认仅固定时间/修订列与表单字段值）；文本单元防 `= + - @` 公式注入，响应 `no-store` 且仅导出当前表单提交记录 |

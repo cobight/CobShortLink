@@ -251,6 +251,75 @@ export function requestBrowserLocation(): Promise<PublicLocationValue> {
   })
 }
 
+export type GateLocationReason = 'insecure' | 'unsupported' | 'denied' | 'timeout' | 'unavailable'
+
+export interface GateLocationResult {
+  ok: boolean
+  reason?: GateLocationReason
+  latitude?: number
+  longitude?: number
+  accuracy?: number
+  capturedAt?: number
+}
+
+// requestGateLocation 为位置范围门禁请求一次高精度浏览器定位：
+// 明确区分非安全上下文、不支持、拒绝授权、超时与不可用，用于展示可重试提示。
+export function requestGateLocation(): Promise<GateLocationResult> {
+  if (!isSecureGeolocationContext()) {
+    return Promise.resolve({ ok: false, reason: 'insecure' })
+  }
+  if (typeof navigator === 'undefined' || !navigator.geolocation) {
+    return Promise.resolve({ ok: false, reason: 'unsupported' })
+  }
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (result: GateLocationResult) => {
+      if (settled) return
+      settled = true
+      resolve(result)
+    }
+    const guardTimer = window.setTimeout(() => finish({ ok: false, reason: 'timeout' }), LOCATION_TIMEOUT_MS + 1500)
+    const done = (result: GateLocationResult) => {
+      window.clearTimeout(guardTimer)
+      finish(result)
+    }
+    try {
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          const coords = position?.coords
+          const lat = Number(coords?.latitude)
+          const lng = Number(coords?.longitude)
+          const accuracy = Number(coords?.accuracy)
+          if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+            done({ ok: false, reason: 'unavailable' })
+            return
+          }
+          if (!Number.isFinite(accuracy) || accuracy <= 0) {
+            done({ ok: false, reason: 'unavailable' })
+            return
+          }
+          done({
+            ok: true,
+            latitude: lat,
+            longitude: lng,
+            accuracy: Math.round(accuracy * 100) / 100,
+            capturedAt: Math.floor(Date.now() / 1000),
+          })
+        },
+        (error) => {
+          const code = typeof error?.code === 'number' ? error.code : 0
+          if (code === 1) done({ ok: false, reason: 'denied' })
+          else if (code === 3) done({ ok: false, reason: 'timeout' })
+          else done({ ok: false, reason: 'unavailable' })
+        },
+        { enableHighAccuracy: true, timeout: LOCATION_TIMEOUT_MS, maximumAge: 0 },
+      )
+    } catch {
+      done({ ok: false, reason: 'unavailable' })
+    }
+  })
+}
+
 // collectPublicLocations 为提交扩展点：对一组隐藏定位规则请求一次浏览器定位并按各自精度规范化。
 export async function collectPublicLocations(
   rules: FormSchemaRule[],

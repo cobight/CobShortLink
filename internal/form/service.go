@@ -95,6 +95,8 @@ type CreateSubmissionInput struct {
 	Data   map[string]any
 	IP     string
 	UA     string
+	// LocationVerification 是位置范围门禁通过后的验证信息；启用 geofence 的表单必填。
+	LocationVerification *model.LocationVerification
 }
 
 // CreatedSubmission 包含提交记录与只返回一次的编辑凭证明文。
@@ -622,6 +624,11 @@ func (s *Service) CreateSubmission(ctx context.Context, in CreateSubmissionInput
 	if f.Status != model.FormStatusEnabled {
 		return nil, model.NewError("form_unavailable", "表单未发布或已停用")
 	}
+	if _, geofenceEnabled := FormGeofence(f); geofenceEnabled {
+		if in.LocationVerification == nil || !in.LocationVerification.Verified {
+			return nil, model.NewError("location_verification_required", "请先完成位置范围验证")
+		}
+	}
 	normalized, err := ValidateSubmission(f.Schema, in.Data)
 	if err != nil {
 		return nil, err
@@ -635,14 +642,15 @@ func (s *Service) CreateSubmission(ctx context.Context, in CreateSubmissionInput
 		return nil, err
 	}
 	sub := &model.FormSubmission{
-		FormID:        f.ID,
-		FormVersion:   f.Version,
-		Schema:        cloneSchema(f.Schema),
-		Data:          normalized,
-		EditTokenHash: HashEditToken(token),
-		Revision:      1,
-		IP:            truncateText(in.IP, 128),
-		UA:            truncateText(in.UA, 512),
+		FormID:               f.ID,
+		FormVersion:          f.Version,
+		Schema:               cloneSchema(f.Schema),
+		Data:                 normalized,
+		EditTokenHash:        HashEditToken(token),
+		Revision:             1,
+		IP:                   truncateText(in.IP, 128),
+		UA:                   truncateText(in.UA, 512),
+		LocationVerification: in.LocationVerification,
 	}
 	if err := s.Store.CreateFormSubmission(ctx, sub); err != nil {
 		return nil, err
@@ -667,13 +675,23 @@ func (s *Service) GetSubmission(ctx context.Context, formID, submissionID int64,
 }
 
 // UpdateSubmission 校验编辑凭证和提交时的字段快照后更新提交数据。
-func (s *Service) UpdateSubmission(ctx context.Context, formID, submissionID int64, editToken string, data map[string]any) (*model.FormSubmission, error) {
+// 启用位置范围限制的表单必须传入有效的位置验证信息。
+func (s *Service) UpdateSubmission(ctx context.Context, formID, submissionID int64, editToken string, data map[string]any, locationVerification ...*model.LocationVerification) (*model.FormSubmission, error) {
 	f, err := s.Store.GetForm(ctx, formID)
 	if err != nil {
 		return nil, err
 	}
 	if f.Status != model.FormStatusEnabled {
 		return nil, model.NewError("form_unavailable", "表单未发布或已停用")
+	}
+	var verification *model.LocationVerification
+	if len(locationVerification) > 0 {
+		verification = locationVerification[0]
+	}
+	if _, geofenceEnabled := FormGeofence(f); geofenceEnabled {
+		if verification == nil || !verification.Verified {
+			return nil, model.NewError("location_verification_required", "请先完成位置范围验证")
+		}
 	}
 	sub, err := s.Store.GetFormSubmission(ctx, formID, submissionID)
 	if err != nil {
@@ -695,6 +713,9 @@ func (s *Service) UpdateSubmission(ctx context.Context, formID, submissionID int
 	}
 	sub.Data = normalized
 	sub.Revision++
+	if verification != nil {
+		sub.LocationVerification = verification
+	}
 	if err := s.Store.UpdateFormSubmission(ctx, sub); err != nil {
 		return nil, err
 	}

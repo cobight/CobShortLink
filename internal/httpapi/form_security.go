@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -14,6 +16,7 @@ import (
 	"time"
 
 	"github.com/cobight/CobShortLink/internal/config"
+	"github.com/cobight/CobShortLink/internal/form"
 	"github.com/cobight/CobShortLink/internal/model"
 )
 
@@ -21,15 +24,36 @@ const (
 	// formAccessCookieName 是公开表单密码验证通过后的访问令牌 Cookie 名称。
 	formAccessCookieName = "cob_form_access"
 	formAccessHMACPrefix = "form-access-v1|"
+	// formLocationCookieName 是公开表单位置范围门禁通过后的定位凭证 Cookie 名称。
+	formLocationCookieName = "cob_form_location"
+	formLocationHMACPrefix = "form-location-v1|"
+	// formLocationTTL 是位置验证凭证有效期（30 分钟）。
+	formLocationTTL = 30 * time.Minute
+	// 位置验证接口按 IP+表单限流：默认每分钟最多 12 次尝试。
+	formLocationMaxAttempts   = 12
+	formLocationWindowMinutes = 1
 )
 
-// FormSecurity 提供公开表单访问 Cookie 的签名/校验与公开接口限流。
+// LocationClaim 是位置验证 Cookie 中携带的签名声明（坐标为 GCJ-02）。
+type LocationClaim struct {
+	PublicID       string  `json:"p"`
+	Fingerprint    string  `json:"f"`
+	ExpiresAt      int64   `json:"e"`
+	VerifiedAt     int64   `json:"t"`
+	Lat            float64 `json:"la"`
+	Lng            float64 `json:"ln"`
+	AccuracyMeters float64 `json:"ac"`
+	DistanceMeters float64 `json:"d"`
+}
+
+// FormSecurity 提供公开表单访问/位置凭证的签名校验与公开接口限流。
 type FormSecurity struct {
-	key           []byte
-	accessTTL     time.Duration
-	verifyLimiter *formLimiter
-	submitLimiter *formLimiter
-	now           func() time.Time
+	key             []byte
+	accessTTL       time.Duration
+	verifyLimiter   *formLimiter
+	submitLimiter   *formLimiter
+	locationLimiter *formLimiter
+	now             func() time.Time
 }
 
 // NewFormSecurity 根据配置构建公开表单安全组件。
@@ -81,6 +105,7 @@ func NewFormSecurity(cfg *config.Config, log *slog.Logger) *FormSecurity {
 	}
 	sec.verifyLimiter = newFormLimiter(verifyMax, time.Duration(verifyWindowMinutes)*time.Minute, func() time.Time { return sec.currentTime() })
 	sec.submitLimiter = newFormLimiter(submitMax, time.Duration(submitWindowMinutes)*time.Minute, func() time.Time { return sec.currentTime() })
+	sec.locationLimiter = newFormLimiter(formLocationMaxAttempts, time.Duration(formLocationWindowMinutes)*time.Minute, func() time.Time { return sec.currentTime() })
 	return sec
 }
 
@@ -167,6 +192,81 @@ func (s *FormSecurity) AllowSubmission(formID int64, ip string) bool {
 		return true
 	}
 	return s.submitLimiter.allow(formRateKey(formID, ip))
+}
+
+// LocationTTL 返回位置验证凭证的有效期。
+func (s *FormSecurity) LocationTTL() time.Duration {
+	if s == nil || formLocationTTL <= 0 {
+		return 30 * time.Minute
+	}
+	return formLocationTTL
+}
+
+// AllowLocationVerify 按 IP+表单执行位置验证限流；每次调用尝试占用一次配额。
+func (s *FormSecurity) AllowLocationVerify(formID int64, ip string) bool {
+	if s == nil || s.locationLimiter == nil {
+		return true
+	}
+	return s.locationLimiter.allow(formRateKey(formID, ip))
+}
+
+// signLocation 使用与表单访问令牌相同的密钥但独立用途域签名位置凭证。
+func (s *FormSecurity) signLocation(payload string) string {
+	mac := hmac.New(sha256.New, s.key)
+	_, _ = mac.Write([]byte(formLocationHMACPrefix))
+	_, _ = mac.Write([]byte(payload))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// IssueLocationToken 生成绑定 publicId、geofence 配置指纹与过期时间的定位凭证。
+func (s *FormSecurity) IssueLocationToken(f *model.Form, claim LocationClaim) (string, int, int64) {
+	now := s.currentTime()
+	exp := now.Add(s.LocationTTL()).Unix()
+	if claim.VerifiedAt <= 0 {
+		claim.VerifiedAt = now.Unix()
+	}
+	claim.PublicID = f.PublicID
+	claim.Fingerprint = form.GeofenceFingerprint(f)
+	claim.ExpiresAt = exp
+	raw, _ := json.Marshal(claim)
+	segment := base64.RawURLEncoding.EncodeToString(raw)
+	return segment + "." + s.signLocation(segment), int(s.LocationTTL().Seconds()), exp
+}
+
+// VerifyLocationToken 校验定位凭证签名、publicId、geofence 配置指纹与过期时间。
+func (s *FormSecurity) VerifyLocationToken(f *model.Form, token string) (*LocationClaim, bool) {
+	if s == nil || f == nil || token == "" {
+		return nil, false
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return nil, false
+	}
+	expected := s.signLocation(parts[0])
+	if subtle.ConstantTimeCompare([]byte(expected), []byte(parts[1])) != 1 {
+		return nil, false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, false
+	}
+	var claim LocationClaim
+	if err := json.Unmarshal(raw, &claim); err != nil {
+		return nil, false
+	}
+	if claim.PublicID != f.PublicID {
+		return nil, false
+	}
+	if claim.Fingerprint != form.GeofenceFingerprint(f) {
+		return nil, false
+	}
+	if claim.ExpiresAt <= s.currentTime().Unix() {
+		return nil, false
+	}
+	if claim.VerifiedAt < 0 {
+		return nil, false
+	}
+	return &claim, true
 }
 
 func formRateKey(formID int64, ip string) string {

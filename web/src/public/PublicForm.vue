@@ -13,9 +13,15 @@ import {
   getPublicForm,
   getPublicSubmission,
   updatePublicSubmission,
+  verifyPublicFormLocation,
   verifyPublicFormPassword,
 } from '@/api/publicForms'
-import type { FormSchema, PublicFormPayload, PublicFormSubmission } from '@/types'
+import type {
+  FormSchema,
+  PublicFormLocationInfo,
+  PublicFormPayload,
+  PublicFormSubmission,
+} from '@/types'
 import { formatUnixTime } from '@/utils/format'
 import { appVersionState } from '@/utils/appVersion'
 import { normalizeFormTheme } from '@/utils/formThemes'
@@ -33,6 +39,7 @@ import {
   locationRuleConfig,
   normalizeLocationValue,
   requestBrowserLocation,
+  requestGateLocation,
   validateManualCoordinates,
   type PublicLocationFieldState,
   type PublicLocationValue,
@@ -88,6 +95,17 @@ const passwordGate = ref(false)
 const password = ref('')
 const verifying = ref(false)
 const passwordError = ref('')
+
+// 位置范围门禁状态：密码通过后、表单字段展示前必须完成。
+const locationGate = ref(false)
+const locationInfo = ref<PublicFormLocationInfo | null>(null)
+const locationNotice = ref('')
+const locationError = ref('')
+const locationErrorCode = ref('')
+const locationVerifying = ref(false)
+// 提交时若位置凭证过期，暂存当前已填草稿以便重新验证后恢复，避免丢失输入。
+let pendingDraft: Record<string, any> | null = null
+let pendingDraftEdit = false
 
 const viewMode = ref<'form' | 'result' | 'edit'>('form')
 const submission = ref<PublicFormSubmission | null>(null)
@@ -305,12 +323,101 @@ function passwordErrorMessage(e: unknown): string {
   return '验证失败，请稍后重试'
 }
 
+function resolveLocationInfo(data: PublicFormPayload | null): PublicFormLocationInfo | null {
+  if (!data) return null
+  if (data.location && typeof data.location === 'object') {
+    return data.location
+  }
+  const geofence = isPlainObject(data.settings?.geofence)
+    ? data.settings!.geofence
+    : isPlainObject(data.schema?.settings?.geofence)
+      ? data.schema!.settings.geofence
+      : null
+  if (!isPlainObject(geofence) || geofence.enabled !== true) return null
+  return {
+    centerName: typeof geofence.centerName === 'string' ? geofence.centerName : '',
+    centerAddress: typeof geofence.centerAddress === 'string' ? geofence.centerAddress : '',
+    radiusMeters: Number(geofence.radiusMeters) || 0,
+    maxAccuracyMeters: Number(geofence.maxAccuracyMeters) || 100,
+  }
+}
+
+function gateGeoErrorMessage(reason?: string): string {
+  switch (reason) {
+    case 'insecure':
+      return '当前页面不是 HTTPS 安全连接，浏览器定位不可用。请使用 HTTPS 链接访问（localhost 本机开发除外），并确认页面已开启定位权限。'
+    case 'unsupported':
+      return '当前浏览器不支持定位。请更换浏览器，或在微信/系统中开启定位权限后重试。'
+    case 'denied':
+      return '定位权限被拒绝。请在浏览器地址栏、微信或系统设置中允许定位后重试。'
+    case 'timeout':
+      return '定位超时，请检查设备定位服务是否开启、到开阔处或稍后重试。'
+    default:
+      return '暂时无法获取当前位置，请稍后重试。'
+  }
+}
+
+function locationVerifyErrorMessage(e: PublicFormApiError): string {
+  if (e.status === 0) return '网络异常，请检查网络后重试。'
+  if (e.status === 429 || e.code === 'rate_limited') return '验证尝试过于频繁，请稍后再试。'
+  if (e.code === 'location_accuracy_too_low') {
+    return e.message || '定位精度不足，请到开阔处或开启高精度定位后重试。'
+  }
+  if (e.code === 'location_out_of_range') {
+    return e.message || '当前位置不在允许范围内，请靠近后重试。'
+  }
+  return e.message || '位置验证失败，请稍后重试。'
+}
+
+async function verifyLocation() {
+  if (locationVerifying.value) return
+  locationError.value = ''
+  locationErrorCode.value = ''
+  locationVerifying.value = true
+  try {
+    const loc = await requestGateLocation()
+    if (!loc.ok) {
+      locationErrorCode.value = `geo_${loc.reason || 'unavailable'}`
+      locationError.value = gateGeoErrorMessage(loc.reason)
+      return
+    }
+    await verifyPublicFormLocation(publicId, {
+      latitude: loc.latitude!,
+      longitude: loc.longitude!,
+      accuracy: loc.accuracy!,
+      capturedAt: loc.capturedAt,
+    })
+    locationNotice.value = ''
+    await refreshForm(false)
+    window.scrollTo(0, 0)
+  } catch (e) {
+    if (e instanceof PublicFormApiError) {
+      if (e.status === 403 && e.code === 'form_password_required') {
+        locationGate.value = false
+        passwordGate.value = true
+        passwordError.value = '访问密码验证已过期，请重新输入密码'
+        return
+      }
+      locationErrorCode.value = e.code || 'verify_failed'
+      locationError.value = locationVerifyErrorMessage(e)
+    } else {
+      locationErrorCode.value = 'network'
+      locationError.value = '网络异常，请检查网络后重试。'
+    }
+  } finally {
+    locationVerifying.value = false
+  }
+}
+
 function submissionErrorMessage(e: unknown): string {
   if (e instanceof PublicFormApiError) {
     if (e.status === 0) return '网络异常，请检查网络后重试。'
     if (e.status === 429 || e.code === 'rate_limited') return '提交过于频繁，请稍后再试。'
     if (e.status === 403 && e.code === 'form_password_required') {
       return '访问密码验证已失效，请刷新页面重新输入密码后再提交。'
+    }
+    if (e.status === 403 && e.code === 'location_verification_required') {
+      return '位置验证已失效，请重新完成位置验证后再提交。'
     }
     if (e.status === 403) return '当前操作无权执行或表单已关闭提交。'
     if (e.status === 410 || e.code === 'form_unavailable') return '表单已停用或已删除，无法提交。'
@@ -591,12 +698,24 @@ async function refreshForm(restore = true) {
     const data = await getPublicForm(publicId)
     form.value = data
     document.title = `${data.name || data.title || '填写表单'} · CobShortLink`
-    if (data.passwordRequired && !Array.isArray(data.rules)) {
+    // 门禁顺序：密码（如启用）-> 位置范围验证（如启用）-> 字段规则。
+    if (data.passwordRequired && !Array.isArray(data.rules) && !data.locationRequired) {
       passwordGate.value = true
+      locationGate.value = false
       return
     }
     passwordGate.value = false
-    if (restore) {
+    if (data.locationRequired) {
+      locationGate.value = true
+      locationInfo.value = resolveLocationInfo(data)
+      viewMode.value = 'form'
+      locationError.value = ''
+      locationErrorCode.value = ''
+      return
+    }
+    locationGate.value = false
+    if (resolveLocationInfo(data)) locationInfo.value = resolveLocationInfo(data)
+    if (restore && !pendingDraft) {
       const restored = await restoreStoredSubmission(data)
       if (restored) return
     }
@@ -612,11 +731,21 @@ async function refreshForm(restore = true) {
       }
       return
     }
+    if (pendingDraft) {
+      // 重新完成位置验证后恢复此前已填写的草稿与编辑/新建模式。
+      const draft = pendingDraft
+      pendingDraft = null
+      viewMode.value = pendingDraftEdit ? 'edit' : 'form'
+      pendingDraftEdit = false
+      prepareForm(sch, draft, settings.value)
+      return
+    }
     viewMode.value = 'form'
     resetResultState()
     prepareForm(sch, {}, settings.value)
   } catch (e) {
     passwordGate.value = false
+    locationGate.value = false
     const described = describeLoadError(e)
     loadError.value = described
     if (described.status === 404) document.title = '表单不存在 · CobShortLink'
@@ -696,6 +825,19 @@ async function submitCreate() {
     viewMode.value = 'result'
     window.scrollTo(0, 0)
   } catch (e) {
+    if (e instanceof PublicFormApiError && e.status === 403 && e.code === 'location_verification_required') {
+      // 位置凭证过期或表单配置已变更：保留已填草稿并回到位置验证页，重新验证后自动恢复。
+      pendingDraft = raw
+      pendingDraftEdit = false
+      locationInfo.value = resolveLocationInfo(form.value) || locationInfo.value
+      locationNotice.value = '位置验证凭证已过期或已失效，请重新获取当前位置并验证；验证通过后将保留您已填写的内容。'
+      locationError.value = ''
+      locationErrorCode.value = ''
+      submitError.value = ''
+      locationGate.value = true
+      window.scrollTo(0, 0)
+      return
+    }
     submitError.value = submissionErrorMessage(e)
   } finally {
     submitting.value = false
@@ -819,6 +961,18 @@ async function submitEdit() {
     viewMode.value = 'result'
     window.scrollTo(0, 0)
   } catch (e) {
+    if (e instanceof PublicFormApiError && e.status === 403 && e.code === 'location_verification_required') {
+      pendingDraft = raw
+      pendingDraftEdit = true
+      locationInfo.value = resolveLocationInfo(form.value) || locationInfo.value
+      locationNotice.value = '位置验证凭证已过期或已失效，请重新获取当前位置并验证；验证通过后将保留您已修改的内容。'
+      locationError.value = ''
+      locationErrorCode.value = ''
+      submitError.value = ''
+      locationGate.value = true
+      window.scrollTo(0, 0)
+      return
+    }
     handleEditFailure(e, sub)
   } finally {
     submitting.value = false
@@ -887,6 +1041,49 @@ onMounted(() => {
               验证并继续
             </VanButton>
           </form>
+        </div>
+      </section>
+
+      <section v-else-if="locationGate" class="state-card location-gate-card" data-testid="location-gate">
+        <div class="location-gate-icon">
+          <VanIcon name="location-o" size="36" />
+        </div>
+        <h1 class="form-title">{{ formTitle }}</h1>
+        <p class="location-gate-tip">该表单需要在指定位置范围内填写，请先完成位置验证。</p>
+        <div class="location-gate-target">
+          <div class="location-gate-name" data-testid="location-gate-place">
+            {{ locationInfo?.centerName || locationInfo?.centerAddress || '指定区域' }}
+          </div>
+          <div v-if="locationInfo?.centerAddress && locationInfo?.centerName" class="location-gate-addr">
+            {{ locationInfo.centerAddress }}
+          </div>
+          <div class="location-gate-meta" data-testid="location-gate-meta">
+            请在中心点附近约 {{ locationInfo?.radiusMeters || '—' }} 米范围内；定位精度需优于
+            ±{{ locationInfo?.maxAccuracyMeters || '—' }} 米。
+          </div>
+        </div>
+        <div v-if="locationNotice" class="form-alert warning location-gate-notice" role="status" data-testid="location-gate-notice">
+          {{ locationNotice }}
+        </div>
+        <div v-if="locationError" class="form-alert location-gate-error" role="alert" data-testid="location-gate-error">
+          {{ locationError }}
+        </div>
+        <VanButton
+          type="primary"
+          round
+          block
+          :loading="locationVerifying"
+          loading-text="定位验证中…"
+          class="public-btn"
+          data-testid="location-verify-btn"
+          @click="verifyLocation"
+        >
+          获取当前位置并验证
+        </VanButton>
+        <div class="location-gate-hint" data-testid="location-gate-hint">
+          仅使用浏览器标准 Geolocation 定位，需要 HTTPS（本机 localhost 开发除外）；
+          在微信中打开时请在系统与微信设置中允许定位。拒绝授权、超时或定位失败时不会展示表单字段；
+          已验证的填写者重新打开页面时如凭证过期也需重新验证。
         </div>
       </section>
 

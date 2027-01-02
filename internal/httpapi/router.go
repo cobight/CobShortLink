@@ -149,13 +149,17 @@ func (a *API) Handler() http.Handler {
 	// 公开表单接口：匿名、不加载 Session，但保留全局 CSRF/同源校验与 no-store。
 	mux.Handle("GET /api/v1/public/forms/{publicId}", a.public(a.publicGetForm))
 	mux.Handle("POST /api/v1/public/forms/{publicId}/verify-password", a.public(a.publicVerifyPassword))
+	mux.Handle("POST /api/v1/public/forms/{publicId}/verify-location", a.public(a.publicVerifyLocation))
 	mux.Handle("POST /api/v1/public/forms/{publicId}/submissions", a.public(a.publicCreateSubmission))
 	mux.Handle("GET /api/v1/public/forms/{publicId}/submissions/{sid}", a.public(a.publicGetSubmission))
 	mux.Handle("PATCH /api/v1/public/forms/{publicId}/submissions/{sid}", a.public(a.publicUpdateSubmission))
 
-	// 其他只读接口。
+	// 其他只读接口与全局集成配置。
 	mux.Handle("GET /api/v1/countries", a.loginRequired(a.countries))
 	mux.Handle("GET /api/v1/settings", a.perm(auth.PermSettingsRead, a.settings))
+	mux.Handle("GET /api/v1/settings/runtime", a.perm(auth.PermSettingsRead, a.getRuntimeSettings))
+	mux.Handle("PUT /api/v1/settings/runtime", a.perm(auth.PermSettingsWrite, a.updateRuntimeSettings))
+	mux.Handle("GET /api/v1/settings/amap", a.loginRequired(a.getAmapSettings))
 	mux.Handle("GET /api/v1/server/status", a.perm(auth.PermSettingsRead, a.serverStatus))
 
 	// 仅管理端提供、匿名但不可枚举的媒体预览。

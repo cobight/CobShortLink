@@ -461,6 +461,10 @@ function normalizeSettings(
     }
     if (Object.keys(presets).length) out.fieldPresets = presets
   }
+  // geofence 由表单设置弹框独立维护，设计器保存模板时需要原样保留。
+  if (isPlainObject(raw.geofence)) {
+    out.geofence = cloneValue(raw.geofence)
+  }
   return out
 }
 

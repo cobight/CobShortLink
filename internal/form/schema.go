@@ -101,7 +101,7 @@ var (
 
 	allowedSettingsKeys = map[string]bool{
 		"submitText": true, "successMessage": true, "allowEdit": true,
-		"fieldPresets": true, "theme": true,
+		"fieldPresets": true, "theme": true, "geofence": true,
 	}
 
 	formThemeRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -326,6 +326,11 @@ func ValidateSchema(schema model.FormSchema) error {
 				if !ok || !allowedPresets[preset] {
 					return invalidf("字段 %s 的预设不合法: %v", field, presetRaw)
 				}
+			}
+		}
+		if v, exists := schema.Settings["geofence"]; exists {
+			if err := validateGeofenceSetting(v); err != nil {
+				return err
 			}
 		}
 	}

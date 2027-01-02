@@ -7,6 +7,8 @@ import "errors"
 type AppError struct {
 	Code    string
 	Message string
+	// Data 携带可选的非敏感补充数据（例如位置验证失败时的距离/半径），随错误响应一起返回。
+	Data map[string]any
 }
 
 func (e *AppError) Error() string { return e.Message }

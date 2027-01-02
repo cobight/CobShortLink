@@ -107,9 +107,11 @@ type Form struct {
 	HasPassword     bool       `json:"hasPassword"`
 	PasswordEnabled bool       `json:"passwordEnabled"`
 	PasswordVersion int        `json:"passwordVersion"`
-	AllowEdit       bool       `json:"allowEdit"`
-	DomainID        *int64     `json:"domainId,omitempty"`
-	LinkID          *int64     `json:"linkId,omitempty"`
+	// GeofenceRevision 每次更新表单时递增，用于使旧位置验证凭证失效。
+	GeofenceRevision int    `json:"-"`
+	AllowEdit        bool   `json:"allowEdit"`
+	DomainID         *int64 `json:"domainId,omitempty"`
+	LinkID           *int64 `json:"linkId,omitempty"`
 	// PublicURL、ShortURL 与 Domain 由接口层按请求基础地址与关联短链填充。
 	PublicURL       string  `json:"publicUrl,omitempty"`
 	ShortURL        string  `json:"shortUrl,omitempty"`
@@ -180,6 +182,8 @@ type FormSubmission struct {
 	Revision      int            `json:"revision"`
 	IP            string         `json:"ip,omitempty"`
 	UA            string         `json:"ua,omitempty"`
-	CreatedAt     int64          `json:"createdAt"`
-	UpdatedAt     int64          `json:"updatedAt"`
+	// LocationVerification 必填位置门禁通过后的审计信息；无位置门禁的表单可为空。
+	LocationVerification *LocationVerification `json:"locationVerification,omitempty"`
+	CreatedAt            int64                 `json:"createdAt"`
+	UpdatedAt            int64                 `json:"updatedAt"`
 }

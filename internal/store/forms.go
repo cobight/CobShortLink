@@ -554,7 +554,7 @@ func (s *Store) ListFormTemplates(ctx context.Context, f FormTemplateFilter) ([]
 
 const formCols = `f.id, f.template_id, COALESCE(t.name, ''), f.name, f.description, f.public_id,
 	f.fields_json, f.version, f.status, f.password_hash, f.password_version, f.allow_edit,
-	f.domain_id, f.link_id, f.created_by, f.updated_by, f.created_at, f.updated_at,
+	f.geofence_revision, f.domain_id, f.link_id, f.created_by, f.updated_by, f.created_at, f.updated_at,
 	(SELECT COUNT(1) FROM form_submissions s WHERE s.form_id = f.id)`
 
 func scanForm(sc rowScanner) (*model.Form, error) {
@@ -564,7 +564,7 @@ func scanForm(sc rowScanner) (*model.Form, error) {
 	var allowEdit int
 	if err := sc.Scan(&f.ID, &templateID, &f.TemplateName, &f.Name, &f.Description, &f.PublicID,
 		&fieldsRaw, &f.Version, &f.Status, &f.PasswordHash, &f.PasswordVersion, &allowEdit,
-		&domainID, &linkID, &createdBy, &updatedBy, &f.CreatedAt, &f.UpdatedAt, &f.SubmissionCount); err != nil {
+		&f.GeofenceRevision, &domainID, &linkID, &createdBy, &updatedBy, &f.CreatedAt, &f.UpdatedAt, &f.SubmissionCount); err != nil {
 		return nil, err
 	}
 	schema, err := decodeFormSchema(fieldsRaw)
@@ -650,7 +650,8 @@ func (s *Store) UpdateForm(ctx context.Context, f *model.Form) error {
 	ts := now()
 	res, err := s.db.ExecContext(ctx, `UPDATE forms SET
 		template_id = ?, name = ?, description = ?, fields_json = ?, version = ?, status = ?,
-		allow_edit = ?, domain_id = ?, link_id = ?, updated_by = ?, updated_at = ?
+		allow_edit = ?, domain_id = ?, link_id = ?, updated_by = ?, updated_at = ?,
+		geofence_revision = geofence_revision + 1
 		WHERE id = ?`,
 		nullableID(f.TemplateID), f.Name, f.Description, encodeFormSchema(f.Schema), f.Version, f.Status,
 		boolInt(f.AllowEdit), nullableID(f.DomainID), nullableID(f.LinkID), nullableID(f.UpdatedBy), ts, f.ID)
@@ -661,6 +662,7 @@ func (s *Store) UpdateForm(ctx context.Context, f *model.Form) error {
 		return model.ErrNotFound
 	}
 	f.UpdatedAt = ts
+	f.GeofenceRevision++
 	return nil
 }
 
@@ -739,13 +741,35 @@ func (s *Store) DeleteForm(ctx context.Context, id int64) error {
 }
 
 const formSubmissionCols = `id, form_id, form_version, schema_json, data_json, edit_token_hash,
-	revision, ip, ua, created_at, updated_at`
+	revision, ip, ua, location_verification_json, created_at, updated_at`
+
+func encodeLocationVerification(v *model.LocationVerification) string {
+	if v == nil || !v.Verified {
+		return ""
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func decodeLocationVerification(raw string) *model.LocationVerification {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	out := &model.LocationVerification{}
+	if err := json.Unmarshal([]byte(raw), out); err != nil || !out.Verified {
+		return nil
+	}
+	return out
+}
 
 func scanFormSubmission(sc rowScanner) (*model.FormSubmission, error) {
 	sub := &model.FormSubmission{}
-	var schemaRaw, dataRaw string
+	var schemaRaw, dataRaw, verificationRaw string
 	if err := sc.Scan(&sub.ID, &sub.FormID, &sub.FormVersion, &schemaRaw, &dataRaw,
-		&sub.EditTokenHash, &sub.Revision, &sub.IP, &sub.UA, &sub.CreatedAt, &sub.UpdatedAt); err != nil {
+		&sub.EditTokenHash, &sub.Revision, &sub.IP, &sub.UA, &verificationRaw, &sub.CreatedAt, &sub.UpdatedAt); err != nil {
 		return nil, err
 	}
 	schema, err := decodeFormSchema(schemaRaw)
@@ -758,6 +782,7 @@ func scanFormSubmission(sc rowScanner) (*model.FormSubmission, error) {
 	}
 	sub.Schema = schema
 	sub.Data = data
+	sub.LocationVerification = decodeLocationVerification(verificationRaw)
 	return sub, nil
 }
 
@@ -768,10 +793,11 @@ func (s *Store) CreateFormSubmission(ctx context.Context, sub *model.FormSubmiss
 	}
 	ts := now()
 	res, err := s.db.ExecContext(ctx, `INSERT INTO form_submissions
-		(form_id, form_version, schema_json, data_json, edit_token_hash, revision, ip, ua, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		(form_id, form_version, schema_json, data_json, edit_token_hash, revision, ip, ua,
+		 location_verification_json, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sub.FormID, sub.FormVersion, encodeFormSchema(sub.Schema), encodeFormData(sub.Data),
-		sub.EditTokenHash, sub.Revision, sub.IP, sub.UA, ts, ts)
+		sub.EditTokenHash, sub.Revision, sub.IP, sub.UA, encodeLocationVerification(sub.LocationVerification), ts, ts)
 	if err != nil {
 		return translate(err)
 	}
@@ -794,9 +820,9 @@ func (s *Store) GetFormSubmission(ctx context.Context, formID, id int64) (*model
 func (s *Store) UpdateFormSubmission(ctx context.Context, sub *model.FormSubmission) error {
 	ts := now()
 	res, err := s.db.ExecContext(ctx, `UPDATE form_submissions
-		SET data_json = ?, revision = ?, updated_at = ?
+		SET data_json = ?, revision = ?, location_verification_json = ?, updated_at = ?
 		WHERE id = ? AND form_id = ?`,
-		encodeFormData(sub.Data), sub.Revision, ts, sub.ID, sub.FormID)
+		encodeFormData(sub.Data), sub.Revision, encodeLocationVerification(sub.LocationVerification), ts, sub.ID, sub.FormID)
 	if err != nil {
 		return translate(err)
 	}

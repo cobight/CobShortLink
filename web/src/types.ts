@@ -295,6 +295,16 @@ export interface FormNotificationTestResult {
   responseCode?: number
 }
 
+export interface FormLocationVerification {
+  verified: boolean
+  lat: number
+  lng: number
+  accuracyMeters: number
+  distanceMeters: number
+  verifiedAt: number
+  expiresAt: number
+}
+
 export interface FormSubmission {
   id: number
   formId: number
@@ -304,9 +314,70 @@ export interface FormSubmission {
   revision: number
   ip?: string
   ua?: string
+  locationVerification?: FormLocationVerification | null
   notification?: FormNotificationDelivery | null
   createdAt: number
   updatedAt: number
+}
+
+export interface AmapSettingsView {
+  configured: boolean
+  hasJsApiKey: boolean
+  jsApiKeyMasked: string
+  hasSecurityJsCode: boolean
+  securityJsCodeMasked: string
+}
+
+export interface S3SettingsView {
+  configured: boolean
+  endpoint: string
+  region: string
+  bucket: string
+  hasAccessKeyId: boolean
+  accessKeyIdMasked: string
+  hasSecretAccessKey: boolean
+  secretAccessKeyMasked: string
+  pathPrefix: string
+  publicBaseUrl: string
+}
+
+export interface AppSettingsView {
+  amap: AmapSettingsView
+  s3: S3SettingsView
+  updatedBy?: number
+  updatedByName: string
+  updatedAt: number
+}
+
+export interface AmapClientSettings {
+  configured: boolean
+  jsApiKey: string
+  securityJsCode: string
+  jsApiVersion?: string
+}
+
+export interface GeofenceCenterDraft {
+  centerLat: number | null
+  centerLng: number | null
+  centerName: string
+  centerAddress: string
+}
+
+export interface GeofenceSettings {
+  enabled: boolean
+  centerLat: number
+  centerLng: number
+  centerName?: string
+  centerAddress?: string
+  radiusMeters: number
+  maxAccuracyMeters: number
+}
+
+export interface PublicFormLocationInfo {
+  centerName?: string
+  centerAddress?: string
+  radiusMeters: number
+  maxAccuracyMeters: number
 }
 
 export interface PublicFormMeta {
@@ -327,6 +398,8 @@ export interface PublicFormPayload extends PublicFormMeta {
   rules?: FormSchemaRule[]
   settings?: Record<string, any>
   schema?: FormSchema
+  locationRequired?: boolean
+  location?: PublicFormLocationInfo
 }
 
 export interface PublicFormSubmission {

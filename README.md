@@ -5,14 +5,14 @@
 - **管理端**：`:8080` 提供管理 SPA、`/api/v1/*`、图片预览与探针。
 - **短链端**：`:8081` 只提供 `/{code}` 与探针，按 `Host` 头路由到多个短链域名。
 - **无注册**：超管创建用户、分配角色；用户/角色管理只对超管开放。
-- **配置只读**：端口、信任代理、国家策略、保留期等全部来自 `config.json` 与环境变量，后台只读展示。
+- **运行期配置只读**：端口、信任代理、国家策略、保留期等全部来自 `config.json` 与环境变量，后台只读展示；系统设置页另提供可编辑的「全局集成配置」（高德 JS API Key/安全密钥与 S3 桶配置，存数据库、重启保留、敏感值仅掩码回显）。
 
 详细设计见 [`docs/README.md`](./docs/README.md)、[`docs/tech-stack-and-modules.md`](./docs/tech-stack-and-modules.md)、[`docs/roadmap.md`](./docs/roadmap.md)。
 
 ## 功能
 
 - 用户名 + 密码登录，DB 会话（HttpOnly Cookie），改密/停用立即踢会话
-- 细粒度权限：`link:read/write/delete/audit/restore`、`media:read/write/delete`、`visit:read/export/delete`、`domain:read/write`、`settings:read`、`form:template:read/write`、`form:read/write`、`form:submission:read/delete`
+- 细粒度权限：`link:read/write/delete/audit/restore`、`media:read/write/delete`、`visit:read/export/delete`、`domain:read/write`、`settings:read/write`、`form:template:read/write`、`form:read/write`、`form:submission:read/delete`（`settings:write` 仅内置 admin/super_admin 拥有）
 - 内置四套角色：超级管理员、管理员、运营、只读；支持自定义角色
 - 多短链域名：增删改、启停、设默认；同一短码可在不同域名下重复
 - 链接与访问日志按创建人隔离：每个账号只查询自己创建的链接及其访问记录
@@ -29,6 +29,7 @@
 - 表单主题：设计器顶部下拉与右侧面板可快速切换 6 套主题（默认蓝、樱花粉、暗黑、简约白、薄荷绿、暖橙），保存到 `settings.theme`（后端白名单校验 `^[a-z][a-z0-9_-]{0,31}$`，模板创建表单时复制 settings 快照，旧模板缺省回退默认蓝）；主题通过 `src/styles/formThemes.css` 的 `--form-*` 与 `--van-*` CSS 变量同时作用于设计器手机壳、完整预览与公开填表页（背景、卡片、输入框、标签、按钮、选项选中态、密码页、结果页/修改页、定位与手动输入、弹窗/toast），管理后台其他页面不套用表单主题
 - 隐藏定位（P5）：设计器可开关配置隐藏定位字段（字段标题/说明、经纬度小数位 0-10 默认 6、定位失败时是否允许手动填写）；公开页仅在 HTTPS/localhost 安全上下文请求浏览器 WGS84 定位，定位失败/拒绝/超时/不支持不阻塞提交，按 `source=denied/timeout/unavailable/unsupported` 记录降级对象；允许时提供 Vant 数字输入手动填写经纬度（纬度 -90~90、经度 -180~180、按字段精度四舍五入），不填也可提交；修改记录支持保留原定位、重新采集或手动覆盖；结果页与后台列表/详情展示纬度、经度、±精度米或降级状态
 - 企业微信通知与 XLSX 导出：按表单配置企业微信机器人通知（新增提交异步推送不阻塞响应，支持加签 Secret、手机号/身份证脱敏、隐藏定位、测试消息、失败自动退避重试与发送记录、手动重试；Webhook 仅允许 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...`，管理接口只返回掩码/是否已配置，错误与日志不泄露 URL/Secret；修改提交、停用/删除表单不触发；每条提交仅一条发送记录，重试复用并累加 attempts）；提交记录支持流式导出 XLSX（`form:submission:read`，全部记录不分页，按提交 schema 快照映射选项/开关/多选/定位，当前字段按表单顺序、历史字段追加并标注，公式注入防护，中文文件名 `filename*`），表单列表与提交记录页提供导出入口，表单管理操作与提交详情提供通知配置/状态/重试
+- 全局集成配置与位置范围限制（011 迁移）：系统设置页新增「全局集成配置」卡片（`settings:write` 可编辑，其余只读掩码），单一全局配置存数据库 `app_settings` 并重启保留：高德 Web 端 JS API Key + 安全密钥 `securityJsCode`（高德 JS API 2.0 需要安全密钥，并在高德控制台配置域名白名单）与 S3 桶配置（endpoint、region、bucket、Access Key ID、Secret Access Key、路径前缀、公开访问域名；本期仅保存/校验/掩码回显，供后续表单文件上传使用，不启用文件上传字段）。API：`GET/PUT /api/v1/settings/runtime`（只读需 `settings:read`，写需 `settings:write`；敏感值只返回是否已配置/掩码，绝不返回明文；空 secret 不覆盖已保存明文，支持 `clear*` 显式清除；S3 填写任一字段时核心五项必须齐全、整组留空合法）、`GET /api/v1/settings/amap`（登录且 `form:write`/`form:template:write`/`settings:write` 可读高德明文供地图弹窗加载，不写日志）。表单位置门禁：`settings.geofence = {enabled, centerLat, centerLng, centerName/centerAddress, radiusMeters(10-100000), maxAccuracyMeters(10-2000)}`（中心坐标为 GCJ-02，后端白名单校验，模板快照透传，旧表单默认关闭）；管理端表单编辑弹框支持开关、中心点信息/经纬度、半径、最大精度与「地图选点」弹窗（按需加载高德 JS API 2.0、AutoComplete/PlaceSearch 搜索、点选/拖动标记、半径圆圈预览、浏览器当前位置 WGS84→GCJ-02 转换、未配置 Key 提示去系统设置并保留手动输入兜底）。公开页门禁顺序为密码 → 位置验证 → 字段规则：`GET /api/v1/public/forms/{publicId}` 在未通过位置验证时只返回 `locationRequired:true` 与非敏感中心名称/半径/最大精度/主题（不泄露 `rules/settings` 与中心精确坐标）；`POST /api/v1/public/forms/{publicId}/verify-location` 接收浏览器 WGS84 `latitude/longitude/accuracy`，按 IP+表单限流（12 次/分钟），服务端 WGS84→GCJ-02 后用 haversine 校验 `accuracy <= maxAccuracyMeters` 与 `distance <= radiusMeters`，失败返回明确 `code`（`location_accuracy_too_low`、`location_out_of_range`、`rate_limited`、`form_password_required` 等），成功签发 30 分钟有效 HMAC 定位凭证 Cookie `cob_form_location`（HttpOnly/SameSite=Lax/按协议 Secure，绑定 publicId + geofence 配置与 `geofence_revision` 指纹），配置变更或重存表单自动失效；提交与修改强制校验凭证（缺失/过期/变更返回 403 `location_verification_required`，隐藏定位字段手动填坐标不能绕过），并通过验证的坐标/精度/距离/时间记录在提交记录 `locationVerification` 供管理端提交详情审计（XLSX 列保持不变）。公开页仅用标准浏览器 Geolocation（不接微信 JS-SDK，需 HTTPS，localhost 开发例外），拒绝/超时/不支持/非安全上下文均有可重试提示且不展示字段；提交提示凭证失效时保留已填草稿并引导重新验证后恢复。安全边界：网页定位由客户端上报，无法从技术上防止伪造坐标或直接伪造请求，门禁用于正常填写者范围约束与审计记录
 - 运行版本与自动更新：服务端构建时注入 `version`/`commit`/`buildTime` 并计算内嵌前端资产摘要，形成 `buildId`（版本、提交、构建时间或前端资产任一变化都会改变）；`/api/v1/ping` 与 `/api/v1/server/status` 返回规范化版本与 `buildId`，SPA 入口页注入版本/构建标识全局变量，侧边栏、登录页、系统状态卡、公开填表页动态展示版本（tag 构建显示 `v1.2.3`，main 分支构建显示短 SHA，本地默认 `dev`）；管理端定时/聚焦/可见性/路由切换检查新版本并展示「发现新版本，点击刷新」提示，无未保存编辑/弹窗/输入焦点时延迟自动刷新，设计器等未保存场景只提示并在刷新后加载新版本；Vite chunk 加载失败自动刷新一次并有冷却防循环；公开填表页不自动刷新打断填写
 - Docker / docker compose / k8s / nginx 样例，空卷自举
 
@@ -156,7 +157,7 @@ Vite 默认 `http://localhost:5173`，会把 `/api`、`/auth`、`/_media` 代理
 
 完整配置项见 [`defaults/config.json`](./defaults/config.json) 与文档第 7.8 节。
 
-> 系统**没有**写配置接口：`PUT /api/v1/settings` 不存在，任何角色都不能从后台修改运行期配置。
+> 运行期配置**没有**写接口：`PUT /api/v1/settings` 不存在，任何角色都不能从后台修改端口、信任代理、国家策略等运行期配置。系统设置页的「全局集成配置」（高德 Key/安全密钥、S3 桶）通过 `PUT /api/v1/settings/runtime` 保存到数据库，需 `settings:write`（仅内置超级管理员/管理员），敏感值仅返回掩码/是否已配置，明文不写日志；高德 Key 与安全密钥请在配置后于高德控制台为该 Web 端 Key 设置域名白名单，高德 JS API 2.0 需要同时填写安全密钥 `securityJsCode`。
 
 ## 部署
 
@@ -258,7 +259,8 @@ COB_SHORT_LINK_ADMIN_PATH=/admin
 │   ├── model/               # 领域模型与错误
 │   ├── redirect/            # 短链端（无任何管理路由）
 │   ├── shortlink/           # 短码、URL、CRUD、解析缓存、操作记录
-│   ├── store/               # SQLite + embed 迁移（001~010）
+│   ├── settings/            # 全局集成配置校验、保存与掩码视图
+│   ├── store/               # SQLite + embed 迁移（001~011）
 │   └── visit/               # IP 提取、批量记录、保留期
 ├── web/                     # Vue3 + TS + Vite 管理 SPA（dist 内嵌，dist 已入库）
 ├── defaults/                # config.json 配置模板与 embed 包
@@ -305,6 +307,7 @@ CI（`.github/workflows/ci.yml`）在 push（`main`/`master`）、PR 及手动�
 - 表单短链与二维码：勾选生成短链需 `form:write` + `link:write`，复用短链创建规则并写操作日志，失败自动回滚表单；删除表单级联删除关联短链与提交记录，停用表单保留短链但公开页返回 410；二维码 PNG 尺寸 128-1024（默认 512）需 `form:read`，优先编码有效短链，否则回退公开页地址
 - 企业微信通知与导出：通知配置/测试/重试需 `form:write`，提交详情/导出需 `form:submission:read`；Webhook 保存与发送双重校验目标域名/路径/key，禁止重定向，HTTP 错误信息脱敏，配置只返回掩码或是否已配置；异步发送使用有界队列与超时/退避，服务关闭时排空队列，每条新提交只建一条发送记录且修改提交不触发；XLSX 导出使用 excelize StreamWriter 并防公式注入
 - 模板版本历史与乐观锁：版本列表/详情按 `form:template:read` 校验（未登录 401），创建/更新/恢复按 `form:template:write` 校验（运营/只读恢复 403）；恢复总是追加新版本并保留全部旧快照，创建/恢复不影响已创建表单的独立字段快照；版本说明长度限制 200 字符并做输入校验；更新 PATCH 与恢复请求体必填 `baseVersion`、删除通过 `?baseVersion=` 必填（缺失/非正整数 400），事务内以 `WHERE id=? AND version=?` 原子校验，冲突返回 409 `template_version_conflict` 与 `current`（`templateId/currentVersion/updatedBy/updatedByName/updatedAt/changeNote`，无敏感字段），冲突不修改模板、不写入版本历史、不跳号；无变化且 `baseVersion` 正确仍返回 `changed=false` 不建版本
+- 全局集成配置与位置门禁：`GET /api/v1/settings/runtime` 需 `settings:read`，`PUT` 需 `settings:write`（内置仅 admin/super_admin）；响应只返回敏感值的掩码/是否已配置，空 secret 不覆盖已保存明文、清除需显式标记；高德明文仅 `GET /api/v1/settings/amap` 向拥有 `form:write`/`form:template:write`/`settings:write` 的登录用户返回且不写日志；S3 配置本期只存不用于上传。位置验证 Cookie `cob_form_location` 为 HMAC 签名 HttpOnly/SameSite=Lax/按协议 Secure、30 分钟有效，伪造成本与表单访问 Cookie 相同；配置变更/重存表单递增 `geofence_revision` 自动失效；verify-location 按 IP+表单限流，服务端用 WGS84→GCJ-02 + haversine 校验半径/精度且不返回中心精确坐标。网页定位无法防止客户端伪造坐标或直接伪造请求，仅作为正常填写者的范围约束与审计手段
 - 响应安全头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=()`（仅允许同源页面使用定位，其余敏感能力保持禁用）
 - 初始超管密码只从环境变量读取，不写入文件、不打印日志
 
