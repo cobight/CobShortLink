@@ -214,11 +214,99 @@ COB_SHORT_LINK_ADMIN_PATH 非法: adminPath 必须以 / 开头，例如 /admin
 3. 迁移 SQL 在事务中执行；避免包含 SQLite 不支持事务的语句（如 `VACUUM`/`PRAGMA journal_mode` 等），并尽量使用 `IF NOT EXISTS` 等安全写法。需要回填数据时注意旧数据兼容。
 4. 升级已有实例时只需替换程序并重启：启动按 `config.schemaVersion` 与 `latest` 差执行新脚本并同步写回版本号。手动改高 `config.json` 的 `schemaVersion` 会导致配置版本高于数据库而拒绝启动，请勿手工跳过迁移。
 
-## 9. 测试覆盖
+## 9. 敏感 settings 接口应用层传输加密（事项 40）
+
+> 以下协议实现于 `internal/apicrypt/`，由 `internal/httpapi/router.go` 通过 `a.encrypted(...)` 仅包裹三个敏感 settings 接口；前端实现于 `web/src/utils/apiCrypto.ts` 并接入 `web/src/api/index.ts`。其它接口不启用、行为不变。
+
+### 9.1 加密范围与公开参数接口
+
+仅以下三个接口强制加密：
+
+- `GET /api/v1/settings/runtime`
+- `PUT /api/v1/settings/runtime`
+- `GET /api/v1/settings/amap`
+
+服务端启动（`API.Handler()` 初始化）时生成一把**进程生命周期临时 P-256 密钥对**；重启即更换密钥，旧 `keyId` 自动失效。公开只读接口：
+
+```http
+GET /api/v1/crypto/params
+Cache-Control: no-store
+→ 200 {"version":1,"keyId":"<16位hex>","algorithm":"P-256","publicKey":"<无填充base64url，65字节未压缩点 0x04||X||Y>"}
+```
+
+`keyId = hex(SHA-256(publicKey)[:8])`（16 位小写 hex）。该路由在路由表显式使用 `a.public(...)` 包装（不加载 Session，仍走全局 CSRF/同源校验与 `withAdminPath`），`scripts/check-permissions.sh` 白名单仅放行同时含 `/api/v1/crypto/params` 与 `a.public(` 的路由。
+
+### 9.2 密钥协商与派生
+
+1. 客户端每条加密请求生成临时 P-256 密钥对（WebCrypto `ECDH P-256`），导出 65 字节未压缩公钥 `clientPub`（无填充 base64url）。
+2. 双方计算 ECDH 共享密钥 `Z`（32 字节 x 坐标）。
+3. HKDF-SHA256（`Extract(salt, Z)` + `Expand(PRK, info, 32)`，与浏览器 WebCrypto HKDF 逐字节一致）：
+   - 固定 `salt = "cob-short-link:api:v1:salt"`
+   - 请求密钥：`info = "cob-short-link:api:v1:req"`（客户端加密 PUT 请求体，服务端解密）
+   - 响应密钥：`info = "cob-short-link:api:v1:resp"`（服务端加密响应，客户端解密）
+4. 两把方向密钥均为 32 字节 AES-256-GCM 密钥；每条请求使用新的临时客户端密钥对与新的 12 字节随机 nonce，响应使用新的 12 字节随机 nonce。
+
+### 9.3 GET 请求头与 PUT 信封格式
+
+**GET/HEAD**（无请求体）：
+
+- 请求头 `X-Crypto-Key-Id: <keyId>`
+- 请求头 `X-Crypto-Client-Pub: <clientPub，无填充 base64url 65 字节>`
+- 响应 AAD 的第 5 行 `requestId` 为空字符串。
+
+**PUT**（`Content-Type: application/json`，请求体必须是加密信封，禁止直接发送业务 JSON）：
+
+```json
+{
+  "v": 1,
+  "keyId": "<当前keyId>",
+  "clientPub": "<无填充base64url 65字节>",
+  "requestId": "<1-128字符，建议16字节随机base64url>",
+  "ts": 1767000000,
+  "nonce": "<无填充base64url 12字节>",
+  "data": "<无填充base64url(AES-256-GCM ciphertext||tag)>"
+}
+```
+
+- 请求 AAD（UTF-8，以 `\n` 连接 5 行，`ts` 为十进制 Unix 秒）：`method\npath\nkeyId\nrequestId\nts`。`path` 为去掉 `adminPath` 前缀后的规范 API 路径（如 `/api/v1/settings/runtime`，不含 query）。
+- 时间戳窗口：`|now - ts| <= 300s`。
+- 防重放：服务端内存短期缓存已成功解密并消费的 `requestId`（按 `max(now, ts) + 300s` 过期，每次消费清理过期项）；同一 `requestId` 再次请求返回 `409 crypto_replay`。
+- 解密得到的明文 JSON 替换原 `r.Body` 后交给原 handler；handler 的权限、CSRF、参数校验、审计与落库逻辑完全不变。
+
+**响应信封**（GET/PUT 所有成功与处理内错误响应，含 401/403/404/400 校验错误）：
+
+```json
+{"v":1,"nonce":"<无填充base64url 12字节>","data":"<无填充base64url密文+tag>"}
+```
+
+- 响应头：`Content-Type: application/json; charset=utf-8`、`Cache-Control: no-store`、`X-Content-Type-Options: nosniff`、`X-Content-Encrypted: v1`、正确的 `Content-Length`；保留原 handler 状态码。
+- 响应 AAD（`\n` 连接 5 行）：`method\npath\nkeyId\nstatus\nrequestId`；GET 的 `requestId` 为空字符串（末尾保留换行符）。
+- 包装器缓冲 handler 写入的状态码/响应头/响应体，再统一加密输出，wire 上绝不出现明文敏感字段。
+
+**错误码（握手/解密/防重放阶段返回明文小 JSON，不含敏感数据）**：
+
+| HTTP | code | 场景 |
+| --- | --- | --- |
+| 400 | `crypto_required` | GET 缺少加密请求头，或 PUT 请求体不是加密信封（收到明文请求） |
+| 409 | `crypto_key_mismatch` | `keyId` 与服务端当前密钥不匹配；响应体额外携带 `keyId`（当前值），前端清缓存重取参数后自动重试一次 |
+| 400 | `crypto_expired` | `ts` 超出 ±300s 时间窗 |
+| 409 | `crypto_replay` | `requestId` 已使用（重放） |
+| 400 | `crypto_invalid` | 版本不支持、公钥/nonce/base64 非法、AES-GCM 认证失败（密文篡改、AAD 不匹配、错误密钥）等 |
+| 500 | `crypto_unavailable` / `crypto_internal` | 服务端密钥初始化/响应加密内部异常 |
+
+### 9.4 前端透明加密层与安全边界
+
+- `web/src/api/index.ts` 仅当 `method + path` 命中 `/api/v1/settings/runtime`（GET/PUT）或 `/api/v1/settings/amap`（GET）时走 `web/src/utils/apiCrypto.ts`；其它接口保持原明文 JSON 调用，不受影响。
+- `apiCrypto.ts`：缓存 `GET /api/v1/crypto/params`（内存并发去重）；每次请求生成临时 ECDH P-256 密钥对并 HKDF 派生请求/响应密钥；PUT 加密请求体并附带必要请求头，GET 携带 `X-Crypto-Key-Id`/`X-Crypto-Client-Pub`；响应按 `X-Content-Encrypted: v1` 自动解密（包括加密的 401/403/业务错误）；遇到明文 `409 crypto_key_mismatch` 清空缓存、重新获取参数并自动重试一次，不无限重试；解密失败/网络错误抛出明确中文错误（`ApiError`），权限/强制改密事件与原先一致。
+- WebCrypto 要求：浏览器需支持 `crypto.subtle` 的 ECDH P-256、HKDF-SHA256、AES-256-GCM，且处于安全上下文（HTTPS；`localhost`/`127.0.0.1` 开发可用）。不可用时设置页/地图弹窗显示明确提示，不发送明文回退请求。
+- 安全边界：应用层加密可防止网络面板/服务端访问日志/抓包中出现 settings 请求与响应明文体（PUT 高德 Key/S3 配置、GET 返回的掩码/高德明文），但**仍必须使用 HTTPS** 防中间人篡改/重放公钥；XSS、恶意浏览器扩展、本机 DevTools 或页面内存仍可获取运行期明文，不能替代 CSP、XSS 防护、最小权限与高德域名白名单。服务端临时密钥仅内存保存、不写日志、不落盘。
+
+## 10. 测试覆盖
 
 - `internal/datacrypt`：密钥格式解析（base64/hex/非法/长度）、`GenerateMasterKey` 32 字节标准 base64 随机性、随机 nonce、密文格式、往返、错误密钥、篡改、AAD 不匹配、旧密钥解密与重加密、环境变量解析。
 - `internal/config`：主密钥不再必填环境变量、配置文件 `masterKey`/`masterKeyPrevious`/`schemaVersion` 解析、配置已有主密钥优先于环境变量、配置缺失时环境变量生效、非法值拒绝、`AsMap` 不泄漏密钥、配置文件原子写回保留其它字段/权限 0600/未变更跳过写入、初始超管与环境变量校验、`adminPath` 校验。
 - `internal/bootstrap`：主密钥缺失自动生成 32 字节 base64 并写回 `config.json`（保留其它字段/权限/日志不打印密钥/重启复用）、已有主密钥复用、配置已有 key 且环境变量不同时忽略环境变量并打印不含明文的 warning 且不改写配置字节、config 缺失时采用环境变量并写回配置/旧密钥、`COB_SHORT_LINK_RESET_CONFIG` 保留主密钥/旧密钥/schemaVersion、写回失败阻止启动、重启后加密数据仍可解密及替换配置密钥安全失败。
 - `internal/auth`：初始超管环境变量必填、首次创建、已有管理员不重置密码但变量仍必填。
 - `internal/store`：版本驱动迁移（全新库 0..latest、旧库对齐不重跑、schemaVersion=9 仅执行 010/011、版本相等幂等、配置高于数据库/latest 与数据库高于 latest 报错、迁移失败回滚且配置版本不前进、写回配置失败中止）；008~011 明文旧库启动升级后所有加密列为 `enc:v1` 密文、文件与 WAL 字节不含测试明文标记、搜索/版本恢复可用、重复启动幂等不二次加密、旧密钥轮换与清理、损坏密文/错误密钥/AAD 搬移拒绝启动且不覆盖、缺失主密钥拒绝打开、旧明文兼容读取。
-- `internal/httpapi`：加密落库后模板/表单/提交关键字搜索、XLSX 导出、密码校验、通知配置、全局配置与解密读取正常；原有全部 Go 测试、gofmt、go vet、govulncheck、权限检查与前端构建保持通过。
+- `internal/apicrypt`：Go/WebCrypto 固定 P-256 ECDH 与 HKDF-SHA256 向量逐字节一致、AES-256-GCM 往返/篡改/AAD 错误/错误密钥/nonce 错误失败、GET/PUT 握手、响应加密头与密文、业务错误加密、重放/过期/篡改/keyId 不匹配错误码、requestId 缓存过期清理。
+- `internal/httpapi`：加密落库后模板/表单/提交关键字搜索、XLSX 导出、密码校验、通知配置、全局配置与解密读取正常；`GET /api/v1/crypto/params` 匿名只读 `no-store`；三个 settings 接口明文请求返回 `crypto_required`；加密客户端覆盖原权限矩阵（401/403 加密返回）/掩码/校验清除语义且 wire 无明文敏感字段；重放/过期/篡改/旧 keyId 返回明确错误码；原有全部 Go 测试、gofmt、go vet、govulncheck、权限检查与前端构建保持通过。

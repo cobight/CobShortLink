@@ -157,8 +157,8 @@ func TestGlobalRuntimeSettingsPermissionsMaskingAndValidation(t *testing.T) {
 	if amapPlain["configured"] != true || amapPlain["jsApiKey"] != amapKey || amapPlain["securityJsCode"] != amapCode {
 		t.Fatalf("高德明文接口异常: %v", amapPlain)
 	}
-	if !strings.Contains(string(rawAmap), amapKey) {
-		t.Fatalf("高德明文接口应返回 Key: %s", rawAmap)
+	if strings.Contains(string(rawAmap), amapKey) || strings.Contains(string(rawAmap), amapCode) {
+		t.Fatalf("高德明文接口 wire 响应不应包含明文 Key/安全密钥: %s", rawAmap)
 	}
 
 	// 空 secret 不覆盖已保存明文；未传的非敏感字段保持原值。

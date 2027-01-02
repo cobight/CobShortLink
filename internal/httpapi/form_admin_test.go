@@ -45,6 +45,9 @@ func httpFormSchema(rules ...map[string]any) map[string]any {
 
 func (e *env) adminCall(t *testing.T, method, path string, body any, csrf bool, want int) (*http.Response, map[string]any, []byte) {
 	t.Helper()
+	if isEncryptedSettingsRoute(method, path) {
+		return e.encryptedSettingsCall(t, e.client, method, path, body, csrf, nil, want)
+	}
 	resp := e.do(t, e.req(method, path, body, csrf))
 	data, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
@@ -132,6 +135,9 @@ func (e *env) publicRequest(t *testing.T, method, path string, body any, csrf bo
 
 func (e *env) publicCall(t *testing.T, client *http.Client, method, path string, body any, csrf bool, headers map[string]string, want int) (*http.Response, map[string]any, []byte) {
 	t.Helper()
+	if isEncryptedSettingsRoute(method, path) {
+		return e.encryptedSettingsCall(t, client, method, path, body, csrf, headers, want)
+	}
 	req := e.publicRequest(t, method, path, body, csrf, headers)
 	resp, err := client.Do(req)
 	if err != nil {

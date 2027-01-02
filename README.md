@@ -7,6 +7,7 @@
 - **无注册**：超管创建用户、分配角色；用户/角色管理只对超管开放。
 - **运行期配置只读**：端口、信任代理、国家策略、保留期等全部来自 `config.json` 与环境变量，后台只读展示；系统设置页另提供可编辑的「全局集成配置」（高德 JS API Key/安全密钥与 S3 桶配置，存数据库、重启保留、敏感值仅掩码回显）。
 - **敏感数据静态加密**：表单模板/版本/表单/提交记录/企微通知配置与发送记录/全局配置等业务负载字段使用 AES-256-GCM 应用层加密落库；主密钥以 `config.json` 的 `masterKey` 为准（首次缺失时自动生成或由 `COB_SHORT_LINK_MASTER_KEY` 提供并写回；配置已有值时环境变量不同只告警忽略），支持旧库启动自动加密迁移、旧密钥轮换与 VACUUM 残旧清理，请妥善备份 `config.json`，详见 [`docs/data-encryption.md`](./docs/data-encryption.md)。
+- **敏感 settings 接口传输加密**：仅 `GET/PUT /api/v1/settings/runtime` 与 `GET /api/v1/settings/amap` 强制应用层加密（临时 P-256 ECDH + HKDF-SHA256 派生请求/响应 AES-256-GCM 密钥），公钥经匿名 `GET /api/v1/crypto/params` 获取；请求/响应体仅出现密文信封，明文请求返回 `crypto_required`，旧 `keyId` 返回 `crypto_key_mismatch` 并由前端自动重取参数重试一次；浏览器需 WebCrypto（HTTPS 或 localhost），仍需 HTTPS 防中间人，XSS/DevTools 仍可获取页面内明文；详见 [`docs/data-encryption.md`](./docs/data-encryption.md) 第 9 节。
 - **配置版本驱动的 SQL 迁移**：`config.json` 的 `schemaVersion` 记录已应用的数据库 SQL 迁移版本，启动时与内嵌迁移最大版本及 `schema_migrations` 对齐后按版本差执行，详见 [`docs/data-encryption.md`](./docs/data-encryption.md) 第 8 节。
 
 详细设计见 [`docs/README.md`](./docs/README.md)、[`docs/tech-stack-and-modules.md`](./docs/tech-stack-and-modules.md)、[`docs/data-encryption.md`](./docs/data-encryption.md)、[`docs/roadmap.md`](./docs/roadmap.md)。
@@ -174,7 +175,7 @@ Vite 默认 `http://localhost:5173`，会把 `/api`、`/auth`、`/_media` 代理
 
 完整配置项见 [`defaults/config.json`](./defaults/config.json) 与文档第 7.8 节。
 
-> 运行期配置**没有**写接口：`PUT /api/v1/settings` 不存在，任何角色都不能从后台修改端口、信任代理、国家策略等运行期配置。系统设置页的「全局集成配置」（高德 Key/安全密钥、S3 桶）通过 `PUT /api/v1/settings/runtime` 保存到数据库，需 `settings:write`（仅内置超级管理员/管理员），敏感值仅返回掩码/是否已配置，明文不写日志；高德 Key 与安全密钥请在配置后于高德控制台为该 Web 端 Key 设置域名白名单，高德 JS API 2.0 需要同时填写安全密钥 `securityJsCode`。
+> 运行期配置**没有**写接口：`PUT /api/v1/settings` 不存在，任何角色都不能从后台修改端口、信任代理、国家策略等运行期配置。系统设置页的「全局集成配置」（高德 Key/安全密钥、S3 桶）通过 `PUT /api/v1/settings/runtime` 保存到数据库，需 `settings:write`（仅内置超级管理员/管理员），敏感值仅返回掩码/是否已配置，明文不写日志；高德 Key 与安全密钥请在配置后于高德控制台为该 Web 端 Key 设置域名白名单，高德 JS API 2.0 需要同时填写安全密钥 `securityJsCode`。上述三个 settings 接口（`GET/PUT /api/v1/settings/runtime`、`GET /api/v1/settings/amap`）强制应用层加密，前端通过 `GET /api/v1/crypto/params` 自动协商并透明加解密，wire 上只出现密文信封；明文直接调用返回 `crypto_required`，服务重启/旧密钥返回 `409 crypto_key_mismatch` 后前端自动重取参数重试一次。
 
 ## 部署
 
@@ -272,6 +273,7 @@ COB_SHORT_LINK_ADMIN_PATH=/admin
 .
 ├── cmd/server/              # main、优雅关闭、访问日志/安全响应头中间件
 ├── internal/
+│   ├── apicrypt/            # settings 接口应用层加密（ECDH P-256 + HKDF + AES-256-GCM）
 │   ├── auth/                # 登录、会话、密码、RBAC、种子
 │   ├── bootstrap/           # 空卷自举、配置模板、geo 释放
 │   ├── config/              # flag/env/json/默认值与启动必填校验
@@ -331,7 +333,7 @@ CI（`.github/workflows/ci.yml`）在 push（`main`/`master`）、PR 及手动�
 - 表单短链与二维码：勾选生成短链需 `form:write` + `link:write`，复用短链创建规则并写操作日志，失败自动回滚表单；删除表单级联删除关联短链与提交记录，停用表单保留短链但公开页返回 410；二维码 PNG 尺寸 128-1024（默认 512）需 `form:read`，优先编码有效短链，否则回退公开页地址
 - 企业微信通知与导出：通知配置/测试/重试需 `form:write`，提交详情/导出需 `form:submission:read`；Webhook 保存与发送双重校验目标域名/路径/key，禁止重定向，HTTP 错误信息脱敏，配置只返回掩码或是否已配置；异步发送使用有界队列与超时/退避，服务关闭时排空队列，每条新提交只建一条发送记录且修改提交不触发；XLSX 导出使用 excelize StreamWriter 并防公式注入
 - 模板版本历史与乐观锁：版本列表/详情按 `form:template:read` 校验（未登录 401），创建/更新/恢复按 `form:template:write` 校验（运营/只读恢复 403）；恢复总是追加新版本并保留全部旧快照，创建/恢复不影响已创建表单的独立字段快照；版本说明长度限制 200 字符并做输入校验；更新 PATCH 与恢复请求体必填 `baseVersion`、删除通过 `?baseVersion=` 必填（缺失/非正整数 400），事务内以 `WHERE id=? AND version=?` 原子校验，冲突返回 409 `template_version_conflict` 与 `current`（`templateId/currentVersion/updatedBy/updatedByName/updatedAt/changeNote`，无敏感字段），冲突不修改模板、不写入版本历史、不跳号；无变化且 `baseVersion` 正确仍返回 `changed=false` 不建版本
-- 全局集成配置与位置门禁：`GET /api/v1/settings/runtime` 需 `settings:read`，`PUT` 需 `settings:write`（内置仅 admin/super_admin）；响应只返回敏感值的掩码/是否已配置，空 secret 不覆盖已保存明文、清除需显式标记；高德明文仅 `GET /api/v1/settings/amap` 向拥有 `form:write`/`form:template:write`/`settings:write` 的登录用户返回且不写日志；S3 配置本期只存不用于上传。位置验证 Cookie `cob_form_location` 为 HMAC 签名 HttpOnly/SameSite=Lax/按协议 Secure、30 分钟有效，伪造成本与表单访问 Cookie 相同；配置变更/重存表单递增 `geofence_revision` 自动失效；verify-location 按 IP+表单限流，服务端用 WGS84→GCJ-02 + haversine 校验半径/精度且不返回中心精确坐标。网页定位无法防止客户端伪造坐标或直接伪造请求，仅作为正常填写者的范围约束与审计手段
+- 全局集成配置、位置门禁与传输加密：`GET /api/v1/settings/runtime` 需 `settings:read`，`PUT` 需 `settings:write`（内置仅 admin/super_admin）；响应只返回敏感值的掩码/是否已配置，空 secret 不覆盖已保存明文、清除需显式标记；高德明文仅 `GET /api/v1/settings/amap` 向拥有 `form:write`/`form:template:write`/`settings:write` 的登录用户返回且不写日志；S3 配置本期只存不用于上传。三个 settings 接口经 `a.encrypted(...)` 强制应用层加密（临时 P-256 ECDH + HKDF-SHA256 请求/响应方向 AES-256-GCM；GET 请求头 `X-Crypto-Key-Id`/`X-Crypto-Client-Pub`，PUT 加密信封含 `v/keyId/clientPub/requestId/ts/nonce/data`，AAD 绑定 `method/path/keyId/requestId/ts`，±300s 时间窗 + 内存防重放；响应信封 `{v:1,nonce,data}` + `X-Content-Encrypted: v1` + `no-store`）；明文请求返回 400 `crypto_required`，旧 `keyId` 返回明文 409 `crypto_key_mismatch`（含当前 keyId）由前端自动重取 `/api/v1/crypto/params` 重试一次；`/api/v1/crypto/params` 匿名 `a.public(...)` 只读且 `no-store`（权限脚本白名单）；服务端临时密钥仅内存、不落盘不写日志；仍需 HTTPS 防中间人，XSS/DevTools 可读取页面内明文。位置验证 Cookie `cob_form_location` 为 HMAC 签名 HttpOnly/SameSite=Lax/按协议 Secure、30 分钟有效，伪造成本与表单访问 Cookie 相同；配置变更/重存表单递增 `geofence_revision` 自动失效；verify-location 按 IP+表单限流，服务端用 WGS84→GCJ-02 + haversine 校验半径/精度且不返回中心精确坐标。网页定位无法防止客户端伪造坐标或直接伪造请求，仅作为正常填写者的范围约束与审计手段
 - 响应安全头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=()`（仅允许同源页面使用定位，其余敏感能力保持禁用）
 - 初始超管密码只从环境变量读取，不写入文件、不打印日志；初始超管用户名/密码与 `adminPath` 为启动必填项，缺失/非法统一汇总拒绝启动。字段加密主密钥以 `config.json` 为准（已有非空值绝不因环境变量改写；环境变量不同打印不含明文的 warning 并忽略），配置缺失/为空时采用环境变量或自动生成并原子写入 `config.json`（权限尽量 0600），日志提示备份但不打印密钥；生效主密钥非法时拒绝启动
 - 敏感数据静态加密：AES-256-GCM（随机 12 字节 nonce，密文格式 `enc:v1:<keyId>:<base64(nonce|ciphertext|tag)>`，AAD 绑定 `表名:列名:记录ID`）；加密覆盖表单模板/模板版本/表单/提交记录/企微通知配置与发送记录/全局 `app_settings` 配置值；主密钥以 `config.json` 的 `masterKey` 为准（已有非空值绝不因环境变量改写；环境变量不同打印不含明文的 warning 并忽略），仅配置缺失/为空时采用 `COB_SHORT_LINK_MASTER_KEY` 或自动生成 32 字节随机 base64 并写回配置；支持 `masterKeyPrevious`/`COB_SHORT_LINK_MASTER_KEY_PREVIOUS`（同样配置优先、缺失时补充）轮换；旧库启动自动加密迁移，无法解密的密文拒绝启动；迁移/轮换写入后执行 `secure_delete=ON`、`wal_checkpoint(TRUNCATE)` 与 `VACUUM` 清除旧明文页；搜索改为应用层解密过滤；详见 [`docs/data-encryption.md`](./docs/data-encryption.md)

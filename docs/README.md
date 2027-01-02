@@ -8,7 +8,7 @@
 | 文档 | 内容 | 读者 |
 | --- | --- | --- |
 | [tech-stack-and-modules.md](./tech-stack-and-modules.md) | 技术选型、双端口架构、权限模型、多域名路由、数据模型、接口、部署 | 全员 |
-| [data-encryption.md](./data-encryption.md) | 敏感数据 AES-256-GCM 应用层加密、主密钥 config.json 优先/缺失自动生成或环境变量提供并写回/轮换与不一致告警、启动校验、旧数据迁移与 VACUUM 清理、schemaVersion 版本驱动 SQL 迁移、加密列与明文边界 | 全员 |
+| [data-encryption.md](./data-encryption.md) | 敏感数据 AES-256-GCM 应用层加密、主密钥 config.json 优先/缺失自动生成或环境变量提供并写回/轮换与不一致告警、启动校验、旧数据迁移与 VACUUM 清理、schemaVersion 版本驱动 SQL 迁移、加密列与明文边界、敏感 settings 接口应用层传输加密（ECDH P-256 + HKDF-SHA256 + AES-256-GCM） | 全员 |
 | [roadmap.md](./roadmap.md) | 里程碑、任务拆解清单（可直接派给子 bot）、验收标准 | 技术组长 / 子 bot |
 
 ## 一句话定位
@@ -44,7 +44,7 @@
 >
 > 链接列表、详情、统计、二维码、修改/删除及访问日志按 `links.created_by` 隔离：每个账号只看到/操作自己创建的链接及其访问记录，没有创建链接的账号（如只读角色）列表为空。链接操作记录是全局审计视图，仅持有 `link:audit`/`link:restore` 的角色（内置仅管理员/超管）可访问，恢复后的链接归当前操作者。媒体库按账号关联隔离，但相同图片全局按 SHA-256 去重存储；媒体预览 URL 需要 HMAC 签名与过期时间。
 >
-> 运行期配置（端口、域名策略、信任代理、保留期等）**没有写接口**，一律由部署时的 `config.json` 与环境变量决定，改完重启生效。系统设置页另提供单一「全局集成配置」：高德 Web 端 JS API Key / 安全密钥（供管理端表单地图选点按需动态加载，高德 JS API 2.0 需要安全密钥并需在高德控制台配置域名白名单）与 S3 桶配置（endpoint、region、bucket、Access Key ID、Secret Access Key、路径前缀、公开访问域名；本期只保存/校验/掩码回显，供后续表单文件上传使用，不做文件上传字段）。接口 `GET/PUT /api/v1/settings/runtime` 与 `GET /api/v1/settings/amap`，敏感值只返回是否已配置/掩码、不返回明文、不写日志；写需 `settings:write`（内置仅 admin/super_admin）。
+> 运行期配置（端口、域名策略、信任代理、保留期等）**没有写接口**，一律由部署时的 `config.json` 与环境变量决定，改完重启生效。系统设置页另提供单一「全局集成配置」：高德 Web 端 JS API Key / 安全密钥（供管理端表单地图选点按需动态加载，高德 JS API 2.0 需要安全密钥并需在高德控制台配置域名白名单）与 S3 桶配置（endpoint、region、bucket、Access Key ID、Secret Access Key、路径前缀、公开访问域名；本期只保存/校验/掩码回显，供后续表单文件上传使用，不做文件上传字段）。接口 `GET/PUT /api/v1/settings/runtime` 与 `GET /api/v1/settings/amap`，敏感值只返回是否已配置/掩码、不返回明文、不写日志；写需 `settings:write`（内置仅 admin/super_admin）。这三个 settings 接口强制应用层加密（P-256 ECDH + HKDF-SHA256 + AES-256-GCM），公钥通过匿名 `GET /api/v1/crypto/params` 获取，前端透明加解密；请求/响应体只出现密文信封，明文调用返回 `crypto_required`，密钥轮换/重启返回 `crypto_key_mismatch` 并由前端自动重取参数重试一次；详见 [data-encryption.md](./data-encryption.md) 第 9 节。
 
 管理端表单页面路由与所需权限：
 
@@ -89,6 +89,7 @@
 
 - ✅ 表单模板/表单/提交记录表与 008 迁移（fields_json 存 form-create 规则包装 JSON）；009 迁移新增表单企业微信通知配置表与唯一提交发送记录表（ON DELETE CASCADE）；010 迁移为模板增加当前 `version` 并新增 `form_template_versions` 版本快照表（唯一 `(template_id, version)`、删除模板级联清理、旧模板自动回填 v1 快照）；011 迁移新增全局集成配置单行表 `app_settings`、表单 `geofence_revision` 与提交 `location_verification_json` 审计字段，并为内置 admin 角色补齐 `settings:write`
 - ✅ 全局集成配置（011）：系统设置页可编辑卡片（按 `settings:write`，其余只读掩码）；`GET/PUT /api/v1/settings/runtime` 全局掩码视图/保存（高德 JS API Key + 安全密钥 securityJsCode；S3 endpoint/region/bucket/Access Key ID/Secret Access Key/pathPrefix/publicBaseUrl，可选；空 secret 不覆盖、显式清除标记，S3 任一字段非空时核心五项齐全，整组留空合法）；`GET /api/v1/settings/amap` 仅登录且 `form:write`/`form:template:write`/`settings:write` 返回高德明文且不写日志
+- ✅ 敏感 settings 接口应用层加密（事项 40）：仅 `GET/PUT /api/v1/settings/runtime` 与 `GET /api/v1/settings/amap` 启用；服务端进程启动生成临时 P-256 密钥对，匿名 `GET /api/v1/crypto/params` 返回公钥/密钥标识；客户端临时 ECDH + HKDF-SHA256 按方向派生请求/响应 AES-256-GCM 密钥；GET 走请求头、PUT 走加密信封（AAD 绑定 method/path/keyId/requestId/ts，±300s 时间窗 + requestId 防重放）；拒绝明文 `crypto_required`，旧密钥 `409 crypto_key_mismatch` 明文小 JSON 触发前端自动重取参数重试一次；响应统一加密信封 `X-Content-Encrypted: v1` + `no-store`，首页/设置页地图弹窗 UI 正常展示与保存，wire 请求/响应无明文敏感字段；前端 WebCrypto 透明层（`web/src/utils/apiCrypto.ts` + `api/index.ts`）支持密钥缓存/自动重试/解密失败提示；权限脚本新增 `/api/v1/crypto/params` 显式 `a.public(...)` 白名单；安全边界：仍需 HTTPS 防中间人，XSS/浏览器 DevTools 可获取页面内明文
 - ✅ 位置范围限制（geofence）：表单设置 `settings.geofence = {enabled, centerLat, centerLng, centerName/centerAddress, radiusMeters(10-100000), maxAccuracyMeters(10-2000, 默认100)}`，中心坐标 GCJ-02，后端白名单校验、模板快照透传、旧表单默认关闭；管理端表单编辑弹框含开关、中心点/半径/精度与「地图选点」弹窗（仅打开时动态加载高德 JS API 2.0，正确设置 `window._AMapSecurityConfig`，支持 AutoComplete/PlaceSearch 搜索、地图点选/拖动标记、圆形范围预览、当前位置 WGS84→GCJ-02、未配置 Key 提示去系统设置并保留手动经纬度兜底）
 - ✅ 公开位置门禁：门禁顺序 密码 → 位置验证 → 字段规则；`GET /public/forms/{publicId}` 未验证位置时返回 `locationRequired:true` 与非敏感中心名称/半径/最大精度/主题（不返回 `rules/settings` 与中心精确坐标）；`POST /public/forms/{publicId}/verify-location` 按 IP+表单限流（12 次/分钟），服务端 WGS84→GCJ-02 后 haversine 校验精度（`accuracy <= maxAccuracyMeters`）与距离（`distance <= radiusMeters`），失败返回明确 `code`（`location_accuracy_too_low` 422、`location_out_of_range` 422、`rate_limited` 429、`form_password_required` 403 等）且不泄露中心精确坐标；成功签发 30 分钟有效 HMAC 定位凭证 Cookie `cob_form_location`（HttpOnly/SameSite=Lax/按协议 Secure，绑定 publicId + geofence 配置/`geofence_revision` 指纹），配置变更或重存表单自动失效；提交与修改强制校验凭证（缺失/过期/变更 403 `location_verification_required`），隐藏定位字段手动填坐标不能绕过，提交记录保存 `locationVerification`（GCJ-02 坐标/精度/距离/时间）并在管理端提交详情展示；公开页仅标准浏览器 Geolocation（HTTPS 必需，localhost 例外），拒绝/超时/不支持/非安全上下文给出明确可重试提示且不展示表单；填写中凭证失效时保留草稿并引导重新验证后恢复。安全边界：网页定位无法防伪造，仅作范围约束与审计
 - ✅ 坐标与距离：`internal/geo/coord.go` 与 `web/src/utils/geo.ts` 实现标准 WGS84↔GCJ-02 转换与 haversine（境外不偏移）；单测覆盖已知点、边界、反算与距离

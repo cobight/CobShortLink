@@ -1,3 +1,5 @@
+import { CryptoLayerError, encryptedFetch, isEncryptedApiRoute } from '@/utils/apiCrypto'
+
 export class ApiError extends Error {
   status: number
   code: string
@@ -38,8 +40,59 @@ function withQuery(path: string, query?: Record<string, unknown>): string {
   return qs ? `${path}?${qs}` : path
 }
 
+// encryptedHttp 通过应用层加密层调用敏感 settings 接口并复用统一错误处理。
+async function encryptedHttp<T = any>(path: string, options: Options = {}): Promise<T> {
+  const { query, headers, body, method = 'GET', ...rest } = options
+  const finalHeaders: Record<string, string> = {
+    'X-Requested-With': 'fetch',
+    'Content-Type': 'application/json',
+    ...((headers as Record<string, string>) || {}),
+  }
+  let plaintext: string | null = null
+  if (body !== undefined && body !== null) {
+    plaintext = typeof body === 'string' ? body : JSON.stringify(body)
+  }
+  try {
+    const result = await encryptedFetch({
+      path,
+      url: withQuery(appURL(path), query),
+      method: String(method).toUpperCase(),
+      body: plaintext,
+      headers: finalHeaders,
+      signal: rest.signal,
+    })
+    if (!result.ok) {
+      let message = `请求失败（${result.status}）`
+      let code = ''
+      let data: Record<string, any> | undefined
+      if (result.body && typeof result.body === 'object') {
+        const bodyObj = result.body as Record<string, any>
+        if (typeof bodyObj.error === 'string' && bodyObj.error) message = bodyObj.error
+        if (typeof bodyObj.code === 'string') code = bodyObj.code
+        data = bodyObj
+      }
+      if (result.status === 401 && !path.startsWith('/auth/login')) {
+        window.dispatchEvent(new CustomEvent('cob-short-link:unauthorized'))
+      }
+      if (result.status === 403 && code === 'password_change_required') {
+        window.dispatchEvent(new CustomEvent('cob-short-link:force-password'))
+      }
+      throw new ApiError(result.status, message, code, data)
+    }
+    if (result.status === 204) return undefined as T
+    return result.body as T
+  } catch (e) {
+    if (e instanceof ApiError) throw e
+    if (e instanceof CryptoLayerError) throw new ApiError(e.status, e.message, e.code)
+    throw e
+  }
+}
+
 export async function http<T = any>(path: string, options: Options = {}): Promise<T> {
   const { query, headers, ...rest } = options
+  if (isEncryptedApiRoute(String(rest.method || 'GET'), path)) {
+    return encryptedHttp<T>(path, options)
+  }
   const isForm = rest.body instanceof FormData
   const finalHeaders: Record<string, string> = {
     'X-Requested-With': 'fetch',

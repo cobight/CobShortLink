@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/cobight/CobShortLink/internal/apicrypt"
 	"github.com/cobight/CobShortLink/internal/auth"
 	"github.com/cobight/CobShortLink/internal/config"
 	"github.com/cobight/CobShortLink/internal/domain"
@@ -29,6 +30,7 @@ type API struct {
 	FormSecurity   *FormSecurity
 	Geo            *geo.Locator
 	Extractor      *visit.Extractor
+	Crypto         *apicrypt.Server
 	Log            *slog.Logger
 	Version        string
 	BuildID        string
@@ -50,6 +52,17 @@ func (a *API) Handler() http.Handler {
 	}
 	if a.FormSecurity == nil {
 		a.FormSecurity = NewFormSecurity(a.Cfg, a.Log)
+	}
+	if a.Crypto == nil {
+		cryptoServer, err := apicrypt.NewServer()
+		if err != nil {
+			// 临时密钥对生成失败属于极端熵源错误；保留 nil 时加密路由会显式拒绝并返回错误。
+			if a.Log != nil {
+				a.Log.Error("初始化 settings 接口应用层加密密钥失败", "error", err)
+			}
+		} else {
+			a.Crypto = cryptoServer
+		}
 	}
 	mux := http.NewServeMux()
 
@@ -156,10 +169,14 @@ func (a *API) Handler() http.Handler {
 
 	// 其他只读接口与全局集成配置。
 	mux.Handle("GET /api/v1/countries", a.loginRequired(a.countries))
+	// 公开加密参数：匿名只读，随进程生命周期轮换（重启即更换 keyId）。
+	mux.Handle("GET /api/v1/crypto/params", a.public(a.cryptoParams))
 	mux.Handle("GET /api/v1/settings", a.perm(auth.PermSettingsRead, a.settings))
-	mux.Handle("GET /api/v1/settings/runtime", a.perm(auth.PermSettingsRead, a.getRuntimeSettings))
-	mux.Handle("PUT /api/v1/settings/runtime", a.perm(auth.PermSettingsWrite, a.updateRuntimeSettings))
-	mux.Handle("GET /api/v1/settings/amap", a.loginRequired(a.getAmapSettings))
+	// 敏感 settings 接口强制应用层加密：crypto 中间件在最外层包裹鉴权与业务处理，
+	// 使鉴权失败/校验失败等业务错误响应也经过加密。
+	mux.Handle("GET /api/v1/settings/runtime", a.encrypted(a.perm(auth.PermSettingsRead, a.getRuntimeSettings)))
+	mux.Handle("PUT /api/v1/settings/runtime", a.encrypted(a.perm(auth.PermSettingsWrite, a.updateRuntimeSettings)))
+	mux.Handle("GET /api/v1/settings/amap", a.encrypted(a.loginRequired(a.getAmapSettings)))
 	mux.Handle("GET /api/v1/server/status", a.perm(auth.PermSettingsRead, a.serverStatus))
 
 	// 仅管理端提供、匿名但不可枚举的媒体预览。

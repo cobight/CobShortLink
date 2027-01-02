@@ -10,6 +10,34 @@ import (
 	"github.com/cobight/CobShortLink/internal/settings"
 )
 
+// encrypted 包装需要应用层加密的 settings 路由。
+// 加密中间件位于鉴权与业务处理之外，握手失败返回明文小 JSON（含 crypto_key_mismatch），
+// 握手成功后的业务/权限错误响应统一加密。
+func (a *API) encrypted(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a.Crypto == nil {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			w.Header().Set("Cache-Control", "no-store")
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"应用层加密服务不可用","code":"crypto_unavailable"}`))
+			return
+		}
+		a.Crypto.Protect(next).ServeHTTP(w, r)
+	})
+}
+
+// cryptoParams 返回当前进程的公开加密参数，供前端协商临时会话密钥。
+func (a *API) cryptoParams(w http.ResponseWriter, r *http.Request) {
+	if a.Crypto == nil {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":"应用层加密服务不可用","code":"crypto_unavailable"}`))
+		return
+	}
+	writeJSON(w, http.StatusOK, a.Crypto.Params())
+}
+
 func (a *API) settings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"config":   a.Cfg.AsMap(),

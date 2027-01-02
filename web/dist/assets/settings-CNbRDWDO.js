@@ -1,0 +1,1 @@
+import{o as e}from"./_plugin-vue_export-helper-DclfpZrV.js";var t={getRuntime(){return e.get(`/api/v1/settings/runtime`)},updateRuntime(t){return e.put(`/api/v1/settings/runtime`,t)},getAmap(){return e.get(`/api/v1/settings/amap`)}};export{t};

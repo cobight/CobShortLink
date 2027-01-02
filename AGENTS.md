@@ -42,7 +42,8 @@
 
 ## 4. 权限与安全
 
-- 每个 `/api/v1` 管理路由必须显式声明 `requirePerm(...)`、`requireSuper()` 或 `loginRequired()`；匿名路由仅限登录、探针、`ping`、不可枚举的媒体预览，以及必须显式使用 `a.public(...)` 包装的 `/api/v1/public/forms/` 公开表单接口（不加载 Session，仍经过全局 CSRF 与同源校验）。
+- 每个 `/api/v1` 管理路由必须显式声明 `requirePerm(...)`、`requireSuper()` 或 `loginRequired()`；匿名路由仅限登录、探针、`ping`、不可枚举的媒体预览，以及必须显式使用 `a.public(...)` 包装的 `/api/v1/public/forms/` 公开表单接口与 `/api/v1/crypto/params` 公开加密参数接口（不加载 Session，仍经过全局 CSRF 与同源校验；权限脚本需保留对应白名单）。
+- 敏感 settings 接口（`GET/PUT /api/v1/settings/runtime`、`GET /api/v1/settings/amap`）必须经 `a.encrypted(...)` 应用层加密中间件（P-256 ECDH + HKDF-SHA256 + AES-256-GCM），拒绝明文请求并返回 `crypto_required`；其它接口保持原行为。协议细节见 `docs/data-encryption.md` 第 9 节。
 - 用户、角色管理接口只允许超级管理员访问，不能通过角色授予。
 - 新增写接口必须考虑 CSRF、同源校验、参数校验与权限校验。
 - 密码只允许 bcrypt 哈希；禁止在日志、响应、配置文件中出现明文密码、Session token 或临时密码。

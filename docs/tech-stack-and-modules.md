@@ -127,6 +127,7 @@ cob-short-link/
 │   ├── nginx/cob-short-link.conf
 │   └── docker-compose.yml
 ├── internal/
+│   ├── apicrypt/{protocol.go,server.go,apicrypt_test.go}  # settings 接口 ECDH P-256 + HKDF + AES-256-GCM 应用层加密
 │   ├── bootstrap/{bootstrap.go,bootstrap_test.go}  # 目录/配置模板/geo 释放
 │   ├── buildinfo/{buildinfo.go,buildinfo_test.go}  # 版本规范化、资产摘要与 buildId
 │   ├── config/{config.go,config_test.go}  # 配置解析、必填环境变量汇总校验
@@ -159,8 +160,8 @@ cob-short-link/
 │   ├── layouts/AppLayout.vue
 │   ├── stores/{auth,server}.ts
 │   ├── router/index.ts            # meta.perm / meta.public + 守卫
-│   ├── api/{index,forms,publicForms}.ts
-│   ├── utils/{formSchema,formDesigner,formThemes,mobileRenderer,form,format,appVersion,appUpdate,chunkRecovery}.ts
+│   ├── api/{index,settings,forms,publicForms}.ts
+│   ├── utils/{apiCrypto,formSchema,formDesigner,formThemes,mobileRenderer,form,format,appVersion,appUpdate,chunkRecovery}.ts  # apiCrypto 仅对三个 settings 接口透明加解密
 │   ├── styles/formThemes.css       # 6 套表单主题 --form-*/--van-* 变量
 │   ├── {App.vue,styles.css,types.ts,env.d.ts}
 │   └── ...
@@ -552,9 +553,10 @@ CREATE INDEX IF NOT EXISTS idx_form_template_versions_template
 | `GET` | `/countries` | 登录即可 |
 | `GET` | `/ping` | 匿名探针与版本接口；返回 `{status,time,version,buildId}`，`Cache-Control: no-store`；权限脚本按 ping 探针白名单放行 |
 | `GET` | `/settings` | `settings:read`；**运行期配置只读**，无 `PUT`，值来自配置文件与环境变量 |
-| `GET` | `/settings/runtime` | `settings:read`；返回全局集成配置的非敏感掩码视图（高德 Key/安全密钥、S3 Access Key/Secret 只返回是否已配置与掩码，不返回明文） |
-| `PUT` | `/settings/runtime` | `settings:write`（内置仅 admin/super_admin）；保存高德 Key/安全密钥与 S3 桶配置；非敏感字段用指针区分省略（保持原值）与空字符串（清除），敏感字段留空不覆盖已保存明文并支持 `clear*` 显式清除；校验长度、http/https URL（endpoint 可带路径，publicBaseUrl 不带路径/query/fragment）、S3 任一字段非空时 Endpoint/Region/Bucket/Access Key ID/Secret Access Key 必须齐全（整组留空合法）；返回更新后的掩码视图 |
-| `GET` | `/settings/amap` | 登录且拥有 `form:write` 或 `form:template:write` 或 `settings:write`；返回 `{configured,jsApiKey,securityJsCode,jsApiVersion}` 明文供管理端地图选点弹窗动态加载高德 JS API 2.0；只读/未登录 403/401；两者未同时配置时返回 `configured:false` 与空字符串；明文不写日志 |
+| `GET` | `/crypto/params` | 匿名 `a.public(...)` 公开只读（权限脚本白名单）；返回 `{version:1,keyId,algorithm:"P-256",publicKey}`，`publicKey` 为无填充 base64url 的 65 字节未压缩点，`Cache-Control: no-store`；服务端进程生命周期临时密钥对（重启更换） |
+| `GET` | `/settings/runtime` | `settings:read`；**强制应用层加密**：GET 需请求头 `X-Crypto-Key-Id`/`X-Crypto-Client-Pub`，缺头返回 400 `crypto_required`；旧 keyId 返回明文 409 `crypto_key_mismatch`（含当前 keyId）；响应加密信封 `{v:1,nonce,data}` + `X-Content-Encrypted: v1` + `no-store`；解密后返回全局集成配置的非敏感掩码视图（高德 Key/安全密钥、S3 Access Key/Secret 只返回是否已配置与掩码，不返回明文） |
+| `PUT` | `/settings/runtime` | `settings:write`（内置仅 admin/super_admin）；**强制应用层加密**：请求体必须为信封 `{v,keyId,clientPub,requestId,ts,nonce,data}`（AAD 绑定 `method/path/keyId/requestId/ts`，±300s + requestId 防重放；明文返回 400 `crypto_required`，重放 409 `crypto_replay`，过期 400 `crypto_expired`，篡改/解密失败 400 `crypto_invalid`）；解密后保存高德 Key/安全密钥与 S3 桶配置，业务/权限错误响应同样加密返回并保留状态码；非敏感字段用指针区分省略（保持原值）与空字符串（清除），敏感字段留空不覆盖已保存明文并支持 `clear*` 显式清除；校验长度、http/https URL（endpoint 可带路径，publicBaseUrl 不带路径/query/fragment）、S3 任一字段非空时 Endpoint/Region/Bucket/Access Key ID/Secret Access Key 必须齐全（整组留空合法）；返回加密后的更新掩码视图 |
+| `GET` | `/settings/amap` | 登录且拥有 `form:write` 或 `form:template:write` 或 `settings:write`；**强制应用层加密**（同 GET runtime 请求头与响应信封）；解密后返回 `{configured,jsApiKey,securityJsCode,jsApiVersion}` 明文供管理端地图选点弹窗动态加载高德 JS API 2.0；只读/未登录 403/401（加密响应）；两者未同时配置时返回 `configured:false` 与空字符串；明文不写日志 |
 | `GET` | `/server/status` | `settings:read`；返回规范化版本、构建标识 `buildId`、构建时间、运行时长、DB/geo 就绪状态等 |
 
 - `POST /links` 支持 `codeLength`（4-32，默认取配置 `codeLength`）与 `count`（1-100）。`count > 1` 时不能指定 `code`，整批链接与操作记录在同一事务内写入。
