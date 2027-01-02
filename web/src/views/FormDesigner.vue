@@ -1,7 +1,6 @@
 <script setup lang="ts">
-import { computed, getCurrentInstance, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { computed, getCurrentInstance, onMounted, ref, watch } from 'vue'
+import { useRouter } from 'vue-router'
 import 'vant/lib/index.css'
 import '@/styles/formThemes.css'
 import DesignerPhoneCanvas from '@/components/form-designer/DesignerPhoneCanvas.vue'
@@ -11,473 +10,185 @@ import HiddenLocationDialog from '@/components/form-designer/HiddenLocationDialo
 import PreviewDialog from '@/components/form-designer/PreviewDialog.vue'
 import TemplateSettingsPanel from '@/components/form-designer/TemplateSettingsPanel.vue'
 import VersionConflictDialog from '@/components/form-designer/VersionConflictDialog.vue'
-import { formApi } from '@/api/forms'
-import type { FormSchema, FormSchemaRule, FormTemplate, FormTemplateConflictCurrent } from '@/types'
-import { errorText, formatUnixTime } from '@/utils/format'
-import { parseTemplateConflict, templateConflictMessage } from '@/utils/templateConflict'
-import { setUnsavedWork } from '@/utils/appUpdate'
+import type { FormSchema } from '@/types'
+import { errorText } from '@/utils/format'
 import {
-  FIELD_PALETTE,
-  createDesignerField,
-  designerFieldFromRule,
-  duplicateDesignerField,
   fieldKeyError as computeFieldKeyError,
   fieldTypeLabel,
   patternError as computePatternError,
   validateDesignerFields,
-  type DesignerField,
-  type PaletteItem,
 } from '@/utils/formDesigner'
-import {
-  defaultHiddenLocationConfig,
-  effectiveHiddenLocationField,
-  parseHiddenLocationConfig,
-  type HiddenLocationConfig,
-} from '@/utils/formDesignerHiddenLocation'
-import {
-  buildDesignerSettings,
-  buildDesignerSnapshot,
-  buildNormalizedDesignerSchema,
-  buildTemplatePayload,
-  mergeSaveAsNote,
-  type DesignerDocumentState,
-} from '@/utils/formDesignerSchema'
-import {
-  FORM_THEMES,
-  getFormTheme,
-  normalizeFormTheme,
-  themeSwatchStyle,
-  type FormThemeOption,
-} from '@/utils/formThemes'
+import { FORM_THEMES, themeSwatchStyle } from '@/utils/formThemes'
 import { ensureMobileRenderer } from '@/utils/mobileRenderer'
+import { useDesignerDocument } from '@/composables/useDesignerDocument'
+import { useDesignerFields } from '@/composables/useDesignerFields'
+import { useDesignerSaveConflict } from '@/composables/useDesignerSaveConflict'
+import { useDesignerShortcuts } from '@/composables/useDesignerShortcuts'
+import { useFieldDragSort } from '@/composables/useFieldDragSort'
+import { useHiddenLocationConfig } from '@/composables/useHiddenLocationConfig'
+import { useUnsavedGuard } from '@/composables/useUnsavedGuard'
 
 ensureMobileRenderer(getCurrentInstance()?.appContext.app)
 
-const route = useRoute()
 const router = useRouter()
 
-const loading = ref(false)
-const saving = ref(false)
-const ready = ref(false)
-const loadError = ref('')
-const error = ref('')
-const warningText = ref('')
-const dirty = ref(false)
-
-const name = ref('')
-const description = ref('')
-const statusEnabled = ref(true)
-const submitText = ref('')
-const successMessage = ref('')
-const theme = ref('blue')
-const loadedSettings = ref<Record<string, any>>({})
-const loadedTemplate = ref<FormTemplate | null>(null)
-const changeNote = ref('')
-// baseVersion 是编辑器持有的模板乐观锁版本号：加载/保存成功/另存成功后更新，冲突时保持不变。
-const baseVersion = ref(1)
-
-// 模板乐观锁冲突对话框状态。
-const conflictOpen = ref(false)
-const conflictCurrent = ref<FormTemplateConflictCurrent | null>(null)
-const conflictActing = ref(false)
-const conflictText = computed(() =>
-  conflictCurrent.value ? templateConflictMessage(conflictCurrent.value) : '',
-)
-
-const fields = ref<DesignerField[]>([])
-const selectedUid = ref('')
 const canvasRef = ref<InstanceType<typeof DesignerPhoneCanvas> | null>(null)
+function scrollFieldTo(uid: string) {
+  canvasRef.value?.scrollToField(uid)
+}
 
-let savedRawSnapshot = ''
-
-// 隐藏定位字段配置：作为表单级开关维护，默认关闭，保存时注入 hidden_location 规则。
-const locationEnabled = ref(false)
-const locationField = ref('location')
-const locationTitle = ref('定位信息')
-const locationInfo = ref('')
-const locationPrecision = ref(6)
-const locationAllowManual = ref(true)
-const extraHiddenLocationRules = ref<FormSchemaRule[]>([])
-const locationDialogOpen = ref(false)
-
+// 预览弹窗状态：打开时冻结当前草稿 schema 快照，后续编辑不影响已打开的预览。
 const previewOpen = ref(false)
 const previewSchema = ref<FormSchema | null>(null)
 const previewName = ref('')
 const previewDescription = ref('')
 
-interface DragState {
-  kind: 'palette' | 'field'
-  key?: string
-  uid?: string
-}
+// 以下回调引用在组合式函数创建后回填，用于打破字段、拖拽、文档与冲突之间的循环依赖。
+let openLocationDialogRef = () => {}
+let resetDragRef = () => {}
+let markSavedRef = () => {}
+let resetConflictRef = () => {}
 
-const dragState = ref<DragState | null>(null)
-const dropIndex = ref<number | null>(null)
-
-const isEdit = computed(() => route.params.id !== undefined && route.params.id !== '')
-const entityId = computed(() => {
-  const id = Number(route.params.id)
-  return Number.isFinite(id) && id > 0 ? id : 0
+const fieldsApi = useDesignerFields({
+  scrollToField: scrollFieldTo,
+  openLocationDialog: () => openLocationDialogRef(),
+  resetDrag: () => resetDragRef(),
 })
-const pageTitle = computed(() => (isEdit.value ? '编辑表单模板' : '新建表单模板'))
-const templateMeta = computed(() => {
-  const tpl = loadedTemplate.value
-  if (!tpl) return ''
-  return `ID #${tpl.id} · 创建于 ${formatUnixTime(tpl.createdAt)} · 更新于 ${formatUnixTime(tpl.updatedAt)}`
-})
-const currentVersion = computed(() => loadedTemplate.value?.version ?? 1)
 
-const selectedField = computed<DesignerField | null>(
-  () => fields.value.find((field) => field.uid === selectedUid.value) || null,
-)
-const selectedIndex = computed(() =>
-  fields.value.findIndex((field) => field.uid === selectedUid.value),
-)
-const currentTheme = computed<FormThemeOption>(() => getFormTheme(theme.value))
+const hidden = useHiddenLocationConfig(fieldsApi.fields)
+openLocationDialogRef = hidden.openLocationDialog
+
+const drag = useFieldDragSort({
+  fields: fieldsApi.fields,
+  addField: fieldsApi.addField,
+  moveFieldByUid: fieldsApi.moveFieldByUid,
+})
+resetDragRef = drag.resetDrag
+
+const documentApi = useDesignerDocument({
+  fields: fieldsApi.fields,
+  selectedUid: fieldsApi.selectedUid,
+  hidden: {
+    hiddenConfig: hidden.hiddenConfig,
+    applyFromSchema: hidden.applyFromSchema,
+    reset: hidden.reset,
+  },
+  resetDrag: drag.resetDrag,
+  previewOpen,
+  locationDialogOpen: hidden.locationDialogOpen,
+  resetConflict: () => resetConflictRef(),
+  markSaved: () => markSavedRef(),
+})
+
+const unsaved = useUnsavedGuard({
+  snapshot: () => documentApi.rawSnapshot(),
+  enabled: () =>
+    documentApi.ready.value && !documentApi.loading.value && !documentApi.loadError.value,
+})
+markSavedRef = unsaved.markSaved
+
+const conflict = useDesignerSaveConflict({
+  document: documentApi,
+  fields: fieldsApi.fields,
+  selectedField: fieldsApi.selectedField,
+  markSaved: unsaved.markSaved,
+})
+resetConflictRef = conflict.resetConflict
+
+useDesignerShortcuts({
+  ready: documentApi.ready,
+  loadError: documentApi.loadError,
+  previewOpen,
+  locationDialogOpen: hidden.locationDialogOpen,
+  conflictOpen: conflict.conflictOpen,
+  selectedField: fieldsApi.selectedField,
+  deselect: fieldsApi.deselect,
+  selectRelative: fieldsApi.selectRelative,
+  moveSelected: fieldsApi.moveSelected,
+  duplicateSelected: fieldsApi.duplicateSelected,
+  removeSelected: fieldsApi.removeSelected,
+})
+
+const {
+  loading,
+  saving,
+  ready,
+  loadError,
+  error,
+  warningText,
+  name,
+  description,
+  statusEnabled,
+  submitText,
+  successMessage,
+  theme,
+  changeNote,
+  pageTitle,
+  templateMeta,
+  currentVersion,
+  currentTheme,
+  setError,
+  buildNormalizedSchema,
+  loadTemplate,
+} = documentApi
+
+const {
+  fields,
+  selectedUid,
+  selectedField,
+  selectedIndex,
+  onPaletteClick,
+  selectField,
+  deselect,
+  moveFieldByIndex,
+  moveSelected,
+  duplicateSelected,
+  removeSelected,
+} = fieldsApi
+
+const {
+  locationEnabled,
+  locationField,
+  locationTitle,
+  locationInfo,
+  locationPrecision,
+  locationAllowManual,
+  extraHiddenLocationRules,
+  locationDialogOpen,
+  effectiveLocationField,
+  openLocationDialog,
+} = hidden
+
+const {
+  dragState,
+  dropIndex,
+  resetDrag,
+  onPaletteDragStart,
+  onFieldDragStart,
+  setDropIndex,
+  onShellDragOver,
+  onFieldDragOver,
+  onSlotDrop,
+  onFieldDrop,
+  onShellDrop,
+} = drag
+
+const {
+  conflictOpen,
+  conflictCurrent,
+  conflictActing,
+  conflictText,
+  save,
+  cancelConflict,
+  loadLatestVersion,
+  saveAsNewTemplate,
+} = conflict
+
+const dirty = unsaved.dirty
+const refreshDirty = unsaved.refreshDirty
 
 const fieldKeyError = computed(() => computeFieldKeyError(selectedField.value, fields.value))
 const patternError = computed(() => computePatternError(selectedField.value))
-
-const hiddenLocationConfig = computed<HiddenLocationConfig>(() => ({
-  enabled: locationEnabled.value,
-  field: locationField.value,
-  title: locationTitle.value,
-  info: locationInfo.value,
-  precision: locationPrecision.value,
-  allowManual: locationAllowManual.value,
-  extras: extraHiddenLocationRules.value,
-}))
-
-const designerDocument = computed<DesignerDocumentState>(() => ({
-  name: name.value,
-  description: description.value,
-  statusEnabled: statusEnabled.value,
-  submitText: submitText.value,
-  successMessage: successMessage.value,
-  theme: theme.value,
-  loadedSettings: loadedSettings.value,
-}))
-
-const effectiveLocationField = computed(() =>
-  effectiveHiddenLocationField(fields.value, locationField.value),
-)
-
-function rawSnapshot() {
-  return buildDesignerSnapshot(fields.value, designerDocument.value, hiddenLocationConfig.value)
-}
-
-function resetSavedSnapshot() {
-  savedRawSnapshot = rawSnapshot()
-  dirty.value = false
-  setUnsavedWork('form-designer', false)
-}
-
-function refreshDirty() {
-  if (!ready.value || loading.value || loadError.value) return
-  const next = rawSnapshot() !== savedRawSnapshot
-  if (dirty.value !== next) dirty.value = next
-  setUnsavedWork('form-designer', next)
-}
-
-function resetHiddenLocationConfig() {
-  const config = defaultHiddenLocationConfig()
-  locationEnabled.value = config.enabled
-  locationField.value = config.field
-  locationTitle.value = config.title
-  locationInfo.value = config.info
-  locationPrecision.value = config.precision
-  locationAllowManual.value = config.allowManual
-  extraHiddenLocationRules.value = config.extras
-}
-
-function applyHiddenLocationConfig(schema?: { rules?: FormSchemaRule[] } | null) {
-  const config = parseHiddenLocationConfig(schema)
-  locationEnabled.value = config.enabled
-  locationField.value = config.field
-  locationTitle.value = config.title
-  locationInfo.value = config.info
-  locationPrecision.value = config.precision
-  locationAllowManual.value = config.allowManual
-  extraHiddenLocationRules.value = config.extras
-}
-
-function buildNormalizedSchema() {
-  return buildNormalizedDesignerSchema(
-    fields.value,
-    designerDocument.value,
-    hiddenLocationConfig.value,
-  )
-}
-
-function setError(message: string) {
-  error.value = message
-  if (message) ElMessage.error(message)
-}
-
-function applyTemplateResult(tpl: FormTemplate, options: { preserveField?: string } = {}) {
-  loadedTemplate.value = tpl
-  baseVersion.value = tpl.version > 0 ? tpl.version : 1
-  name.value = tpl.name
-  description.value = tpl.description
-  statusEnabled.value = tpl.status === 1
-  const schema = tpl.schema || { version: 1, rules: [], settings: {} }
-  loadedSettings.value = { ...(schema.settings || {}) }
-  submitText.value =
-    typeof loadedSettings.value.submitText === 'string' ? loadedSettings.value.submitText : ''
-  successMessage.value =
-    typeof loadedSettings.value.successMessage === 'string'
-      ? loadedSettings.value.successMessage
-      : ''
-  theme.value = normalizeFormTheme(loadedSettings.value.theme)
-  applyHiddenLocationConfig(schema)
-  const presets =
-    loadedSettings.value.fieldPresets &&
-    typeof loadedSettings.value.fieldPresets === 'object' &&
-    !Array.isArray(loadedSettings.value.fieldPresets)
-      ? loadedSettings.value.fieldPresets
-      : {}
-  const nextFields: DesignerField[] = []
-  for (const rule of Array.isArray(schema.rules) ? schema.rules : []) {
-    if (!rule || rule.type === 'hidden_location') continue
-    const field = designerFieldFromRule(rule, presets)
-    if (field) nextFields.push(field)
-  }
-  fields.value = nextFields
-  if (options.preserveField) {
-    const matched = nextFields.find((field) => field.field === options.preserveField)
-    selectedUid.value = matched ? matched.uid : ''
-  } else {
-    selectedUid.value = ''
-  }
-  resetDrag()
-}
-
-async function loadTemplate() {
-  error.value = ''
-  warningText.value = ''
-  loadError.value = ''
-  changeNote.value = ''
-  conflictOpen.value = false
-  conflictCurrent.value = null
-  ready.value = false
-  loading.value = true
-  resetDrag()
-  previewOpen.value = false
-  locationDialogOpen.value = false
-  try {
-    if (!isEdit.value) {
-      loadedTemplate.value = null
-      baseVersion.value = 1
-      name.value = ''
-      description.value = ''
-      statusEnabled.value = true
-      submitText.value = ''
-      successMessage.value = ''
-      theme.value = 'blue'
-      loadedSettings.value = {}
-      fields.value = []
-      selectedUid.value = ''
-      resetHiddenLocationConfig()
-      ready.value = true
-      resetSavedSnapshot()
-      return
-    }
-    if (!entityId.value) {
-      loadError.value = '模板 ID 不合法'
-      return
-    }
-    const res = await formApi.getTemplate(entityId.value)
-    applyTemplateResult(res.template)
-    ready.value = true
-    resetSavedSnapshot()
-  } catch (e) {
-    loadError.value = errorText(e, '加载表单模板失败')
-    ElMessage.error(loadError.value)
-  } finally {
-    loading.value = false
-  }
-}
-
-function scrollFieldIntoView(uid: string) {
-  canvasRef.value?.scrollToField(uid)
-}
-
-function addField(item: PaletteItem, index?: number) {
-  if (item.special === 'hidden_location') {
-    openLocationDialog()
-    return
-  }
-  const field = createDesignerField(item, fields.value)
-  const insertAt =
-    index === undefined || index < 0 || index > fields.value.length ? fields.value.length : index
-  fields.value.splice(insertAt, 0, field)
-  selectedUid.value = field.uid
-  resetDrag()
-  scrollFieldIntoView(field.uid)
-}
-
-function onPaletteClick(item: PaletteItem) {
-  if (item.special === 'hidden_location') {
-    openLocationDialog()
-    return
-  }
-  addField(item)
-}
-
-function selectField(uid: string) {
-  selectedUid.value = uid
-}
-
-function deselect() {
-  selectedUid.value = ''
-}
-
-function selectRelative(delta: number) {
-  if (!fields.value.length) return
-  let index = selectedIndex.value
-  if (index < 0) index = delta > 0 ? 0 : fields.value.length - 1
-  else index = Math.max(0, Math.min(fields.value.length - 1, index + delta))
-  const target = fields.value[index]
-  if (target) {
-    selectedUid.value = target.uid
-    scrollFieldIntoView(target.uid)
-  }
-}
-
-function moveFieldByIndex(uid: string, delta: number) {
-  const index = fields.value.findIndex((field) => field.uid === uid)
-  if (index < 0) return
-  const target = index + delta
-  if (target < 0 || target >= fields.value.length) return
-  const [item] = fields.value.splice(index, 1)
-  fields.value.splice(target, 0, item)
-  selectedUid.value = item.uid
-  scrollFieldIntoView(item.uid)
-}
-
-function moveSelected(delta: number) {
-  if (!selectedUid.value) return
-  moveFieldByIndex(selectedUid.value, delta)
-}
-
-function moveFieldByUid(uid: string, insertIndex: number) {
-  const from = fields.value.findIndex((field) => field.uid === uid)
-  if (from < 0) return
-  let target = Math.max(0, Math.min(fields.value.length, insertIndex))
-  if (target > from) target -= 1
-  if (target === from) return
-  const [item] = fields.value.splice(from, 1)
-  target = Math.max(0, Math.min(fields.value.length, target))
-  fields.value.splice(target, 0, item)
-  selectedUid.value = item.uid
-  scrollFieldIntoView(item.uid)
-}
-
-function duplicateSelected() {
-  const field = selectedField.value
-  if (!field) return
-  const index = selectedIndex.value
-  if (index < 0) return
-  const copy = duplicateDesignerField(field, fields.value)
-  fields.value.splice(index + 1, 0, copy)
-  selectedUid.value = copy.uid
-  scrollFieldIntoView(copy.uid)
-}
-
-function removeField(uid: string) {
-  const index = fields.value.findIndex((field) => field.uid === uid)
-  if (index < 0) return
-  fields.value.splice(index, 1)
-  if (selectedUid.value === uid) {
-    const next = fields.value[index] || fields.value[index - 1]
-    selectedUid.value = next ? next.uid : ''
-  }
-}
-
-function removeSelected() {
-  if (!selectedUid.value) return
-  removeField(selectedUid.value)
-}
-
-function resetDrag() {
-  dragState.value = null
-  dropIndex.value = null
-}
-
-function onPaletteDragStart(event: DragEvent, item: PaletteItem) {
-  dragState.value = { kind: 'palette', key: item.key }
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'copy'
-    event.dataTransfer.setData('text/plain', `palette:${item.key}`)
-  }
-}
-
-function onFieldDragStart(event: DragEvent, field: DesignerField) {
-  // 拖拽开始时不改变选中态，避免工具栏插入导致布局跳动而中断拖拽。
-  dragState.value = { kind: 'field', uid: field.uid }
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('text/plain', `field:${field.uid}`)
-  }
-}
-
-function setDropIndex(index: number) {
-  if (!dragState.value) return
-  dropIndex.value = index
-}
-
-function onShellDragOver(event: DragEvent) {
-  if (!dragState.value) return
-  event.preventDefault()
-  if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = dragState.value.kind === 'palette' ? 'copy' : 'move'
-  }
-  dropIndex.value = fields.value.length
-}
-
-function onFieldDragOver(event: DragEvent, index: number) {
-  if (!dragState.value) return
-  event.preventDefault()
-  event.stopPropagation()
-  if (event.dataTransfer) {
-    event.dataTransfer.dropEffect = dragState.value.kind === 'palette' ? 'copy' : 'move'
-  }
-  const rect = (event.currentTarget as HTMLElement).getBoundingClientRect()
-  dropIndex.value = event.clientY < rect.top + rect.height / 2 ? index : index + 1
-}
-
-function onDropAt(index: number) {
-  const state = dragState.value
-  if (!state) return
-  if (state.kind === 'palette') {
-    const item = FIELD_PALETTE.find((entry) => entry.key === state.key)
-    if (item) addField(item, index)
-  } else if (state.uid) {
-    moveFieldByUid(state.uid, index)
-  }
-  resetDrag()
-}
-
-function onSlotDrop(event: DragEvent, index: number) {
-  event.preventDefault()
-  event.stopPropagation()
-  onDropAt(index)
-}
-
-function onFieldDrop(event: DragEvent, index: number) {
-  event.preventDefault()
-  event.stopPropagation()
-  onDropAt(dropIndex.value === null ? index : dropIndex.value)
-}
-
-function onShellDrop(event: DragEvent) {
-  event.preventDefault()
-  onDropAt(dropIndex.value === null ? fields.value.length : dropIndex.value)
-}
-
-function openLocationDialog() {
-  locationDialogOpen.value = true
-}
 
 function openPreview() {
   error.value = ''
@@ -499,250 +210,9 @@ function openPreview() {
   }
 }
 
-async function save() {
-  if (saving.value || conflictActing.value) return
-  error.value = ''
-  warningText.value = ''
-  if (!name.value.trim()) {
-    setError('模板名称不能为空')
-    return
-  }
-  const fieldError = validateDesignerFields(fields.value)
-  if (fieldError) {
-    setError(fieldError)
-    return
-  }
-  let normalized
-  try {
-    normalized = buildNormalizedSchema()
-  } catch (e) {
-    setError(errorText(e, '表单规则校验失败'))
-    return
-  }
-  warningText.value = normalized.warnings.join('；')
-  saving.value = true
-  try {
-    const note = changeNote.value.trim()
-    const payload = buildTemplatePayload(designerDocument.value, normalized.schema, {
-      changeNote: note,
-    })
-    if (isEdit.value) {
-      if (!entityId.value) throw new Error('模板 ID 不合法')
-      const preserveField = selectedField.value?.field
-      const res = await formApi.updateTemplate(entityId.value, {
-        ...payload,
-        baseVersion: baseVersion.value,
-      })
-      applyTemplateResult(res.template, { preserveField })
-      resetSavedSnapshot()
-      changeNote.value = ''
-      if (res.changed === false) {
-        ElMessage.info('模板内容没有变化，未生成新版本')
-      } else {
-        ElMessage.success(`模板已保存为 v${res.template.version}`)
-      }
-    } else {
-      const res = await formApi.createTemplate(payload)
-      applyTemplateResult(res.template)
-      resetSavedSnapshot()
-      changeNote.value = ''
-      ElMessage.success(`模板已创建为 v${res.template.version}`)
-      await router.replace(`/forms/templates/${res.template.id}/design`)
-    }
-    if (normalized.warnings.length) ElMessage.warning('部分不受支持的校验规则已忽略')
-  } catch (e) {
-    const current = parseTemplateConflict(e)
-    if (current) {
-      // 409 冲突：保留本地草稿与旧 baseVersion，弹窗让用户选择加载最新、另存为新模板或取消。
-      conflictCurrent.value = current
-      conflictOpen.value = true
-    } else {
-      setError(errorText(e, '保存表单模板失败'))
-    }
-  } finally {
-    saving.value = false
-  }
-}
-
-// cancelConflict 关闭冲突对话框并继续编辑本地草稿，旧 baseVersion 保持不变。
-function cancelConflict() {
-  conflictOpen.value = false
-}
-
-// loadLatestVersion 二次确认后放弃本地修改，重新拉取服务端最新模板并重置编辑器状态。
-async function loadLatestVersion() {
-  if (conflictActing.value) return
-  try {
-    await ElMessageBox.confirm(
-      '加载最新版本将放弃你当前未保存的本地修改，确定继续吗？',
-      '放弃本地修改',
-      { type: 'warning', confirmButtonText: '放弃并加载最新', cancelButtonText: '取消' },
-    )
-  } catch {
-    return
-  }
-  conflictActing.value = true
-  try {
-    conflictOpen.value = false
-    await loadTemplate()
-    conflictCurrent.value = null
-    ElMessage.success(`已加载最新版本 v${baseVersion.value}`)
-  } finally {
-    conflictActing.value = false
-  }
-}
-
-// saveAsNewTemplate 将当前本地草稿另存为一个新模板，原模板保持他人的最新版本。
-async function saveAsNewTemplate() {
-  if (conflictActing.value) return
-  const sourceVersion = baseVersion.value
-  const suggestion = `${name.value.trim() || '未命名模板'}-副本`
-  let newName = ''
-  try {
-    const result = await ElMessageBox.prompt(
-      '请输入新模板名称，将基于当前本地草稿创建一个新模板，原模板保持不变。',
-      '另存为新模板',
-      {
-        confirmButtonText: '另存为',
-        cancelButtonText: '取消',
-        inputValue: suggestion,
-        inputPlaceholder: '请输入模板名称',
-        inputValidator: (value: string) => {
-          const text = (value || '').trim()
-          if (!text) return '模板名称不能为空'
-          if (Array.from(text).length > 100) return '模板名称不能超过 100 字符'
-          return true
-        },
-      },
-    )
-    newName = String(result.value || '').trim()
-  } catch {
-    return
-  }
-  if (!newName) return
-  let normalized
-  try {
-    normalized = buildNormalizedSchema()
-  } catch (e) {
-    setError(errorText(e, '表单规则校验失败'))
-    return
-  }
-  conflictActing.value = true
-  try {
-    const localNote = changeNote.value.trim()
-    const note = mergeSaveAsNote(localNote, sourceVersion)
-    const res = await formApi.createTemplate(
-      buildTemplatePayload(designerDocument.value, normalized.schema, {
-        name: newName,
-        changeNote: note,
-      }),
-    )
-    conflictOpen.value = false
-    conflictCurrent.value = null
-    applyTemplateResult(res.template)
-    resetSavedSnapshot()
-    changeNote.value = ''
-    if (normalized.warnings.length) ElMessage.warning('部分不受支持的校验规则已忽略')
-    ElMessage.success(`已另存为新模板 v${res.template.version}`)
-    if (entityId.value !== res.template.id) {
-      await router.replace(`/forms/templates/${res.template.id}/design`)
-    }
-  } catch (e) {
-    if (!parseTemplateConflict(e)) {
-      setError(errorText(e, '另存为新模板失败'))
-    }
-  } finally {
-    conflictActing.value = false
-  }
-}
-
 function goBack() {
   router.push('/forms/templates')
 }
-
-function isEditingTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false
-  const tag = target.tagName
-  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target.isContentEditable
-}
-
-function onKeydown(event: KeyboardEvent) {
-  if (!ready.value || loadError.value) return
-  if (isEditingTarget(event.target)) return
-  if (previewOpen.value || locationDialogOpen.value || conflictOpen.value) return
-  const field = selectedField.value
-  const mod = event.ctrlKey || event.metaKey
-  if (!field) {
-    if (event.key === 'Escape') deselect()
-    return
-  }
-  if (mod && event.key.toLowerCase() === 'd') {
-    event.preventDefault()
-    duplicateSelected()
-    return
-  }
-  if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowLeft')) {
-    event.preventDefault()
-    moveSelected(-1)
-    return
-  }
-  if (event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowRight')) {
-    event.preventDefault()
-    moveSelected(1)
-    return
-  }
-  if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
-    event.preventDefault()
-    selectRelative(-1)
-    return
-  }
-  if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
-    event.preventDefault()
-    selectRelative(1)
-    return
-  }
-  if (event.key === 'Delete') {
-    event.preventDefault()
-    removeSelected()
-    return
-  }
-  if (event.key === 'Escape') {
-    event.preventDefault()
-    deselect()
-  }
-}
-
-function onBeforeUnload(event: BeforeUnloadEvent) {
-  if (!isDirtyNow()) return
-  event.preventDefault()
-  event.returnValue = ''
-}
-
-function isDirtyNow() {
-  if (!ready.value || loading.value || loadError.value) return false
-  return rawSnapshot() !== savedRawSnapshot
-}
-
-onBeforeRouteLeave(async () => {
-  if (!isDirtyNow()) return true
-  try {
-    await ElMessageBox.confirm('当前模板有未保存的修改，确定离开吗？', '未保存的修改', {
-      type: 'warning',
-      confirmButtonText: '离开',
-      cancelButtonText: '继续编辑',
-    })
-    return true
-  } catch {
-    return false
-  }
-})
-
-watch(
-  () => route.params.id,
-  () => {
-    loadTemplate()
-  },
-)
 
 watch(
   [
@@ -766,15 +236,7 @@ watch(
 )
 
 onMounted(() => {
-  window.addEventListener('beforeunload', onBeforeUnload)
-  window.addEventListener('keydown', onKeydown)
   loadTemplate()
-})
-
-onBeforeUnmount(() => {
-  setUnsavedWork('form-designer', false)
-  window.removeEventListener('beforeunload', onBeforeUnload)
-  window.removeEventListener('keydown', onKeydown)
 })
 </script>
 
