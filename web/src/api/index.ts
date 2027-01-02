@@ -97,22 +97,53 @@ export const api = {
   },
 }
 
+// parseDownloadFilename 优先解析 RFC 5987 的 filename*（UTF-8 编码）并回退 ASCII filename。
+function parseDownloadFilename(disposition: string): string {
+  const star = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition)
+  if (star && star[1]) {
+    const raw = star[1].trim().replace(/^"|"$/g, '')
+    try {
+      return decodeURIComponent(raw)
+    } catch {
+      // 编码异常时继续尝试普通 filename
+    }
+  }
+  const normal = /filename="([^"]+)"/i.exec(disposition)
+  if (normal && normal[1]) return normal[1]
+  return 'download'
+}
+
 export async function download(path: string, query?: Record<string, unknown>) {
   const res = await fetch(withQuery(appURL(path), query), {
     credentials: 'same-origin',
     headers: { 'X-Requested-With': 'fetch' },
   })
-  if (!res.ok) throw new ApiError(res.status, '下载失败')
+  if (!res.ok) {
+    let message = `下载失败（${res.status}）`
+    let code = ''
+    try {
+      const body = await res.json()
+      message = body.error || message
+      code = body.code || ''
+    } catch {
+      // 响应不是 JSON 错误结构
+    }
+    if (res.status === 401) {
+      window.dispatchEvent(new CustomEvent('cob-short-link:unauthorized'))
+    }
+    throw new ApiError(res.status, message, code)
+  }
   const blob = await res.blob()
   const disposition = res.headers.get('content-disposition') || ''
-  const match = /filename="([^"]+)"/.exec(disposition)
-  const name = match ? match[1] : 'download'
+  const name = parseDownloadFilename(disposition)
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
   a.download = name
+  document.body.appendChild(a)
   a.click()
-  URL.revokeObjectURL(url)
+  a.remove()
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
 export function qsFromRoute(r: { query: Record<string, any> }): Record<string, unknown> {

@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ApiError } from '@/api'
+import { ApiError, download } from '@/api'
 import { formApi } from '@/api/forms'
 import type { FormItem, FormSchemaRule, FormSubmission } from '@/types'
 import { useAuthStore } from '@/stores/auth'
@@ -13,6 +13,8 @@ const auth = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 const canFormRead = computed(() => auth.can('form:read'))
+const canSubmissionRead = computed(() => auth.can('form:submission:read'))
+const canWrite = computed(() => auth.can('form:write'))
 const canDelete = computed(() => auth.can('form:submission:delete'))
 
 const formId = computed(() => Number(route.params.id))
@@ -23,6 +25,8 @@ const page = ref(1)
 const pageSize = ref(20)
 const loading = ref(false)
 const busy = ref(false)
+const exporting = ref(false)
+const retryBusy = ref(false)
 const filters = reactive({ keyword: '' })
 
 const detailOpen = ref(false)
@@ -123,18 +127,79 @@ function goBack() {
   else router.back()
 }
 
+async function exportXLSX() {
+  if (exporting.value || !Number.isFinite(formId.value) || formId.value <= 0) return
+  exporting.value = true
+  try {
+    await download(formApi.exportSubmissionsPath(formId.value))
+  } catch (e) {
+    ElMessage.error(e instanceof ApiError ? e.message : errorText(e, '导出提交记录失败'))
+  } finally {
+    exporting.value = false
+  }
+}
+
+function notificationStatusLabel(status?: string) {
+  switch (status) {
+    case 'pending':
+      return '待发送'
+    case 'success':
+      return '已发送'
+    case 'failed':
+      return '发送失败'
+    default:
+      return status || '未知状态'
+  }
+}
+
+function notificationStatusType(status?: string): 'primary' | 'success' | 'info' | 'warning' | 'danger' {
+  switch (status) {
+    case 'success':
+      return 'success'
+    case 'failed':
+      return 'danger'
+    case 'pending':
+      return 'warning'
+    default:
+      return 'info'
+  }
+}
+
 async function openDetail(row: FormSubmission) {
   detailOpen.value = true
   detailLoading.value = true
   detailError.value = ''
-  detail.value = row
+  detail.value = { ...row, notification: row.notification ?? null }
   try {
     const res = await formApi.getSubmission(formId.value, row.id)
-    detail.value = res.submission
+    detail.value = { ...res.submission, notification: res.notification ?? null }
   } catch (e) {
     detailError.value = errorText(e, '读取提交详情失败')
   } finally {
     detailLoading.value = false
+  }
+}
+
+async function retryNotification() {
+  const current = detail.value
+  if (!current || retryBusy.value) return
+  retryBusy.value = true
+  try {
+    const res = await formApi.retrySubmissionNotification(formId.value, current.id)
+    detail.value = { ...current, notification: res.notification }
+    if (res.notification.status === 'success') {
+      ElMessage.success('企业微信通知已重新发送')
+    } else {
+      ElMessage.warning(
+        res.notification.lastError
+          ? `重试发送失败：${res.notification.lastError}`
+          : '重试发送失败，请稍后再试',
+      )
+    }
+  } catch (e) {
+    ElMessage.error(e instanceof ApiError ? e.message : errorText(e, '重试发送企业微信通知失败'))
+  } finally {
+    retryBusy.value = false
   }
 }
 
@@ -202,6 +267,15 @@ onMounted(() => {
           搜索
         </el-button>
         <el-button @click="reset">重置</el-button>
+        <el-button
+          v-if="canSubmissionRead"
+          :loading="exporting"
+          data-testid="export-submissions"
+          @click="exportXLSX"
+        >
+          <el-icon><Download /></el-icon>
+          导出 XLSX
+        </el-button>
       </div>
 
       <el-table v-loading="loading" :data="items" stripe empty-text="还没有提交记录">
@@ -273,6 +347,47 @@ onMounted(() => {
               <span style="word-break: break-all">{{ detail.ua || '—' }}</span>
             </el-descriptions-item>
           </el-descriptions>
+          <div class="muted" style="margin: 16px 0 8px; font-size: 12px">企业微信通知</div>
+          <div v-if="detail.notification" class="notification-status-card">
+            <div class="notification-status-row">
+              <el-tag
+                size="small"
+                :type="notificationStatusType(detail.notification.status)"
+                effect="light"
+                data-testid="notification-status-tag"
+              >
+                {{ notificationStatusLabel(detail.notification.status) }}
+              </el-tag>
+              <span class="muted">
+                发送尝试 {{ detail.notification.attempts }} 次
+                <template v-if="detail.notification.responseCode">
+                  · 响应码 {{ detail.notification.responseCode }}
+                </template>
+              </span>
+              <span class="muted">更新于 {{ formatUnixTime(detail.notification.updatedAt) }}</span>
+              <el-button
+                v-if="canWrite && detail.notification.status === 'failed'"
+                size="small"
+                type="primary"
+                plain
+                :loading="retryBusy"
+                data-testid="retry-notification"
+                @click="retryNotification"
+              >
+                重试发送
+              </el-button>
+            </div>
+            <div
+              v-if="detail.notification.lastError"
+              class="notification-error-text"
+              data-testid="notification-last-error"
+            >
+              失败原因：{{ detail.notification.lastError }}
+            </div>
+          </div>
+          <div v-else class="notification-empty muted" data-testid="notification-empty">
+            该提交未触发企业微信通知（未启用通知或历史提交）。仅新增提交会触发通知，修改提交不会重复发送。
+          </div>
           <div class="muted" style="margin: 16px 0 8px; font-size: 12px">提交内容（按提交时的字段顺序展示）</div>
           <el-descriptions v-if="detailEntries.length" :column="1" border size="small">
             <el-descriptions-item v-for="entry in detailEntries" :key="entry.field" :label="entry.label">
@@ -292,6 +407,42 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.notification-status-card {
+  padding: 10px 12px;
+  border: 1px solid var(--hb-border);
+  border-radius: 8px;
+  background: #f8fafc;
+}
+
+.notification-status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px 12px;
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+
+.notification-status-row .el-button {
+  margin-left: auto;
+}
+
+.notification-error-text {
+  margin-top: 8px;
+  color: #b91c1c;
+  font-size: 12px;
+  line-height: 1.6;
+  word-break: break-word;
+}
+
+.notification-empty {
+  padding: 10px 12px;
+  border: 1px dashed var(--hb-border);
+  border-radius: 8px;
+  background: #fafbfc;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
 .schema-preview {
   margin: 0;
   padding: 12px;

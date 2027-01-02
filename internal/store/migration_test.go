@@ -85,7 +85,7 @@ func runEmbeddedMigrations(t *testing.T, db *sql.DB, maxVersion int) []migration
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(migrations) < 8 {
+	if len(migrations) < 9 {
 		t.Fatalf("迁移文件数量不足: %d", len(migrations))
 	}
 	for _, m := range migrations {
@@ -123,16 +123,16 @@ func TestMigrationEmptyDatabase(t *testing.T) {
 			t.Fatalf("版本 %d 名称=%q，期望=%q", m.Version, versions[m.Version], m.Name)
 		}
 	}
-	if versions[8] != "008_forms.sql" {
-		t.Fatalf("008 迁移未记录: %v", versions)
+	if versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" {
+		t.Fatalf("008/009 迁移未记录: %v", versions)
 	}
-	for _, table := range []string{"form_templates", "forms", "form_submissions", "roles", "links", "media"} {
+	for _, table := range []string{"form_templates", "forms", "form_submissions", "form_notifications", "form_notification_deliveries", "roles", "links", "media"} {
 		if !tableExists(t, st.DB(), table) {
 			t.Fatalf("缺少表 %s", table)
 		}
 	}
 	var appliedAt int64
-	if err := st.DB().QueryRow(`SELECT applied_at FROM schema_migrations WHERE version = 8`).Scan(&appliedAt); err != nil || appliedAt <= 0 {
+	if err := st.DB().QueryRow(`SELECT applied_at FROM schema_migrations WHERE version = 9`).Scan(&appliedAt); err != nil || appliedAt <= 0 {
 		t.Fatalf("applied_at=%d err=%v", appliedAt, err)
 	}
 }
@@ -225,11 +225,11 @@ func TestMigrationUpgradesLegacyVersionTable(t *testing.T) {
 	if len(versions) != len(migrations) {
 		t.Fatalf("版本数=%d 期望=%d: %v", len(versions), len(migrations), versions)
 	}
-	if versions[1] != "001_rbac.sql" || versions[7] != "007_user_media.sql" || versions[8] != "008_forms.sql" {
+	if versions[1] != "001_rbac.sql" || versions[7] != "007_user_media.sql" || versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" {
 		t.Fatalf("版本记录不符合预期: %v", versions)
 	}
-	if !tableExists(t, st.DB(), "forms") {
-		t.Fatal("008 表单表未创建")
+	if !tableExists(t, st.DB(), "forms") || !tableExists(t, st.DB(), "form_notifications") {
+		t.Fatal("008/009 表单通知表未创建")
 	}
 	ctx := context.Background()
 	admin, err := st.GetRoleByCode(ctx, "admin")
@@ -291,7 +291,7 @@ func TestMigrationBaselinesExistingSchemaWithoutVersionTable(t *testing.T) {
 	}
 	defer st.Close()
 	versions := queryVersions(t, st.DB())
-	if len(versions) != 8 || versions[1] != "001_rbac.sql" || versions[8] != "008_forms.sql" {
+	if len(versions) != 9 || versions[1] != "001_rbac.sql" || versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" {
 		t.Fatalf("版本记录不完整: %v", versions)
 	}
 	var host string

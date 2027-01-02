@@ -1,5 +1,14 @@
 import { api } from '@/api'
-import type { FormItem, FormSchema, FormSubmission, FormTemplate, Paged } from '@/types'
+import type {
+  FormItem,
+  FormNotificationConfigView,
+  FormNotificationDelivery,
+  FormNotificationTestResult,
+  FormSchema,
+  FormSubmission,
+  FormTemplate,
+  Paged,
+} from '@/types'
 
 export interface FormTemplateQuery {
   keyword?: string
@@ -54,6 +63,16 @@ export interface FormSubmissionQuery {
   pageSize?: number
 }
 
+export interface FormNotificationUpdatePayload {
+  enabled: boolean
+  webhookUrl?: string
+  secret?: string
+  clearWebhook?: boolean
+  clearSecret?: boolean
+  maskSensitive?: boolean
+  hideLocation?: boolean
+}
+
 // 管理端表单接口封装，路径与 internal/httpapi/router.go 中的声明保持一致。
 export const formApi = {
   listTemplates(query: FormTemplateQuery = {}) {
@@ -103,11 +122,34 @@ export const formApi = {
     )
   },
   getSubmission(formId: number, submissionId: number) {
-    return api.get<{ submission: FormSubmission }>(
+    return api.get<{ submission: FormSubmission; notification?: FormNotificationDelivery | null }>(
       `/api/v1/forms/${formId}/submissions/${submissionId}`,
     )
   },
   deleteSubmission(formId: number, submissionId: number) {
     return api.delete<{ ok: boolean }>(`/api/v1/forms/${formId}/submissions/${submissionId}`)
+  },
+  getFormNotification(formId: number) {
+    return api.get<{ notification: FormNotificationConfigView }>(
+      `/api/v1/forms/${formId}/notification`,
+    )
+  },
+  updateFormNotification(formId: number, payload: FormNotificationUpdatePayload) {
+    return api.put<{ notification: FormNotificationConfigView }>(
+      `/api/v1/forms/${formId}/notification`,
+      payload,
+    )
+  },
+  testFormNotification(formId: number) {
+    return api.post<FormNotificationTestResult>(`/api/v1/forms/${formId}/notification/test`)
+  },
+  retrySubmissionNotification(formId: number, submissionId: number) {
+    return api.post<{ notification: FormNotificationDelivery }>(
+      `/api/v1/forms/${formId}/submissions/${submissionId}/notification/retry`,
+    )
+  },
+  // exportSubmissionsPath 返回带 Cookie 下载的 XLSX 导出地址，实际请求由 download helper 发起。
+  exportSubmissionsPath(formId: number) {
+    return `/api/v1/forms/${formId}/submissions/export.xlsx`
   },
 }

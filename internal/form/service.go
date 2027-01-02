@@ -18,6 +18,8 @@ type Service struct {
 	Store *store.Store
 	// Links 用于创建表单关联短链与删除表单时级联清理短链，由接口层注入。
 	Links *shortlink.Service
+	// Notifications 用于新增提交后的企业微信机器人异步通知与发送记录。
+	Notifications *NotificationService
 }
 
 // New 创建表单领域服务。
@@ -28,6 +30,11 @@ func New(st *store.Store) *Service {
 // SetShortLinkService 注入短链服务，供表单创建短链与删除联动使用。
 func (s *Service) SetShortLinkService(links *shortlink.Service) {
 	s.Links = links
+}
+
+// SetNotificationService 注入企业微信通知服务，供提交创建后异步入队与配置测试使用。
+func (s *Service) SetNotificationService(notifications *NotificationService) {
+	s.Notifications = notifications
 }
 
 // TemplateInput 是创建/更新表单模板的输入。
@@ -568,6 +575,10 @@ func (s *Service) CreateSubmission(ctx context.Context, in CreateSubmissionInput
 	}
 	if err := s.Store.CreateFormSubmission(ctx, sub); err != nil {
 		return nil, err
+	}
+	// 仅在新增提交创建成功后异步触发通知；修改记录不会进入此分支。
+	if s.Notifications != nil {
+		s.Notifications.NotifySubmissionCreated(ctx, f, sub)
 	}
 	return &CreatedSubmission{Submission: sub, EditToken: token}, nil
 }

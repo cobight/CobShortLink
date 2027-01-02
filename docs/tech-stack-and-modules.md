@@ -108,6 +108,7 @@ github.com/lionsoul2014/ip2region/binding/golang
 golang.org/x/image
 golang.org/x/crypto
 github.com/skip2/go-qrcode
+github.com/xuri/excelize/v2
 ```
 
 前端依赖与历史设计器说明：表单设计器已改为自建移动端手机壳与属性面板，运行时不再加载 `@form-create/designer`/`@form-create/element-ui`；为保持锁文件与审计基线暂保留这两个历史依赖。`@form-create/designer` 未启用的富文本组件会传递引入存在高危公告且无修复版本的 `wangeditor`，`web/package.json` 的 `overrides` 仍将其替换为本地最小桩包 `web/vendor/component-wangeditor-stub`，并升级传递依赖 `glob`、`editorconfig`、`minimatch`，以满足 `npm audit --omit=dev --audit-level=high`。
@@ -131,28 +132,28 @@ cob-short-link/
 │   ├── config/{config.go,config_test.go}
 │   ├── model/{user,role,session,domain,link,linkop,media,visit,form,errors}.go
 │   ├── store/
-│   │   ├── {store.go,clock.go,domains.go,links.go,linkops.go,media.go,forms.go,forms_store_test.go,sessions.go,users.go,visits.go,store_test.go,migration_test.go}
-│   │   └── migrations/001_rbac.sql ... 008_forms.sql
+│   │   ├── {store.go,clock.go,domains.go,links.go,linkops.go,media.go,forms.go,form_notifications.go,forms_store_test.go,form_notifications_test.go,sessions.go,users.go,visits.go,store_test.go,migration_test.go}
+│   │   └── migrations/001_rbac.sql ... 009_form_notifications.sql
 │   ├── auth/
 │   │   ├── service.go            # 登录/登出/改密/会话
 │   │   ├── password.go           # bcrypt、策略、临时密码
 │   │   ├── rbac.go               # 权限注册表、内置角色
 │   │   └── seed.go               # 内置角色 + 超管种入
 │   ├── domain/{service.go,router.go,cache.go}
-│   ├── form/{schema.go,submission.go,publicurl.go,token.go,service.go,schema_test.go,submission_test.go,service_test.go}
+│   ├── form/{schema.go,submission.go,summary.go,publicurl.go,token.go,service.go,wecom.go,notification.go,export.go,schema_test.go,submission_test.go,wecom_test.go,notification_test.go,export_test.go,service_test.go}
 │   ├── shortlink/{service.go,code.go,url.go,service_test.go,shortlink_test.go}
 │   ├── geo/{locator.go,allowlist.go,countries.go,geo_test.go}
 │   ├── media/{service.go,inspect.go,thumb.go,limiter.go,media_test.go,user_media_test.go}
 │   ├── visit/{recorder.go,ip.go,retention.go,ip_test.go}
-│   ├── httpapi/{router.go,session.go,auth.go,respond.go,users.go,roles.go,domains.go,links.go,linkops.go,media.go,visits.go,settings.go,spa.go,forms.go,public_url.go,qrcode.go,form_public.go,form_security.go}
-│   ├── httpapi/{integration_test.go,session_test.go,linkops_test.go,link_isolation_test.go,media_security_test.go,spa_test.go,form_admin_test.go,form_p4_test.go,form_public_test.go,form_security_test.go,public_form_spa_test.go}
+│   ├── httpapi/{router.go,session.go,auth.go,respond.go,users.go,roles.go,domains.go,links.go,linkops.go,media.go,visits.go,settings.go,spa.go,forms.go,form_notifications.go,public_url.go,qrcode.go,form_public.go,form_security.go}
+│   ├── httpapi/{integration_test.go,session_test.go,linkops_test.go,link_isolation_test.go,media_security_test.go,spa_test.go,form_admin_test.go,form_p4_test.go,form_public_test.go,form_security_test.go,form_notifications_test.go,public_form_spa_test.go}
 │   └── redirect/{server.go,gone.html,gone-image.svg}
 ├── web/src/
 │   ├── main.ts                 # 按 /form/* 与 /admin 等路径懒加载公开端或管理端入口
 │   ├── admin/main.ts           # Element Plus / Pinia / 管理路由
 │   ├── public/{main.ts,PublicForm.vue,LocationPanel.vue,formEngine.ts,location.ts,public.css}
 │   ├── views/{Login,ForcePassword,Forbidden,LinkList,LinkDetail,OperationLog,MediaLibrary,DomainList,VisitLog,FormTemplateList,FormDesigner,FormList,FormSubmissionList,Settings,UserList,RoleList}.vue
-│   ├── components/{LinkFormDialog,FormCreateDialog,FormEditDialog,MediaPicker,ImageDropZone,CountrySelect,DomainSelect,ModeTag,StatCards,PermCheckbox,ServerStatusCard,UpdateNotice,MobileFormPreview}.vue
+│   ├── components/{LinkFormDialog,FormCreateDialog,FormEditDialog,FormNotificationDialog,MediaPicker,ImageDropZone,CountrySelect,DomainSelect,ModeTag,StatCards,PermCheckbox,ServerStatusCard,UpdateNotice,MobileFormPreview}.vue
 │   ├── layouts/AppLayout.vue
 │   ├── stores/{auth,server}.ts
 │   ├── router/index.ts            # meta.perm / meta.public + 守卫
@@ -399,6 +400,36 @@ CREATE TABLE IF NOT EXISTS form_submissions (
 -- 索引：form_templates(status, updated_at)、forms(status, updated_at)/template_id/created_by、
 -- form_submissions(form_id, created_at DESC)/(form_id, updated_at DESC)
 -- 迁移末尾为已有 admin/operator/viewer 内置角色补充表单权限
+
+-- 009_form_notifications.sql
+-- 每个表单最多一份企业微信机器人通知配置；敏感 URL/Secret 存库但不通过普通 JSON 输出。
+CREATE TABLE IF NOT EXISTS form_notifications (
+  form_id INTEGER PRIMARY KEY REFERENCES forms(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  wecom_webhook_url TEXT NOT NULL DEFAULT '',
+  wecom_secret TEXT NOT NULL DEFAULT '',
+  notify_on_create INTEGER NOT NULL DEFAULT 1,
+  mask_sensitive INTEGER NOT NULL DEFAULT 1,
+  hide_location INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+-- 每条新增提交最多一条发送记录（submission_id UNIQUE），失败与手动重试复用并累加 attempts。
+CREATE TABLE IF NOT EXISTS form_notification_deliveries (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  form_id INTEGER NOT NULL REFERENCES forms(id) ON DELETE CASCADE,
+  submission_id INTEGER NOT NULL UNIQUE REFERENCES form_submissions(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','success','failed')),
+  attempts INTEGER NOT NULL DEFAULT 0,
+  last_error TEXT NOT NULL DEFAULT '',
+  response_code INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_form_notification_deliveries_form
+  ON form_notification_deliveries(form_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_form_notification_deliveries_status
+  ON form_notification_deliveries(status, updated_at DESC);
 ```
 
 约定：
@@ -412,7 +443,8 @@ CREATE TABLE IF NOT EXISTS form_submissions (
 - 图片资源全局按 SHA-256 去重（`media.sha256` 唯一）；用户与图片的可见关系在 `user_media`，删除当前账号图片只把 `user_media.deleted_at` 置位（逻辑删除），不删 `media` 行和文件；`cleanup` 只物理删除既无有效用户关联也未被任何链接引用的媒体及其文件；被链接引用的媒体不可清理。
 - 链接操作记录（`link_operations`）保存创建/修改/删除/恢复快照；批量创建合并为一条记录，`items_json` 保存明细；只有单条删除可恢复。
 - 表单以 `forms.fields_json` 保存 form-create 规则包装 JSON（`version`/`rules`/`settings`）；创建表单时从模板深拷贝快照，提交时在 `form_submissions.schema_json` 再保存一份结构快照。编辑凭证只存 SHA-256 哈希，密码使用 bcrypt 哈希与 `password_version` 失效版本。
-- 迁移使用 `embed` + `schema_migrations(version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)`，服务启动时按版本差升序执行；每个迁移在独立事务中执行并记录版本，失败回滚且版本不前进。旧版以迁移文件名为 `version` 的 `schema_migrations` 会自动无损转换为整数版本表；已有业务表但无版本表的旧库会按序幂等执行并补齐版本记录。当前已有 `001_rbac` ~ `008_forms`。**不要修改已执行的历史迁移，新增迁移按序号追加**；迁移内可用 `UPDATE roles` 为已有内置角色补充权限。
+- `form_notifications` 按表单唯一保存通知配置（Webhook/Secret 属敏感配置，管理接口只返回 `hasWebhook`/`webhookMasked`/`hasSecret`）；`form_notification_deliveries` 按提交唯一记录发送状态、尝试次数、脱敏后的最后错误与 HTTP 响应码，删除表单或提交记录时级联清理。
+- 迁移使用 `embed` + `schema_migrations(version INTEGER PRIMARY KEY, name TEXT, applied_at INTEGER)`，服务启动时按版本差升序执行；每个迁移在独立事务中执行并记录版本，失败回滚且版本不前进。旧版以迁移文件名为 `version` 的 `schema_migrations` 会自动无损转换为整数版本表；已有业务表但无版本表的旧库会按序幂等执行并补齐版本记录。当前已有 `001_rbac` ~ `009_form_notifications`。**不要修改已执行的历史迁移，新增迁移按序号追加**；迁移内可用 `UPDATE roles` 为已有内置角色补充权限。
 
 ## 6. 接口清单
 
@@ -537,15 +569,22 @@ CREATE TABLE IF NOT EXISTS form_submissions (
 | `DELETE` | `/forms/{id}` | `form:write` | 删除表单并级联删除提交记录与关联短链（短链删除会写操作日志，短链已不存在则忽略）；停用表单只影响公开访问（公开页 410，短链保留） |
 | `PUT` | `/forms/{id}/password` | `form:write` | `{password}` 设置/修改密码（6-72 字节），`password_version+1`；响应不含密码/哈希 |
 | `DELETE` | `/forms/{id}/password` | `form:write` | 清除密码，`password_version+1`；旧访问 Cookie 失效 |
+| `GET` | `/forms/{id}/notification` | `form:write` | 返回脱敏后的企业微信通知配置：`enabled`、`hasWebhook`、`webhookMasked`、`hasSecret`、`maskSensitive`、`hideLocation`、`notifyOnCreate`、`updatedAt`；不含完整 Webhook/Secret |
+| `PUT` | `/forms/{id}/notification` | `form:write` | `{enabled, webhookUrl?, secret?, clearWebhook?, clearSecret?, maskSensitive?, hideLocation?}`；`webhookUrl`/`secret` 为空保持原值，显式清除标记才清空；Webhook 仅允许 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...`（key 6-256 位 `[A-Za-z0-9_-]`，URL ≤512 字节），启用时必须有 Webhook；返回脱敏配置 |
+| `POST` | `/forms/{id}/notification/test` | `form:write` | 使用已保存配置同步发送测试 Markdown 消息（允许未启用但已配置 Webhook 时测试）；返回 `{ok,message?,error?,responseCode?}`，失败原因脱敏且不泄露 URL/Secret |
 | `GET` | `/forms/{id}/submissions` | `form:submission:read` | 分页、`keyword`、`from`、`to`；字段数据在 `items[].data`，不返回 `editTokenHash` |
-| `GET` | `/forms/{id}/submissions/{sid}` | `form:submission:read` | 提交详情（含 schema 快照/data/revision/IP/UA），不返回 `editTokenHash` |
-| `DELETE` | `/forms/{id}/submissions/{sid}` | `form:submission:delete` | 删除提交记录；操作者无权时 403 |
+| `GET` | `/forms/{id}/submissions/export.xlsx` | `form:submission:read` | 导出全部提交记录（不分页不筛选）为流式 XLSX：固定列 `提交时间/最后更新时间/修改次数` + 当前字段顺序列 + 历史快照已删除字段（标注“（历史）”）；按每条提交 schema 快照映射选项/开关/多选/定位，时间按 Asia/Shanghai，文本防公式注入；空记录仅表头；`Content-Disposition` 使用 `filename*=UTF-8''` 中文文件名；viewer 403，运营/管理员可用 |
+| `GET` | `/forms/{id}/submissions/{sid}` | `form:submission:read` | 提交详情（含 schema 快照/data/revision/IP/UA），不返回 `editTokenHash`；附带 `notification` 发送记录（未触发通知时为 `null`） |
+| `DELETE` | `/forms/{id}/submissions/{sid}` | `form:submission:delete` | 删除提交记录并级联删除通知发送记录；操作者无权时 403 |
+| `POST` | `/forms/{id}/submissions/{sid}/notification/retry` | `form:write` | 对失败通知记录同步重试一次并复用同一记录 `attempts+1`；已成功/进行中、表单停用、通知未启用或未找到记录返回清晰错误（404/400） |
 
 - 表单公开页地址：`publicBaseURL + /form/{publicId}`（`publicBaseURL` 可含路径前缀，自动去尾斜杠）；`publicBaseURL` 留空时使用请求 `scheme + Host` 推断，`trustProxy=true` 时采用 `X-Forwarded-Proto` / `X-Forwarded-Host`，非法 Host（含 `/`、`\`、空白）拒绝推断。
 - `POST /forms` 生成短链时复用 `shortlink.Service.Create`：必须提供 `domainId` 且域名存在（由短链服务校验），以表单名称作为短链标题，目标地址为公开页地址；若 `linkId` 同时传入或无法确定公开基础地址则返回 400。失败回滚刚创建的表单，不留下半完成表单或短链日志。
 - 表单二维码内容优先使用有效关联短链；若短链已停用、删除或非跳转类型，则回退公开页地址。管理端列表/详情/创建/更新/密码接口响应都不泄露密码哈希；创建短链权限在 `form:write` 基础上额外校验 `link:write`。
 - 隐藏定位字段（`type=hidden_location`）为非必填字段，schema 白名单新增 `props.allowManual`（布尔，默认 true），`props.precision`（0-10 整数，默认 6 位小数，与 `validateProps` 一致）；`validate` 中 `required:true` 被拒绝。提交对象允许 `source=browser/manual`（必须同时带合法 `lat`/`lng`）与降级来源 `denied/unavailable/timeout/unsupported`（可不带坐标且绝不接受编造坐标）；经纬度按字段精度四舍五入，`accuracy` 保留 2 位小数、限制 0-1000000，`capturedAt` 为整数秒。
 - 表单主题通过 `settings.theme` 持久化，schema 白名单仅允许 `^[a-z][a-z0-9_-]{0,31}$`；模板创建表单时复制完整 settings 快照；旧模板无 `theme` 时前端回退默认蓝主题。公开 GET 在密码未解锁时额外返回非敏感 `theme` 字段供密码页保持主题一致，仍绝不返回 `rules`/`schema`/完整 `settings`。
+- 企业微信通知：仅管理端 `form:write` 可读写配置/测试/手动重试；发送配置与运行时均校验 Webhook `https + qyapi.weixin.qq.com + /cgi-bin/webhook/send + 单个合法 key`，HTTP 客户端禁止重定向防 SSRF。公开新增提交成功后在 `form.Service.CreateSubmission` 内检查启用配置并创建唯一 `pending` 发送记录，非阻塞入有界队列（2 worker、容量 128）；worker 使用最长 10 秒超时的 HTTP 请求、最多 3 次总尝试（初始 + 2 次指数退避）并逐次累计 attempts，成功/失败写回记录；修改提交不会调用通知，停用/删除表单不发送（已删除时发送记录随外键级联清理）；服务优雅关闭时关闭队列并等待已入队任务处理完成。加签按官方算法 `HMAC-SHA256(key=secret, msg=timestamp+"\n"+secret)` 后 Base64 并 URL 编码追加 `timestamp`/`sign`；无 Secret 不加签。错误与 `last_error` 统一清除 URL、key、secret 并限长 300/500 字符。Markdown 摘要包含表单名、提交时间与按快照顺序的字段 label/value：选项映射文字标签、多选用“、”连接、开关自定义文案或 是/否、定位使用与前端一致的“纬度/经度/±精度米/来源”或降级状态；`mask_sensitive=true` 时手机号保留前 3 后 4（`138****8000`）、身份证保留前 3 后 4 中间星号；`hide_location=true` 时完全省略定位字段；超过企微 4096 字节时按 UTF-8 安全截断并追加“请登录 CobShortLink 后台查看完整提交记录”；不包含公开链接、editToken 或密码。测试消息不写发送记录。
+- 提交记录 XLSX 导出：`BuildSubmissionsWorkbook` 在领域层用 `excelize/v2` StreamWriter 生成（列宽在首行前设置），表头固定三列 + 当前 `form.Schema.Rules` 字段顺序列（含隐藏定位），再扫描全部提交快照追加当前已不存在的历史字段并标注“（历史）”；行按提交 `created_at ASC, id ASC` 输出，时间固定按 Asia/Shanghai（UTC+8）格式化 `YYYY-MM-DD HH:MM:SS`；每个字段优先用该提交快照规则格式化（选项文字、多选“、”连接、开关文案或是否、定位/降级），缺失字段留空；所有文本单元以 `= + - @`、制表符、回车或控制字符开头时前置单引号 `'` 防 Excel 公式注入；`Content-Disposition` 同时给出 ASCII 回退 `filename="form-{id}-submissions.xlsx"` 与 `filename*=UTF-8''<url.PathEscape(文件名)>`，文件名格式 `{表单名称}-提交记录-{yyyyMMdd-HHmmss}.xlsx`（名称中的路径/非法字符替换为下划线并限 80 字符）。
 
 ### 6.7 公开表单接口（匿名，显式 `a.public(...)` 包装）
 
@@ -645,7 +684,7 @@ form:submission:read  form:submission:delete
 | `operator` | 运营 | `link:read/write`、`media:read/write`、`visit:read`、`domain:read`、`form:template:read`、`form:read`、`form:write`、`form:submission:read`。**无 `link:delete`、无 `media:delete`、无 `link:audit`/`link:restore`、无 `form:template:write`、无 `form:submission:delete`**，只能禁用链接 |
 | `viewer` | 只读 | `link:read`、`media:read`、`visit:read`、`domain:read`、`form:template:read`、`form:read`；**无 `link:audit`/`link:restore`、无 `settings:read`、无 `form:write`、无 `form:submission:read`/`delete`** |
 
-> 表单模块已完成 P1A/P1B 后端（表/迁移/权限/规则与提交校验/store/领域服务、管理端 API 与公开填表 API）、P2 管理端页面（模板列表、移动端手机壳表单设计器、表单管理列表、提交记录）、P3 公开移动端填表页 `/form/{publicId}`（Vant 4 + `@form-create/vant`）、P4 表单短链/二维码联动、`publicBaseURL` 与完整表单管理交互、P5 隐藏定位字段配置/浏览器定位采集/降级对象/手动经纬度降级，以及 6 套表单主题（设计器手机壳、完整预览与公开页统一样式）。
+> 表单模块已完成 P1A/P1B 后端（表/迁移/权限/规则与提交校验/store/领域服务、管理端 API 与公开填表 API）、P2 管理端页面（模板列表、移动端手机壳表单设计器、表单管理列表、提交记录）、P3 公开移动端填表页 `/form/{publicId}`（Vant 4 + `@form-create/vant`）、P4 表单短链/二维码联动、`publicBaseURL` 与完整表单管理交互、P5 隐藏定位字段配置/浏览器定位采集/降级对象/手动经纬度降级、6 套表单主题（设计器手机壳、完整预览与公开页统一样式），以及按表单配置的企业微信机器人通知（009 迁移）与提交记录流式 XLSX 导出。
 
 - 运营点"删除"在 UI 上不可见，直接调 `DELETE /links/{id}` 返回 403；禁用（`POST /links/{id}/status`）走 `link:write`，允许。
 
@@ -685,8 +724,9 @@ form:submission:read  form:submission:delete
 - 设计器提供表单级「隐藏定位字段（hidden_location）」开关（默认关闭并带说明文字），可通过顶部按钮、组件面板隐藏定位项、手机壳提示条或右侧表单设置打开配置弹框，设置字段标题、字段说明、经纬度小数位（0-10，默认 6）和定位失败时是否允许手动填写；保存时注入 `hidden_location` 规则并计入字段数，加载时回显，预览中以说明条展示隐藏字段而不交给表单组件渲染；字段标识默认 `location`，与普通字段冲突时自动避让并保留旧模板的额外隐藏定位规则。
 - 表单主题实现：`src/utils/formThemes.ts` 定义 6 套主题（默认蓝 `blue`、樱花粉 `sakura`、暗黑 `dark`、简约白 `white`、薄荷绿 `mint`、暖橙 `orange`）与未知值回退 `blue`；`src/styles/formThemes.css` 按 `[data-form-theme]` 定义 `--form-*` 设计变量并映射到 Vant `--van-*` 变量。设计器仅在手机壳/预览容器局部设置 `data-form-theme`，公开页同时在根元素与 `document.documentElement` 设置以覆盖弹层/toast，管理后台其他页面不套用主题；设计器位于 `/forms/templates/new` 与 `/forms/templates/:id/design`，窄屏（≤860px）隐藏侧边栏避免挤压与横向溢出。
 - 表单模板列表在模板启用且具备 `form:write` 时提供「创建表单」入口（跳转 `/forms?createTemplateId=` 并自动打开新建对话框）；表单列表「新建表单」对话框加载启用模板、展示字段数与描述，支持名称/描述/允许修改/可选访问密码/可选生成跳转短链并选择域名（需 `link:write` + `domain:read`），创建成功直接打开链接与二维码弹窗。
-- 表单管理列表按 `form:write` 控制新建/编辑/启停/密码/删除，按 `form:submission:read` 显示提交记录入口；提供编辑元数据与设置、停用确认（提示公开页 410、短链保留）、删除确认（提示级联删除提交记录与关联短链）、密码设置/清除弹窗（仅显示已设置/未设置状态，不回显明文），以及链接与二维码弹窗（短链/公开页地址复制、512 预览、1024 PNG 下载；无短链时提示并使用公开页地址）。
-- 提交记录页按提交快照 schema 生成动态表头与详情字段顺序，选项字段映射 label、开关显示是/否或自定义文案、`hidden_location` 显示经纬度/±精度/来源或降级状态/未采集占位，展示 revision 与更新时间，并按 `form:submission:delete` 控制删除。
+- 表单管理列表按 `form:write` 控制新建/编辑/通知/启停/密码/删除，按 `form:submission:read` 显示提交记录与导出入口；操作列保留「查看」「提交记录」「编辑」，「更多」下拉收纳二维码与链接、导出 XLSX、企微通知、设/改密码、启停与删除；提供编辑元数据与设置（`FormEditDialog` 可跳转企业微信通知）、停用确认（提示公开页 410、短链保留）、删除确认（提示级联删除提交记录与关联短链）、密码设置/清除弹窗（仅显示已设置/未设置状态，不回显明文），以及链接与二维码弹窗（短链/公开页地址复制、512 预览、1024 PNG 下载；无短链时提示并使用公开页地址）。
+- 企业微信通知配置界面（`FormNotificationDialog.vue`，由列表操作「更多 → 企微通知」、详情页脚与编辑弹窗入口打开）：`GET` 加载配置后展示启用开关、已保存 Webhook 掩码与「清除已保存的 Webhook」、Webhook 新值输入（留空保持原值）、加签 Secret（不回显，仅显示是否已配置与清除）、敏感字段脱敏开关、隐藏定位开关；保存调用 `PUT`，测试调用 `POST /notification/test` 并展示成功/失败原因；错误直接展示后端清晰校验文案。表单列表与提交记录页工具栏的「导出 XLSX」通过 `download()` 带 Cookie 拉取 XLSX blob，解析 `filename*` UTF-8 文件名并处理 loading/错误提示。
+- 提交记录页按提交快照 schema 生成动态表头与详情字段顺序，选项字段映射 label、开关显示是/否或自定义文案、`hidden_location` 显示经纬度/±精度/来源或降级状态/未采集占位，展示 revision 与更新时间，并按 `form:submission:delete` 控制删除；详情展示企业微信通知状态标签（待发送/已发送/发送失败）、尝试次数、响应码、更新时间与失败原因，失败且具备 `form:write` 时提供「重试发送」按钮，无记录时说明仅新增提交触发通知。
 - 公开页使用独立公开 API helper（不触发管理端 401 跳登录），支持密码验证、前端校验、提交 loading、结果汇总、编辑凭证 localStorage 恢复及 403/404/410/429 提示。
 - 隐藏定位采集（`src/public/location.ts`、`LocationPanel.vue`）：仅在 `window.isSecureContext` 为真（HTTPS 或 localhost/127.0.0.1）且存在 `navigator.geolocation` 时调用 `getCurrentPosition`（`enableHighAccuracy:false`、`timeout:9000ms`、`maximumAge:60000ms`，另加 10 秒兜底；成功写 WGS84 经纬度、round 后 accuracy、`capturedAt` 秒与 `source=browser`）；非安全上下文/不支持映射 `unsupported`，拒绝映射 `denied`，超时映射 `timeout`，其它错误映射 `unavailable`，失败对象不带坐标且不阻塞提交。首次表单交互或提交时触发采集（提交按钮防重复并等待在途采集），字段按规则 `precision` 舍入。
 - 手动降级：`props.allowManual` 为 true（默认）时面板展示「手动填写经纬度」入口，定位失败/拒绝/超时/不支持会自动展开；使用 Vant `Field type="number" inputmode="decimal"` 避免键盘遮挡，校验纬度 -90~90、经度 -180~180 与数字格式，两项均空表示不手动填写，填写后提交 `source=manual` 并覆盖浏览器结果；`allowManual=false` 时失败只记录降级状态。修改记录时保留原定位值（手动来源回填输入框），可点击「重新获取定位」或在允许时手动覆盖，按 PATCH 校验；重新采集失败且已有有效坐标时保留原定位并提示。结果汇总与后台统一显示 `纬度 lat, 经度 lng（±accuracy 米）` 与来源标签，或降级状态/未采集。
@@ -782,7 +822,7 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
    - 配置初始化：`COB_SHORT_LINK_RESET_CONFIG=1` 时先把旧配置重命名为 `config.json.reset-<ts>`；`config/config.json` 不存在、0 字节或只有空白 → 从 `defaults.ConfigJSON()` 复制（经临时文件 + fsync + rename）；存在但 JSON 非法 → **拒绝启动、不覆盖**；存在且合法 → 与内嵌模板做键补齐（缺失键从模板复制并备份为 `config.json.bak-<ts>`）。
    - 写权限自检：`data/`、`data/<mediaDir>`、`data/tmp/`。
    - geo 库：目标路径不存在且内嵌 `assets/ip2region_v4.xdb` 非空 → 原子释放；随后校验库文件，损坏时仅告警，运行时 geo 降级为 `geoReady=false`。
-3. `store.Open(cfg.DBPath())`：创建/打开 SQLite，执行 `migrations/001~008`（按 `schema_migrations` 记录跳过已执行项），启用 WAL 等 PRAGMA，`SetMaxOpenConns(1)`。
+3. `store.Open(cfg.DBPath())`：创建/打开 SQLite，执行 `migrations/001~009`（按 `schema_migrations` 记录跳过已执行项），启用 WAL 等 PRAGMA，`SetMaxOpenConns(1)`。
 4. `auth.Seed`：内置角色按 code 仅在不存在时插入；`users` 表为空时读取 `COB_SHORT_LINK_INIT_ADMIN_USERNAME/PASSWORD` 创建超管（密码缺失/弱密码直接返回错误退出，不打印明文）。
 5. `domain.SeedDefault`：`domains` 表为空且配置了 `COB_SHORT_LINK_DEFAULT_DOMAIN` 时创建默认短链域名。
 6. 初始化 `geo`、`auth.Service`、`shortlink.Service`、`media.Service`、`visit` 提取/批量记录/保留期清理。
@@ -883,6 +923,8 @@ Windows 本机推荐 `scripts/dev.ps1`（PowerShell 7 `pwsh`，执行策略受�
 | 操作审计 | 链接新增/修改/删除（含批量）写入 `link_operations` 快照，恢复前重新校验且不覆盖现有数据 |
 | 公开表单 | 可选密码 bcrypt 校验；HMAC 签名 HttpOnly/SameSite=Lax 访问 Cookie（按协议 Secure，绑定 publicId/password_version/过期时间）；未验证密码不返回规则；密码校验/提交按 IP+表单限流；提交请求体 ≤256KB 且响应 `no-store`；编辑需 `X-Edit-Token`（DB 仅存哈希） |
 | 公开表单隐私 | 管理端/公开端响应不返回 `passwordHash`/`passwordVersion`（公开端）/`editTokenHash`；访问日志不记录请求体、密码或表单 PII；隐藏定位字段按规则校验 `precision` 范围、WGS84 经纬度范围与 `accuracy` 上限，降级来源可不带坐标且不编造坐标，`Permissions-Policy: geolocation=(self)` 仅放行同源 |
+| 企业微信通知 | Webhook/Secret 属敏感配置：GET 配置只返回 `hasWebhook`/`webhookMasked`（key 仅尾 4 位）/`hasSecret`，PUT 空值保持原值、显式标记才清除；Webhook 仅允许 `https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...` 且在保存与发送前双重校验，禁止 HTTP 重定向，HTTP 错误与发送记录 `last_error` 统一脱敏 URL/key/secret，不写完整 URL/Secret 到日志；Markdown 不包含公开链接、editToken 或密码，默认脱敏手机号/身份证并支持隐藏定位；测试/重试仅 `form:write` 可用 |
+| XLSX 导出 | 需 `form:submission:read`（viewer 无此权限）；读取提交快照映射字段，不包含 IP/UA/凭证等未导出字段（默认仅固定时间/修订列与表单字段值）；文本单元防 `= + - @` 公式注入，响应 `no-store` 且仅导出当前表单提交记录 |
 
 ## 10. 风险与取舍
 

@@ -86,6 +86,8 @@ func main() {
 	}
 	mediaSvc := media.New(st, cfg)
 	formSvc := form.New(st)
+	notifSvc := form.NewNotificationService(st, nil)
+	formSvc.SetNotificationService(notifSvc)
 	extractor := visit.NewExtractor(cfg)
 	recorder := visit.NewRecorder(st, log)
 
@@ -194,6 +196,12 @@ func main() {
 		}(srv)
 	}
 	wg.Wait()
+	// HTTP 入口停止后关闭通知队列并等待已入队消息发送完成，避免丢失提交通知。
+	notifCtx, notifCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	if err := notifSvc.Shutdown(notifCtx); err != nil {
+		log.Warn("等待企业微信通知队列关闭超时", "error", err)
+	}
+	notifCancel()
 	cancel()
 	recorder.Close()
 	log.Info("服务已退出")

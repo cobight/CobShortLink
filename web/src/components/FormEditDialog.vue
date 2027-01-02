@@ -12,6 +12,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'update:modelValue', v: boolean): void
   (e: 'saved', form: FormItem): void
+  (e: 'open-notification', form: FormItem): void
 }>()
 
 const saving = ref(false)
@@ -107,12 +108,15 @@ async function submit() {
         </div>
       </el-form-item>
       <div class="muted" style="font-size: 12px; line-height: 1.7">
-        表单字段来自创建时的模板快照，编辑元数据不会改变字段结构；密码与二维码请在列表操作中单独维护。
+        表单字段来自创建时的模板快照，编辑元数据不会改变字段结构；密码、二维码与企业微信通知请在列表操作中单独维护。
       </div>
       <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon style="margin-top: 12px" />
     </el-form>
     <template #footer>
       <el-button @click="emit('update:modelValue', false)">取消</el-button>
+      <el-button v-if="props.form" data-testid="edit-open-notification" @click="emit('open-notification', props.form)">
+        企业微信通知
+      </el-button>
       <el-button type="primary" :loading="saving" @click="submit">保存</el-button>
     </template>
   </el-dialog>

@@ -53,7 +53,7 @@
 | `/forms/templates/new` | 新建表单模板 | `form:template:write` |
 | `/forms/templates/:id/design` | 表单模板设计器（懒加载） | `form:template:write` |
 | `/forms` | 表单管理列表（新建/编辑/启停/密码/二维码与链接/删除） | `form:read`；写操作需 `form:write`；生成短链需额外 `link:write`（域名下拉需 `domain:read`）；提交记录入口需 `form:submission:read` |
-| `/forms/:id/submissions` | 表单提交记录（按提交 schema 动态列/详情、定位坐标/精度与降级状态展示） | `form:submission:read`；删除记录需 `form:submission:delete` |
+| `/forms/:id/submissions` | 表单提交记录（按提交 schema 动态列/详情、定位坐标/精度与降级状态、企微通知状态与重试、导出 XLSX） | `form:submission:read`；删除记录需 `form:submission:delete`；通知配置/重试需 `form:write` |
 | `/form/:publicId` | 公开移动端填表页（结果/修改为同页状态，刷新凭 localStorage editToken 恢复） | 无需登录、不加载管理端布局；路径不带 `adminPath` 前缀 |
 
 没有 `form:template:write` 权限时，模板列表隐藏新建、设计、删除入口，直接访问设计器路由由前端守卫跳转到 `/403`；页面显隐只是体验，后端接口仍逐请求校验权限。公开填表页不需要登录或权限，页面资源与公开 API 仍走管理端前缀；nginx 需将 `/form/` 转发到管理端。
@@ -84,9 +84,9 @@
 - ✅ 二维码生成与 PNG 下载（链接列表弹窗）
 - ✅ 运营可禁用链接但**不可删除**；删除只对管理员/超管开放
 
-**表单（P1A + P1B 后端 + P2 管理端页面 + P3 公开移动端填表页 + P4 短链/二维码与管理端交互 + P5 隐藏定位 + 移动端设计器与表单主题）**
+**表单（P1A + P1B 后端 + P2 管理端页面 + P3 公开移动端填表页 + P4 短链/二维码与管理端交互 + P5 隐藏定位 + 移动端设计器与表单主题 + 企微通知与 XLSX 导出）**
 
-- ✅ 表单模板/表单/提交记录表与 008 迁移（fields_json 存 form-create 规则包装 JSON）
+- ✅ 表单模板/表单/提交记录表与 008 迁移（fields_json 存 form-create 规则包装 JSON）；009 迁移新增表单企业微信通知配置表与唯一提交发送记录表（ON DELETE CASCADE）
 - ✅ 整数版本迁移表与启动时按版本差顺序执行；旧库迁移表升级/无版本表基线化/失败回滚
 - ✅ 表单权限注册与内置角色补齐；form-create 规则白名单校验、提交数据与隐藏定位校验（`precision` 0-10 默认 6、`allowManual` 布尔默认 true；定位字段非必填）；`settings.theme` 只接受 `^[a-z][a-z0-9_-]{0,31}$`，模板创建表单时完整复制 settings 快照
 - ✅ 表单模板/表单/提交 store CRUD、分页、模板快照、密码设置/清除、编辑凭证与领域服务
@@ -101,6 +101,8 @@
 - ✅ 表单管理端完整交互：从启用模板创建表单（展示字段数/描述、可选密码/短链与域名）、编辑元数据/设置、启停、删除确认、密码设置/清除（只显状态不回显）、二维码与链接弹窗（复制、下载 1024 PNG，无短链时回退公开页地址）
 - ✅ 表单二维码接口 `GET /api/v1/forms/{id}/qrcode?size=`（`form:read`，PNG 128-1024 默认 512，与链接二维码共享 helper）；表单列表/详情返回 `publicUrl`、`passwordEnabled`、`linkId`、`shortUrl`、`domain` 等展示字段且不泄露密码哈希
 - ✅ 提交记录页按提交 schema 动态表头与详情、展示 revision/更新时间、定位字段坐标/精度/降级状态/未采集占位，按 `form:submission:delete` 控制删除
+- ✅ 企业微信机器人通知（009 迁移）：表单级配置启用/Webhook URL/加签 Secret/敏感字段脱敏/隐藏定位，管理接口只返回掩码或是否已配置，空值保持原值并支持显式清除；公开新增提交成功后异步入有界队列发送（Markdown 摘要、官方加签算法、选项/多选/开关/定位映射、手机号与身份证脱敏、定位隐藏、超 4096 字节安全截断），失败自动最多 3 次带退避重试并写发送记录；支持测试消息、提交详情展示发送状态/次数/失败原因与手动重试（复用同一记录 attempts+1），修改提交、停用/删除表单不触发；Webhook 保存/发送双重校验仅允许企微机器人域名与路径、禁止重定向，错误信息脱敏
+- ✅ 提交记录 XLSX 导出：`GET /api/v1/forms/{id}/submissions/export.xlsx`（`form:submission:read`，viewer 拒绝、运营/管理员可用），使用 excelize StreamWriter 导出全部提交不分页；固定表头（提交时间/最后更新时间/修改次数）+ 当前字段顺序列，历史快照已删除字段追加到末尾并标注（历史）；按各自 schema 快照映射选项文字/开关/多选/定位，时间使用 Asia/Shanghai，文本防公式注入；空记录仅表头；中文文件名通过 `filename*` UTF-8 输出；表单列表操作与提交记录页工具栏提供导出入口
 
 **图片与日志**
 

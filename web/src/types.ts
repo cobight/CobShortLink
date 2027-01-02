@@ -229,6 +229,37 @@ export interface FormItem {
   updatedAt: number
 }
 
+export interface FormNotificationConfigView {
+  formId: number
+  enabled: boolean
+  hasWebhook: boolean
+  webhookMasked: string
+  hasSecret: boolean
+  notifyOnCreate: boolean
+  maskSensitive: boolean
+  hideLocation: boolean
+  updatedAt: number
+}
+
+export interface FormNotificationDelivery {
+  id: number
+  formId: number
+  submissionId: number
+  status: 'pending' | 'success' | 'failed' | string
+  attempts: number
+  lastError: string
+  responseCode: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface FormNotificationTestResult {
+  ok: boolean
+  message?: string
+  error?: string
+  responseCode?: number
+}
+
 export interface FormSubmission {
   id: number
   formId: number
@@ -238,6 +269,7 @@ export interface FormSubmission {
   revision: number
   ip?: string
   ua?: string
+  notification?: FormNotificationDelivery | null
   createdAt: number
   updatedAt: number
 }

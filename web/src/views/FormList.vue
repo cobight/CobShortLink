@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ApiError, appURL } from '@/api'
+import { ApiError, appURL, download } from '@/api'
 import { formApi } from '@/api/forms'
 import type { FormItem } from '@/types'
 import { useAuthStore } from '@/stores/auth'
@@ -10,6 +10,7 @@ import { errorText, formatUnixTime } from '@/utils/format'
 import { validateFormPassword } from '@/utils/form'
 import FormCreateDialog from '@/components/FormCreateDialog.vue'
 import FormEditDialog from '@/components/FormEditDialog.vue'
+import FormNotificationDialog from '@/components/FormNotificationDialog.vue'
 
 const auth = useAuthStore()
 const route = useRoute()
@@ -30,6 +31,10 @@ const presetTemplateId = ref<number | null>(null)
 
 const editOpen = ref(false)
 const editing = ref<FormItem | null>(null)
+
+const notifOpen = ref(false)
+const notifTarget = ref<FormItem | null>(null)
+const exportingId = ref<number | null>(null)
 
 const detailOpen = ref(false)
 const detailLoading = ref(false)
@@ -121,6 +126,51 @@ function openEdit(row: FormItem) {
 function onFormSaved(updated: FormItem) {
   syncUpdatedForm(updated)
   load()
+}
+
+function openNotification(row: FormItem) {
+  notifTarget.value = row
+  notifOpen.value = true
+}
+
+function openNotificationFromEdit(row: FormItem) {
+  editOpen.value = false
+  openNotification(row)
+}
+
+async function exportSubmissions(row: FormItem) {
+  if (exportingId.value !== null) return
+  exportingId.value = row.id
+  try {
+    await download(formApi.exportSubmissionsPath(row.id))
+  } catch (e) {
+    ElMessage.error(e instanceof ApiError ? e.message : errorText(e, '导出提交记录失败'))
+  } finally {
+    if (exportingId.value === row.id) exportingId.value = null
+  }
+}
+
+function handleRowCommand(command: string, row: FormItem) {
+  switch (command) {
+    case 'share':
+      openShare(row)
+      break
+    case 'export':
+      void exportSubmissions(row)
+      break
+    case 'notification':
+      openNotification(row)
+      break
+    case 'password':
+      openPassword(row)
+      break
+    case 'toggle-status':
+      void toggleStatus(row)
+      break
+    case 'delete':
+      void remove(row)
+      break
+  }
 }
 
 async function openDetail(row: FormItem) {
@@ -383,11 +433,10 @@ onMounted(async () => {
         <el-table-column label="更新时间" width="166">
           <template #default="{ row }">{{ formatUnixTime(row.updatedAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="350" fixed="right">
+        <el-table-column label="操作" width="240" fixed="right">
           <template #default="{ row }">
             <div class="table-actions">
               <el-button size="small" text @click="openDetail(row)">查看</el-button>
-              <el-button size="small" text @click="openShare(row)">二维码</el-button>
               <el-button
                 v-if="canSubmissionRead"
                 size="small"
@@ -398,29 +447,43 @@ onMounted(async () => {
                 提交记录
               </el-button>
               <el-button v-if="canWrite" size="small" text @click="openEdit(row)">编辑</el-button>
-              <el-button
-                v-if="canWrite"
-                size="small"
-                text
-                :type="row.status === 1 ? 'warning' : 'success'"
-                :disabled="actionBusy"
-                @click="toggleStatus(row)"
-              >
-                {{ row.status === 1 ? '停用' : '启用' }}
-              </el-button>
-              <el-button v-if="canWrite" size="small" text @click="openPassword(row)">
-                {{ isPasswordSet(row) ? '改密码' : '设密码' }}
-              </el-button>
-              <el-button
-                v-if="canWrite"
-                size="small"
-                text
-                type="danger"
-                :disabled="actionBusy"
-                @click="remove(row)"
-              >
-                删除
-              </el-button>
+              <el-dropdown trigger="click" @command="(cmd: string) => handleRowCommand(cmd, row)">
+                <el-button size="small" text>
+                  更多
+                  <el-icon><ArrowDown /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="share">二维码与链接</el-dropdown-item>
+                    <el-dropdown-item
+                      v-if="canSubmissionRead"
+                      command="export"
+                      :disabled="exportingId === row.id"
+                    >
+                      {{ exportingId === row.id ? '正在导出…' : '导出 XLSX' }}
+                    </el-dropdown-item>
+                    <el-dropdown-item v-if="canWrite" command="notification">企微通知</el-dropdown-item>
+                    <el-dropdown-item v-if="canWrite" command="password">
+                      {{ isPasswordSet(row) ? '改密码' : '设密码' }}
+                    </el-dropdown-item>
+                    <el-dropdown-item
+                      v-if="canWrite"
+                      command="toggle-status"
+                      :disabled="actionBusy"
+                    >
+                      {{ row.status === 1 ? '停用' : '启用' }}
+                    </el-dropdown-item>
+                    <el-dropdown-item
+                      v-if="canWrite"
+                      command="delete"
+                      divided
+                      :disabled="actionBusy"
+                    >
+                      删除
+                    </el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </div>
           </template>
         </el-table-column>
@@ -441,7 +504,13 @@ onMounted(async () => {
     </div>
 
     <FormCreateDialog v-model="createOpen" :preset-template-id="presetTemplateId" @created="onCreated" />
-    <FormEditDialog v-model="editOpen" :form="editing" @saved="onFormSaved" />
+    <FormEditDialog
+      v-model="editOpen"
+      :form="editing"
+      @saved="onFormSaved"
+      @open-notification="openNotificationFromEdit"
+    />
+    <FormNotificationDialog v-model="notifOpen" :form="notifTarget" />
 
     <el-dialog v-model="detailOpen" title="表单详情" width="760px">
       <div v-loading="detailLoading">
@@ -483,6 +552,7 @@ onMounted(async () => {
       <template #footer>
         <el-button @click="detailOpen = false">关闭</el-button>
         <el-button v-if="detail" @click="openShare(detail)">链接与二维码</el-button>
+        <el-button v-if="canWrite && detail" @click="openNotification(detail)">企微通知</el-button>
         <el-button v-if="canWrite && detail" @click="openEdit(detail)">编辑</el-button>
         <el-button v-if="canSubmissionRead && detail" type="primary" @click="goSubmissions(detail)">
           查看提交记录

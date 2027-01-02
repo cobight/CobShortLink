@@ -556,6 +556,25 @@ func (s *Store) ListFormSubmissions(ctx context.Context, f FormSubmissionFilter)
 	return out, total, rows.Err()
 }
 
+// ListAllFormSubmissions 返回表单全部提交记录（按提交时间升序），供 XLSX 导出使用。
+func (s *Store) ListAllFormSubmissions(ctx context.Context, formID int64) ([]*model.FormSubmission, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+formSubmissionCols+`
+		FROM form_submissions WHERE form_id = ? ORDER BY created_at ASC, id ASC`, formID)
+	if err != nil {
+		return nil, translate(err)
+	}
+	defer rows.Close()
+	out := []*model.FormSubmission{}
+	for rows.Next() {
+		item, err := scanFormSubmission(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
 // DeleteFormSubmission 删除指定表单下的提交记录。
 func (s *Store) DeleteFormSubmission(ctx context.Context, formID, id int64) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM form_submissions WHERE id = ? AND form_id = ?`, id, formID)

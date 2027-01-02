@@ -61,6 +61,53 @@ type Form struct {
 	UpdatedAt       int64   `json:"updatedAt"`
 }
 
+// 企业微信通知发送状态。
+const (
+	FormNotificationStatusPending = "pending"
+	FormNotificationStatusSuccess = "success"
+	FormNotificationStatusFailed  = "failed"
+)
+
+// FormNotificationConfig 是表单的企业微信机器人通知配置，每个表单最多一份。
+// WebhookURL 与 WecomSecret 属于敏感配置，不直接通过 JSON 输出，外部只使用专用视图脱敏。
+type FormNotificationConfig struct {
+	FormID         int64  `json:"formId"`
+	Enabled        bool   `json:"enabled"`
+	WebhookURL     string `json:"-"`
+	WecomSecret    string `json:"-"`
+	NotifyOnCreate bool   `json:"notifyOnCreate"`
+	MaskSensitive  bool   `json:"maskSensitive"`
+	HideLocation   bool   `json:"hideLocation"`
+	CreatedAt      int64  `json:"createdAt"`
+	UpdatedAt      int64  `json:"updatedAt"`
+}
+
+// FormNotificationView 是管理接口返回的通知配置，只暴露是否配置与掩码。
+type FormNotificationView struct {
+	FormID         int64  `json:"formId"`
+	Enabled        bool   `json:"enabled"`
+	HasWebhook     bool   `json:"hasWebhook"`
+	WebhookMasked  string `json:"webhookMasked"`
+	HasSecret      bool   `json:"hasSecret"`
+	NotifyOnCreate bool   `json:"notifyOnCreate"`
+	MaskSensitive  bool   `json:"maskSensitive"`
+	HideLocation   bool   `json:"hideLocation"`
+	UpdatedAt      int64  `json:"updatedAt"`
+}
+
+// FormNotificationDelivery 是某条提交记录的企业微信通知发送状态。
+type FormNotificationDelivery struct {
+	ID           int64  `json:"id"`
+	FormID       int64  `json:"formId"`
+	SubmissionID int64  `json:"submissionId"`
+	Status       string `json:"status"`
+	Attempts     int    `json:"attempts"`
+	LastError    string `json:"lastError"`
+	ResponseCode int    `json:"responseCode"`
+	CreatedAt    int64  `json:"createdAt"`
+	UpdatedAt    int64  `json:"updatedAt"`
+}
+
 // FormSubmission 是表单的一次提交记录。Schema 保存提交时的字段结构快照，
 // Data 为字段 key 到提交值的映射；EditTokenHash 仅内部使用，不通过 JSON 暴露。
 type FormSubmission struct {

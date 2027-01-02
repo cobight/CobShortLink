@@ -390,7 +390,16 @@ func (a *API) getFormSubmission(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"submission": sub})
+	delivery, err := a.Forms.GetSubmissionNotification(r.Context(), id, sid)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	var notification any
+	if delivery != nil {
+		notification = delivery
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"submission": sub, "notification": notification})
 }
 
 func (a *API) deleteFormSubmission(w http.ResponseWriter, r *http.Request) {

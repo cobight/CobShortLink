@@ -58,6 +58,11 @@ func newEnvWithPath(t *testing.T, adminPath string) *env {
 
 func newEnvWithConfig(t *testing.T, adminPath string, mutate func(*config.Config)) *env {
 	t.Helper()
+	return newEnvWithNotificationClient(t, adminPath, mutate, nil)
+}
+
+func newEnvWithNotificationClient(t *testing.T, adminPath string, mutate func(*config.Config), notifClient *http.Client) *env {
+	t.Helper()
 	t.Setenv("COB_SHORT_LINK_INIT_ADMIN_PASSWORD", "devpassword123")
 	dir := t.TempDir()
 	cfg := config.Default()
@@ -95,9 +100,12 @@ func newEnvWithConfig(t *testing.T, adminPath string, mutate func(*config.Config
 	ctx, cancel := context.WithCancel(context.Background())
 	rec.Start(ctx)
 
+	formSvc := form.New(st)
+	notifSvc := form.NewNotificationService(st, notifClient)
+	formSvc.SetNotificationService(notifSvc)
 	api := &httpapi.API{
 		Cfg: cfg, Store: st, Auth: authSvc, Domains: domainSvc, Links: linkSvc, Media: mediaSvc,
-		Forms: form.New(st), Extractor: extractor, Log: log, Version: "test", BuildID: "test-build", StartedAt: time.Now(),
+		Forms: formSvc, Extractor: extractor, Log: log, Version: "test", BuildID: "test-build", StartedAt: time.Now(),
 		SPA: httpapi.NewSPA(cfg.AdminPath, httpapi.SPABuildInfo{Version: "test", BuildID: "test-build"}),
 	}
 	admin := httptest.NewServer(api.Handler())
@@ -119,6 +127,9 @@ func newEnvWithConfig(t *testing.T, adminPath string, mutate func(*config.Config
 		admin.Close()
 		cancel()
 		rec.Close()
+		notifCtx, cancelNotif := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = notifSvc.Shutdown(notifCtx)
+		cancelNotif()
 		st.Close()
 	})
 	// 通过公开 API 初始化第一个域名与链接。
