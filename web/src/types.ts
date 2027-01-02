@@ -196,11 +196,36 @@ export interface FormTemplate {
   description: string
   schema: FormSchema
   status: number
+  version: number
   formCount?: number
   createdBy?: number
   updatedBy?: number
   createdAt: number
   updatedAt: number
+}
+
+export interface FormTemplateVersionSummary {
+  version: number
+  changeNote: string
+  createdBy?: number
+  createdByName: string
+  createdAt: number
+  fieldCount: number
+  current: boolean
+}
+
+export interface FormTemplateVersion {
+  id: number
+  templateId: number
+  version: number
+  name: string
+  description: string
+  schema: FormSchema
+  status: number
+  changeNote: string
+  createdBy?: number
+  createdByName: string
+  createdAt: number
 }
 
 export interface FormItem {

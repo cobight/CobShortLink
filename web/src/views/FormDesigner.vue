@@ -48,6 +48,7 @@ const successMessage = ref('')
 const theme = ref('blue')
 const loadedSettings = ref<Record<string, any>>({})
 const loadedTemplate = ref<FormTemplate | null>(null)
+const changeNote = ref('')
 
 const fields = ref<DesignerField[]>([])
 const selectedUid = ref('')
@@ -90,6 +91,7 @@ const templateMeta = computed(() => {
   if (!tpl) return ''
   return `ID #${tpl.id} · 创建于 ${formatUnixTime(tpl.createdAt)} · 更新于 ${formatUnixTime(tpl.updatedAt)}`
 })
+const currentVersion = computed(() => loadedTemplate.value?.version ?? 1)
 
 const selectedField = computed<DesignerField | null>(
   () => fields.value.find((field) => field.uid === selectedUid.value) || null,
@@ -385,6 +387,7 @@ async function loadTemplate() {
   error.value = ''
   warningText.value = ''
   loadError.value = ''
+  changeNote.value = ''
   ready.value = false
   loading.value = true
   resetDrag()
@@ -675,11 +678,13 @@ async function save() {
   warningText.value = normalized.warnings.join('；')
   saving.value = true
   try {
+    const note = changeNote.value.trim()
     const payload = {
       name: name.value.trim(),
       description: description.value.trim(),
       schema: normalized.schema,
       status: statusEnabled.value ? 1 : 0,
+      ...(note ? { changeNote: note } : {}),
     }
     if (isEdit.value) {
       if (!entityId.value) throw new Error('模板 ID 不合法')
@@ -687,12 +692,18 @@ async function save() {
       const res = await formApi.updateTemplate(entityId.value, payload)
       applyTemplateResult(res.template, { preserveField })
       resetSavedSnapshot()
-      ElMessage.success('模板已保存')
+      changeNote.value = ''
+      if (res.changed === false) {
+        ElMessage.info('模板内容没有变化，未生成新版本')
+      } else {
+        ElMessage.success(`模板已保存为 v${res.template.version}`)
+      }
     } else {
       const res = await formApi.createTemplate(payload)
       applyTemplateResult(res.template)
       resetSavedSnapshot()
-      ElMessage.success('模板已创建')
+      changeNote.value = ''
+      ElMessage.success(`模板已创建为 v${res.template.version}`)
       await router.replace(`/forms/templates/${res.template.id}/design`)
     }
     if (normalized.warnings.length) ElMessage.warning('部分不受支持的校验规则已忽略')
@@ -842,6 +853,9 @@ onBeforeUnmount(() => {
           <el-tag v-if="ready" size="small" :type="dirty ? 'warning' : 'success'" effect="plain">
             {{ dirty ? '未保存' : '已保存' }}
           </el-tag>
+          <el-tag v-if="ready" size="small" type="info" effect="plain" data-testid="template-version">
+            当前 v{{ currentVersion }}
+          </el-tag>
         </div>
 
         <div class="designer-actions">
@@ -884,6 +898,17 @@ onBeforeUnmount(() => {
             <el-icon><View /></el-icon>
             预览
           </el-button>
+          <div class="version-note-field">
+            <el-input
+              v-model="changeNote"
+              placeholder="本次修改说明（选填）"
+              maxlength="200"
+              clearable
+              aria-label="版本说明"
+              :disabled="!ready || loading || saving"
+              data-testid="version-note"
+            />
+          </div>
           <el-button
             type="primary"
             :loading="saving"
@@ -1725,6 +1750,12 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  min-width: 0;
+}
+
+.version-note-field {
+  width: 190px;
+  flex: 0 1 190px;
   min-width: 0;
 }
 
@@ -3089,6 +3120,11 @@ kbd {
 
   .designer-actions .el-button {
     margin-left: 0;
+  }
+
+  .version-note-field {
+    flex: 1 1 100%;
+    width: 100%;
   }
 
   .stage-panel {

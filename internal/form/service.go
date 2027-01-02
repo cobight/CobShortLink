@@ -43,6 +43,19 @@ type TemplateInput struct {
 	Description string
 	Schema      model.FormSchema
 	Status      *int
+	// ChangeNote 是本次保存的版本说明，选填，最长 200 字符。
+	ChangeNote string
+}
+
+const maxTemplateVersionNoteLength = 200
+
+// normalizeTemplateChangeNote 校验并规范化模板版本说明。
+func normalizeTemplateChangeNote(note string) (string, error) {
+	note = strings.TrimSpace(note)
+	if err := validateTextLength(note, maxTemplateVersionNoteLength, "版本说明"); err != nil {
+		return "", err
+	}
+	return note, nil
 }
 
 // CreateFormInput 是创建表单实例的输入。
@@ -160,10 +173,14 @@ func (s *Service) CreateTemplate(ctx context.Context, in TemplateInput, actor *m
 		}
 		status = *in.Status
 	}
+	note, err := normalizeTemplateChangeNote(in.ChangeNote)
+	if err != nil {
+		return nil, err
+	}
 	actorID := actorIDPtr(actor)
 	t := &model.FormTemplate{
 		Name: name, Description: desc, Schema: schema, Status: status,
-		CreatedBy: actorID, UpdatedBy: actorID,
+		CreatedBy: actorID, UpdatedBy: actorID, ChangeNote: note,
 	}
 	if err := s.Store.CreateFormTemplate(ctx, t); err != nil {
 		return nil, err
@@ -192,6 +209,10 @@ func (s *Service) UpdateTemplate(ctx context.Context, id int64, in TemplateInput
 	if err := ValidateSchema(schema); err != nil {
 		return nil, err
 	}
+	note, err := normalizeTemplateChangeNote(in.ChangeNote)
+	if err != nil {
+		return nil, err
+	}
 	existing.Name, existing.Description, existing.Schema = name, desc, schema
 	if in.Status != nil {
 		if !validStatus(*in.Status) {
@@ -200,6 +221,7 @@ func (s *Service) UpdateTemplate(ctx context.Context, id int64, in TemplateInput
 		existing.Status = *in.Status
 	}
 	existing.UpdatedBy = actorIDPtr(actor)
+	existing.ChangeNote = note
 	if err := s.Store.UpdateFormTemplate(ctx, existing); err != nil {
 		return nil, err
 	}
@@ -216,9 +238,35 @@ func (s *Service) ListTemplates(ctx context.Context, filter store.FormTemplateFi
 	return s.Store.ListFormTemplates(ctx, filter)
 }
 
-// DeleteTemplate 删除未被引用的模板。
+// DeleteTemplate 删除未被引用的模板及其版本历史。
 func (s *Service) DeleteTemplate(ctx context.Context, id int64) error {
 	return s.Store.DeleteFormTemplate(ctx, id)
+}
+
+// ListTemplateVersions 返回模板历史版本摘要（倒序）。
+func (s *Service) ListTemplateVersions(ctx context.Context, templateID int64) ([]*model.FormTemplateVersionSummary, error) {
+	return s.Store.ListFormTemplateVersions(ctx, templateID)
+}
+
+// GetTemplateVersion 返回模板指定版本的完整快照。
+func (s *Service) GetTemplateVersion(ctx context.Context, templateID int64, version int) (*model.FormTemplateVersion, error) {
+	if version <= 0 {
+		return nil, model.ErrNotFound
+	}
+	return s.Store.GetFormTemplateVersion(ctx, templateID, version)
+}
+
+// RestoreTemplateVersion 将历史版本内容恢复为模板当前内容，并追加一个新版本记录。
+// 恢复不会影响已创建表单（表单保存独立的字段快照）。
+func (s *Service) RestoreTemplateVersion(ctx context.Context, templateID int64, version int, note string, actor *model.User) (*model.FormTemplate, error) {
+	if version <= 0 {
+		return nil, model.ErrNotFound
+	}
+	note, err := normalizeTemplateChangeNote(note)
+	if err != nil {
+		return nil, err
+	}
+	return s.Store.RestoreFormTemplateVersion(ctx, templateID, version, note, actorIDPtr(actor))
 }
 
 // CreateForm 创建表单实例；指定模板时深拷贝模板规则作为表单快照。

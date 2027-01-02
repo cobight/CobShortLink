@@ -123,16 +123,16 @@ func TestMigrationEmptyDatabase(t *testing.T) {
 			t.Fatalf("版本 %d 名称=%q，期望=%q", m.Version, versions[m.Version], m.Name)
 		}
 	}
-	if versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" {
-		t.Fatalf("008/009 迁移未记录: %v", versions)
+	if versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" || versions[10] != "010_form_template_versions.sql" {
+		t.Fatalf("008/009/010 迁移未记录: %v", versions)
 	}
-	for _, table := range []string{"form_templates", "forms", "form_submissions", "form_notifications", "form_notification_deliveries", "roles", "links", "media"} {
+	for _, table := range []string{"form_templates", "form_template_versions", "forms", "form_submissions", "form_notifications", "form_notification_deliveries", "roles", "links", "media"} {
 		if !tableExists(t, st.DB(), table) {
 			t.Fatalf("缺少表 %s", table)
 		}
 	}
 	var appliedAt int64
-	if err := st.DB().QueryRow(`SELECT applied_at FROM schema_migrations WHERE version = 9`).Scan(&appliedAt); err != nil || appliedAt <= 0 {
+	if err := st.DB().QueryRow(`SELECT applied_at FROM schema_migrations WHERE version = 10`).Scan(&appliedAt); err != nil || appliedAt <= 0 {
 		t.Fatalf("applied_at=%d err=%v", appliedAt, err)
 	}
 }
@@ -225,11 +225,11 @@ func TestMigrationUpgradesLegacyVersionTable(t *testing.T) {
 	if len(versions) != len(migrations) {
 		t.Fatalf("版本数=%d 期望=%d: %v", len(versions), len(migrations), versions)
 	}
-	if versions[1] != "001_rbac.sql" || versions[7] != "007_user_media.sql" || versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" {
+	if versions[1] != "001_rbac.sql" || versions[7] != "007_user_media.sql" || versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" || versions[10] != "010_form_template_versions.sql" {
 		t.Fatalf("版本记录不符合预期: %v", versions)
 	}
-	if !tableExists(t, st.DB(), "forms") || !tableExists(t, st.DB(), "form_notifications") {
-		t.Fatal("008/009 表单通知表未创建")
+	if !tableExists(t, st.DB(), "forms") || !tableExists(t, st.DB(), "form_notifications") || !tableExists(t, st.DB(), "form_template_versions") {
+		t.Fatal("008/009/010 表单相关表未创建")
 	}
 	ctx := context.Background()
 	admin, err := st.GetRoleByCode(ctx, "admin")
@@ -291,7 +291,7 @@ func TestMigrationBaselinesExistingSchemaWithoutVersionTable(t *testing.T) {
 	}
 	defer st.Close()
 	versions := queryVersions(t, st.DB())
-	if len(versions) != 9 || versions[1] != "001_rbac.sql" || versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" {
+	if len(versions) != 10 || versions[1] != "001_rbac.sql" || versions[8] != "008_forms.sql" || versions[9] != "009_form_notifications.sql" || versions[10] != "010_form_template_versions.sql" {
 		t.Fatalf("版本记录不完整: %v", versions)
 	}
 	var host string
@@ -349,6 +349,103 @@ func TestMigrationFailureRollsBackAndDoesNotRecordVersion(t *testing.T) {
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(1) FROM t_one WHERE id = 101`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("已完成版本不应重复执行并破坏数据: n=%d err=%v", n, err)
+	}
+}
+
+// TestMigrationBackfillsFormTemplateVersionsFromV9 验证从 009 升级到 010 时：
+// form_templates 增加 version=1，既有模板自动回填完整 v1 快照，重复打开幂等。
+func TestMigrationBackfillsFormTemplateVersionsFromV9(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "upgrade-v9.db")
+	raw := openRawDB(t, path)
+	all, err := loadMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	prefix := make([]migration, 0, 9)
+	for _, m := range all {
+		if m.Version <= 9 {
+			prefix = append(prefix, m)
+		}
+	}
+	if len(prefix) != 9 {
+		t.Fatalf("1~9 迁移数量=%d", len(prefix))
+	}
+	st := &Store{db: raw}
+	if err := st.applyMigrations(context.Background(), prefix); err != nil {
+		t.Fatalf("应用 1~9 迁移失败: %v", err)
+	}
+	if _, err := raw.Exec(`INSERT INTO roles(code, name, permissions, is_system, created_at, updated_at)
+		VALUES('admin', '管理员', '[]', 1, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO users(username, password_hash, display_name, role_id, status, created_at, updated_at)
+		VALUES('saver', 'x', '保存人', 1, 1, 1, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	fieldsJSON := `{"version":1,"rules":[{"type":"input","field":"name","title":"姓名"}],"settings":{"theme":"sakura","submitText":"提交"}}`
+	res, err := raw.Exec(`INSERT INTO form_templates
+		(name, description, fields_json, status, created_by, updated_by, created_at, updated_at)
+		VALUES('旧模板', '旧描述', ?, 1, 1, 1, 1700000000, 1700000100)`, fieldsJSON)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tplID, _ := res.LastInsertId()
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	opened, err := Open(path)
+	if err != nil {
+		t.Fatalf("升级到 010 失败: %v", err)
+	}
+	versions := queryVersions(t, opened.DB())
+	if versions[10] != "010_form_template_versions.sql" {
+		t.Fatalf("010 迁移未记录: %v", versions)
+	}
+	var tplVersion int
+	if err := opened.DB().QueryRow(`SELECT version FROM form_templates WHERE id = ?`, tplID).Scan(&tplVersion); err != nil || tplVersion != 1 {
+		t.Fatalf("旧模板 version=%d err=%v", tplVersion, err)
+	}
+	var name, desc, storedFields, storedSettings, note string
+	var status int
+	var createdBy sql.NullInt64
+	var createdAt int64
+	if err := opened.DB().QueryRow(`SELECT name, description, fields_json, settings_json, status, change_note, created_by, created_at
+		FROM form_template_versions WHERE template_id = ? AND version = 1`, tplID).Scan(
+		&name, &desc, &storedFields, &storedSettings, &status, &note, &createdBy, &createdAt); err != nil {
+		t.Fatalf("读取回填快照失败: %v", err)
+	}
+	if name != "旧模板" || desc != "旧描述" || status != 1 || note != "初始版本" ||
+		!createdBy.Valid || createdBy.Int64 != 1 || createdAt != 1700000000 {
+		t.Fatalf("回填快照字段异常: name=%q desc=%q status=%d note=%q createdBy=%v createdAt=%d",
+			name, desc, status, note, createdBy, createdAt)
+	}
+	if !strings.Contains(storedSettings, `"theme":"sakura"`) || !strings.Contains(storedFields, `"field":"name"`) {
+		t.Fatalf("回填快照内容异常: fields=%s settings=%s", storedFields, storedSettings)
+	}
+	got, err := opened.GetFormTemplateVersion(context.Background(), tplID, 1)
+	if err != nil {
+		t.Fatalf("读取 v1 快照失败: %v", err)
+	}
+	if got.CreatedByName != "保存人" || got.Schema.Version != 1 || len(got.Schema.Rules) != 1 ||
+		got.Schema.Settings["theme"] != "sakura" {
+		t.Fatalf("v1 快照明细异常: %+v", got)
+	}
+	if err := opened.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	var snapshotCount int
+	if err := reopened.DB().QueryRow(`SELECT COUNT(1) FROM form_template_versions WHERE template_id = ?`, tplID).Scan(&snapshotCount); err != nil || snapshotCount != 1 {
+		t.Fatalf("重复打开后快照数量=%d err=%v", snapshotCount, err)
+	}
+	if got, err := reopened.GetFormTemplate(context.Background(), tplID); err != nil || got.Version != 1 {
+		t.Fatalf("重复打开后模板状态异常: %+v err=%v", got, err)
 	}
 }
 

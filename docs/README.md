@@ -49,9 +49,9 @@
 
 | 路由 | 页面 | 所需权限 |
 | --- | --- | --- |
-| `/forms/templates` | 表单模板列表（查看弹框默认手机预览、可切换规则 JSON 并复制；删除确认、进入设计、从启用模板创建表单） | `form:template:read`；新建/设计/删除需 `form:template:write`；从模板创建表单需 `form:write` |
+| `/forms/templates` | 表单模板列表（查看弹框含手机预览、规则 JSON、历史版本时间线与历史快照预览/恢复；删除确认、进入设计、从启用模板创建表单） | `form:template:read`；新建/设计/删除/恢复历史版本需 `form:template:write`；从模板创建表单需 `form:write` |
 | `/forms/templates/new` | 新建表单模板 | `form:template:write` |
-| `/forms/templates/:id/design` | 表单模板设计器（懒加载） | `form:template:write` |
+| `/forms/templates/:id/design` | 表单模板设计器（懒加载，显示当前版本并支持保存时填写版本说明） | `form:template:write` |
 | `/forms` | 表单管理列表（新建/编辑/启停/密码/二维码与链接/删除） | `form:read`；写操作需 `form:write`；生成短链需额外 `link:write`（域名下拉需 `domain:read`）；提交记录入口需 `form:submission:read` |
 | `/forms/:id/submissions` | 表单提交记录（按提交 schema 动态列/详情、定位坐标/精度与降级状态、企微通知状态与重试、导出 XLSX） | `form:submission:read`；删除记录需 `form:submission:delete`；通知配置/重试需 `form:write` |
 | `/form/:publicId` | 公开移动端填表页（结果/修改为同页状态，刷新凭 localStorage editToken 恢复） | 无需登录、不加载管理端布局；路径不带 `adminPath` 前缀 |
@@ -86,13 +86,14 @@
 
 **表单（P1A + P1B 后端 + P2 管理端页面 + P3 公开移动端填表页 + P4 短链/二维码与管理端交互 + P5 隐藏定位 + 移动端设计器与表单主题 + 企微通知与 XLSX 导出）**
 
-- ✅ 表单模板/表单/提交记录表与 008 迁移（fields_json 存 form-create 规则包装 JSON）；009 迁移新增表单企业微信通知配置表与唯一提交发送记录表（ON DELETE CASCADE）
+- ✅ 表单模板/表单/提交记录表与 008 迁移（fields_json 存 form-create 规则包装 JSON）；009 迁移新增表单企业微信通知配置表与唯一提交发送记录表（ON DELETE CASCADE）；010 迁移为模板增加当前 `version` 并新增 `form_template_versions` 版本快照表（唯一 `(template_id, version)`、删除模板级联清理、旧模板自动回填 v1 快照）
 - ✅ 整数版本迁移表与启动时按版本差顺序执行；旧库迁移表升级/无版本表基线化/失败回滚
 - ✅ 表单权限注册与内置角色补齐；form-create 规则白名单校验、提交数据与隐藏定位校验（`precision` 0-10 默认 6、`allowManual` 布尔默认 true；定位字段非必填）；`settings.theme` 只接受 `^[a-z][a-z0-9_-]{0,31}$`，模板创建表单时完整复制 settings 快照
 - ✅ 表单模板/表单/提交 store CRUD、分页、模板快照、密码设置/清除、编辑凭证与领域服务
 - ✅ 管理端表单/模板/提交 API 与密码接口；公开表单读取、密码校验 Cookie、提交与 edit token 查询/修改 API
 - ✅ 公开接口显式 `a.public(...)` 包装、CSRF/同源校验、IP+表单限流、请求体限制与 no-store
-- ✅ 管理端「表单」菜单与路由：模板列表、懒加载移动端表单设计器（375px 手机外形壳、左侧组件拖拽/点击添加、手机壳内选中高亮与拖拽排序、工具栏与快捷键复制/删除/上移/下移、右侧属性面板、隐藏定位配置、大手机框完整预览、未保存离开提示、旧模板规则与设置兼容）、表单管理列表、提交记录页
+- ✅ 模板版本历史：创建写 v1 快照，PATCH 仅实质内容变化时递增版本并记录版本说明（`changeNote`，≤200 字符）与操作人，无变化不建版本（`changed=false`）；版本列表/详情只读接口按 `form:template:read`，恢复接口按 `form:template:write` 且总是追加新版本（默认说明“恢复自 vN”，可传自定义 `note`），旧历史全部保留且不影响已创建表单；模板查看弹框提供「历史版本」时间线、历史快照手机预览/规则 JSON 预览与顶部“正在预览历史版本”提示及回到当前版本，设计器显示“当前 vN”并在保存按钮附近提供选填「版本说明」输入
+- ✅ 管理端「表单」菜单与路由：模板列表、懒加载移动端表单设计器（375px 手机外形壳、左侧组件拖拽/点击添加、手机壳内选中高亮与拖拽排序、工具栏与快捷键复制/删除/上移/下移、右侧属性面板、隐藏定位配置、大手机框完整预览、未保存离开提示、旧模板规则与设置兼容、当前版本显示与版本说明输入）、表单管理列表、提交记录页
 - ✅ 表单主题：6 套（默认蓝、樱花粉、暗黑、简约白、薄荷绿、暖橙）保存到 `settings.theme`；设计器手机壳/预览与公开页（背景、卡片、输入框、标签、按钮、选项选中态、密码页、结果页/修改页、定位与手动输入、弹窗/toast）统一应用，管理后台其他页面不受影响；公开页密码未解锁时仅返回非敏感 `theme`，旧模板缺省回退默认蓝
 - ✅ 公开移动端填表页 `/form/{publicId}`：独立懒加载入口（Vant 4 + `@form-create/vant`，不加载 Element Plus/设计器/后台代码）、密码保护、前后端字段校验、提交结果汇总、修改与 localStorage editToken 刷新恢复、404/410/403/429 提示、settings 文案与表单主题
 - ✅ 隐藏定位采集（P5）：设计器可配置字段标题/说明/经纬度小数位/失败时是否允许手动填写（默认关闭）；公开页在 HTTPS/localhost 安全上下文按用户交互或提交触发 `navigator.geolocation.getCurrentPosition`（9 秒超时、60 秒 maximumAge、WGS84）；拒绝/超时/不可用/不支持/非安全上下文不阻塞提交，只记录 `denied/timeout/unavailable/unsupported` 降级对象（不编造坐标）；微信或定位失败时可按配置展示 Vant 数字输入手动填写经纬度（-90~90 / -180~180，按精度四舍五入，不填也可提交）；修改记录保留原定位、可重新采集或手动覆盖；结果汇总/后台列表详情显示经纬度与 ±精度米或降级状态

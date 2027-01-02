@@ -18,17 +18,48 @@ type FormSchema struct {
 }
 
 // FormTemplate 是可复用的表单模板。Schema 对应数据库 fields_json 列。
+// Version 是模板内容版本号，每次实质内容变更递增并写入 form_template_versions。
+// ChangeNote 仅用于传入本次保存的版本说明，不直接出现在模板 JSON 响应中。
 type FormTemplate struct {
 	ID          int64      `json:"id"`
 	Name        string     `json:"name"`
 	Description string     `json:"description"`
 	Schema      FormSchema `json:"schema"`
 	Status      int        `json:"status"`
+	Version     int        `json:"version"`
 	FormCount   int64      `json:"formCount,omitempty"`
 	CreatedBy   *int64     `json:"createdBy,omitempty"`
 	UpdatedBy   *int64     `json:"updatedBy,omitempty"`
 	CreatedAt   int64      `json:"createdAt"`
 	UpdatedAt   int64      `json:"updatedAt"`
+	ChangeNote  string     `json:"-"`
+}
+
+// FormTemplateVersion 是模板历史版本的完整快照。
+// Schema 对应快照的 fields_json，包含完整 rules 与 settings。
+type FormTemplateVersion struct {
+	ID            int64      `json:"id"`
+	TemplateID    int64      `json:"templateId"`
+	Version       int        `json:"version"`
+	Name          string     `json:"name"`
+	Description   string     `json:"description"`
+	Schema        FormSchema `json:"schema"`
+	Status        int        `json:"status"`
+	ChangeNote    string     `json:"changeNote"`
+	CreatedBy     *int64     `json:"createdBy,omitempty"`
+	CreatedByName string     `json:"createdByName"`
+	CreatedAt     int64      `json:"createdAt"`
+}
+
+// FormTemplateVersionSummary 是模板版本历史列表项，不含完整规则内容。
+type FormTemplateVersionSummary struct {
+	Version       int    `json:"version"`
+	ChangeNote    string `json:"changeNote"`
+	CreatedBy     *int64 `json:"createdBy,omitempty"`
+	CreatedByName string `json:"createdByName"`
+	CreatedAt     int64  `json:"createdAt"`
+	FieldCount    int    `json:"fieldCount"`
+	Current       bool   `json:"current"`
 }
 
 // Form 是表单实例。创建时保存模板字段快照，后续模板变更不影响已有表单。

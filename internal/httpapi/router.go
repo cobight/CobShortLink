@@ -124,6 +124,9 @@ func (a *API) Handler() http.Handler {
 	mux.Handle("GET /api/v1/form-templates/{id}", a.perm(auth.PermFormTemplateRead, a.getFormTemplate))
 	mux.Handle("PATCH /api/v1/form-templates/{id}", a.perm(auth.PermFormTemplateWrite, a.updateFormTemplate))
 	mux.Handle("DELETE /api/v1/form-templates/{id}", a.perm(auth.PermFormTemplateWrite, a.deleteFormTemplate))
+	mux.Handle("GET /api/v1/form-templates/{id}/versions", a.perm(auth.PermFormTemplateRead, a.listFormTemplateVersions))
+	mux.Handle("GET /api/v1/form-templates/{id}/versions/{version}", a.perm(auth.PermFormTemplateRead, a.getFormTemplateVersion))
+	mux.Handle("POST /api/v1/form-templates/{id}/versions/{version}/restore", a.perm(auth.PermFormTemplateWrite, a.restoreFormTemplateVersion))
 
 	// 表单。
 	mux.Handle("GET /api/v1/forms", a.perm(auth.PermFormRead, a.listForms))

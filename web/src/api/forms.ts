@@ -7,6 +7,8 @@ import type {
   FormSchema,
   FormSubmission,
   FormTemplate,
+  FormTemplateVersion,
+  FormTemplateVersionSummary,
   Paged,
 } from '@/types'
 
@@ -22,6 +24,22 @@ export interface FormTemplatePayload {
   description?: string
   schema?: FormSchema
   status?: number
+  changeNote?: string
+}
+
+export interface FormTemplateUpdateResult {
+  template: FormTemplate
+  changed?: boolean
+}
+
+export interface FormTemplateVersionDetailResult {
+  version: FormTemplateVersion
+}
+
+export interface FormTemplateVersionListResult {
+  items: FormTemplateVersionSummary[]
+  total: number
+  currentVersion: number
 }
 
 export interface FormQuery {
@@ -85,10 +103,24 @@ export const formApi = {
     return api.get<{ template: FormTemplate }>(`/api/v1/form-templates/${id}`)
   },
   updateTemplate(id: number, payload: FormTemplatePayload) {
-    return api.patch<{ template: FormTemplate }>(`/api/v1/form-templates/${id}`, payload)
+    return api.patch<FormTemplateUpdateResult>(`/api/v1/form-templates/${id}`, payload)
   },
   deleteTemplate(id: number) {
     return api.delete<{ ok: boolean }>(`/api/v1/form-templates/${id}`)
+  },
+  listTemplateVersions(id: number) {
+    return api.get<FormTemplateVersionListResult>(`/api/v1/form-templates/${id}/versions`)
+  },
+  getTemplateVersion(id: number, version: number) {
+    return api.get<FormTemplateVersionDetailResult>(
+      `/api/v1/form-templates/${id}/versions/${version}`,
+    )
+  },
+  restoreTemplateVersion(id: number, version: number, note = '') {
+    return api.post<{ template: FormTemplate }>(
+      `/api/v1/form-templates/${id}/versions/${version}/restore`,
+      note ? { note } : {},
+    )
   },
   listForms(query: FormQuery = {}) {
     return api.get<Paged<FormItem>>('/api/v1/forms', query as Record<string, unknown>)

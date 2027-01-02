@@ -56,6 +56,17 @@ func encodeFormSchema(s model.FormSchema) string {
 	return string(b)
 }
 
+func encodeFormSettings(s model.FormSchema) string {
+	if s.Settings == nil {
+		return "{}"
+	}
+	b, err := json.Marshal(s.Settings)
+	if err != nil {
+		return "{}"
+	}
+	return string(b)
+}
+
 func decodeFormSchema(raw string) (model.FormSchema, error) {
 	out := model.FormSchema{Version: 1, Rules: []map[string]any{}, Settings: map[string]any{}}
 	if strings.TrimSpace(raw) == "" {
@@ -121,7 +132,7 @@ func normalizePage(page, size int) (int, int) {
 	return page, size
 }
 
-const formTemplateCols = `t.id, t.name, t.description, t.fields_json, t.status,
+const formTemplateCols = `t.id, t.name, t.description, t.fields_json, t.status, t.version,
 	t.created_by, t.updated_by, t.created_at, t.updated_at,
 	(SELECT COUNT(1) FROM forms f WHERE f.template_id = t.id)`
 
@@ -129,9 +140,12 @@ func scanFormTemplate(sc rowScanner) (*model.FormTemplate, error) {
 	t := &model.FormTemplate{}
 	var fieldsRaw string
 	var createdBy, updatedBy sql.NullInt64
-	if err := sc.Scan(&t.ID, &t.Name, &t.Description, &fieldsRaw, &t.Status,
+	if err := sc.Scan(&t.ID, &t.Name, &t.Description, &fieldsRaw, &t.Status, &t.Version,
 		&createdBy, &updatedBy, &t.CreatedAt, &t.UpdatedAt, &t.FormCount); err != nil {
 		return nil, err
+	}
+	if t.Version <= 0 {
+		t.Version = 1
 	}
 	schema, err := decodeFormSchema(fieldsRaw)
 	if err != nil {
@@ -149,18 +163,42 @@ func scanFormTemplate(sc rowScanner) (*model.FormTemplate, error) {
 	return t, nil
 }
 
-// CreateFormTemplate 插入表单模板并回填 ID 与时间戳。
+// CreateFormTemplate 插入表单模板并在同一事务中写入 v1 版本快照，回填 ID 与时间戳。
 func (s *Store) CreateFormTemplate(ctx context.Context, t *model.FormTemplate) error {
 	ts := now()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO form_templates
-		(name, description, fields_json, status, created_by, updated_by, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		t.Name, t.Description, encodeFormSchema(t.Schema), t.Status,
+	fieldsJSON := encodeFormSchema(t.Schema)
+	settingsJSON := encodeFormSettings(t.Schema)
+	note := strings.TrimSpace(t.ChangeNote)
+	if note == "" {
+		note = "初始版本"
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO form_templates
+		(name, description, fields_json, status, version, created_by, updated_by, created_at, updated_at)
+		VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)`,
+		t.Name, t.Description, fieldsJSON, t.Status,
 		nullableID(t.CreatedBy), nullableID(t.UpdatedBy), ts, ts)
 	if err != nil {
+		_ = tx.Rollback()
 		return translate(err)
 	}
-	t.ID, _ = res.LastInsertId()
+	id, _ := res.LastInsertId()
+	if _, err := tx.ExecContext(ctx, `INSERT INTO form_template_versions
+		(template_id, version, name, description, fields_json, settings_json, status, change_note, created_by, created_at)
+		VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, t.Name, t.Description, fieldsJSON, settingsJSON, t.Status,
+		note, nullableID(t.CreatedBy), ts); err != nil {
+		_ = tx.Rollback()
+		return translate(err)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	t.ID = id
+	t.Version = 1
 	t.CreatedAt, t.UpdatedAt = ts, ts
 	return nil
 }
@@ -175,24 +213,84 @@ func (s *Store) GetFormTemplate(ctx context.Context, id int64) (*model.FormTempl
 	return t, nil
 }
 
-// UpdateFormTemplate 更新模板内容，不修改创建人/创建时间。
+// UpdateFormTemplate 更新模板内容；仅在实质内容（名称/描述/规则/状态）变化时
+// 递增 version 并写入新的版本快照。无变化时不修改模板，也不生成新版本。
+// 保存人记录在 updated_by，版本快照的 created_by 使用本次保存人。
 func (s *Store) UpdateFormTemplate(ctx context.Context, t *model.FormTemplate) error {
 	ts := now()
-	res, err := s.db.ExecContext(ctx, `UPDATE form_templates
-		SET name = ?, description = ?, fields_json = ?, status = ?, updated_by = ?, updated_at = ?
-		WHERE id = ?`,
-		t.Name, t.Description, encodeFormSchema(t.Schema), t.Status, nullableID(t.UpdatedBy), ts, t.ID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return translate(err)
+		return err
+	}
+	rollback := func(err error) error {
+		_ = tx.Rollback()
+		return err
+	}
+	var curName, curDesc, curFields string
+	var curStatus, curVersion int
+	var curCreatedBy, curUpdatedBy sql.NullInt64
+	var curCreatedAt, curUpdatedAt int64
+	if err := tx.QueryRowContext(ctx, `SELECT name, description, fields_json, status, version,
+		created_by, updated_by, created_at, updated_at FROM form_templates WHERE id = ?`, t.ID).Scan(
+		&curName, &curDesc, &curFields, &curStatus, &curVersion,
+		&curCreatedBy, &curUpdatedBy, &curCreatedAt, &curUpdatedAt); err != nil {
+		return rollback(translate(err))
+	}
+	if curVersion <= 0 {
+		curVersion = 1
+	}
+	curSchema, err := decodeFormSchema(curFields)
+	if err != nil {
+		return rollback(err)
+	}
+	nextFields := encodeFormSchema(t.Schema)
+	changed := curName != t.Name || curDesc != t.Description ||
+		curStatus != t.Status || encodeFormSchema(curSchema) != nextFields
+	if !changed {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		t.Version = curVersion
+		t.CreatedAt = curCreatedAt
+		t.UpdatedAt = curUpdatedAt
+		if curCreatedBy.Valid {
+			v := curCreatedBy.Int64
+			t.CreatedBy = &v
+		}
+		if curUpdatedBy.Valid {
+			v := curUpdatedBy.Int64
+			t.UpdatedBy = &v
+		}
+		return nil
+	}
+	nextVersion := curVersion + 1
+	res, err := tx.ExecContext(ctx, `UPDATE form_templates
+		SET name = ?, description = ?, fields_json = ?, status = ?, version = ?, updated_by = ?, updated_at = ?
+		WHERE id = ? AND version = ?`,
+		t.Name, t.Description, nextFields, t.Status, nextVersion,
+		nullableID(t.UpdatedBy), ts, t.ID, curVersion)
+	if err != nil {
+		return rollback(translate(err))
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return model.ErrNotFound
+		return rollback(model.NewError("conflict", "模板内容已被其他操作更新，请刷新后重试"))
 	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO form_template_versions
+		(template_id, version, name, description, fields_json, settings_json, status, change_note, created_by, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		t.ID, nextVersion, t.Name, t.Description, nextFields, encodeFormSettings(t.Schema),
+		t.Status, strings.TrimSpace(t.ChangeNote), nullableID(t.UpdatedBy), ts); err != nil {
+		return rollback(translate(err))
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	t.Version = nextVersion
 	t.UpdatedAt = ts
 	return nil
 }
 
-// DeleteFormTemplate 删除未被表单引用的模板。
+// DeleteFormTemplate 删除未被表单引用的模板，并清理其版本历史。
 func (s *Store) DeleteFormTemplate(ctx context.Context, id int64) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -207,6 +305,10 @@ func (s *Store) DeleteFormTemplate(ctx context.Context, id int64) error {
 		_ = tx.Rollback()
 		return model.NewError("in_use", "表单模板仍被表单引用，无法删除")
 	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM form_template_versions WHERE template_id = ?`, id); err != nil {
+		_ = tx.Rollback()
+		return translate(err)
+	}
 	res, err := tx.ExecContext(ctx, `DELETE FROM form_templates WHERE id = ?`, id)
 	if err != nil {
 		_ = tx.Rollback()
@@ -217,6 +319,136 @@ func (s *Store) DeleteFormTemplate(ctx context.Context, id int64) error {
 		return model.ErrNotFound
 	}
 	return tx.Commit()
+}
+
+// ListFormTemplateVersions 按版本号倒序返回模板的历史版本摘要；
+// current 标记与 form_templates.version 一致的当前版本。
+func (s *Store) ListFormTemplateVersions(ctx context.Context, templateID int64) ([]*model.FormTemplateVersionSummary, error) {
+	var currentVersion int
+	if err := s.db.QueryRowContext(ctx, `SELECT version FROM form_templates WHERE id = ?`, templateID).Scan(&currentVersion); err != nil {
+		return nil, translate(err)
+	}
+	if currentVersion <= 0 {
+		currentVersion = 1
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT v.version, v.change_note, v.created_by, v.created_at, v.fields_json,
+		COALESCE(NULLIF(TRIM(u.display_name), ''), u.username, '')
+		FROM form_template_versions v
+		LEFT JOIN users u ON u.id = v.created_by
+		WHERE v.template_id = ?
+		ORDER BY v.version DESC`, templateID)
+	if err != nil {
+		return nil, translate(err)
+	}
+	defer rows.Close()
+	out := []*model.FormTemplateVersionSummary{}
+	for rows.Next() {
+		item := &model.FormTemplateVersionSummary{}
+		var createdBy sql.NullInt64
+		var fieldsRaw string
+		if err := rows.Scan(&item.Version, &item.ChangeNote, &createdBy, &item.CreatedAt, &fieldsRaw, &item.CreatedByName); err != nil {
+			return nil, err
+		}
+		if createdBy.Valid {
+			v := createdBy.Int64
+			item.CreatedBy = &v
+		}
+		if schema, err := decodeFormSchema(fieldsRaw); err == nil {
+			item.FieldCount = len(schema.Rules)
+		}
+		item.Current = item.Version == currentVersion
+		out = append(out, item)
+	}
+	return out, rows.Err()
+}
+
+// GetFormTemplateVersion 返回指定版本的完整快照。
+func (s *Store) GetFormTemplateVersion(ctx context.Context, templateID int64, version int) (*model.FormTemplateVersion, error) {
+	v := &model.FormTemplateVersion{}
+	var fieldsRaw string
+	var createdBy sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT v.id, v.template_id, v.version, v.name, v.description,
+		v.fields_json, v.status, v.change_note, v.created_by, v.created_at,
+		COALESCE(NULLIF(TRIM(u.display_name), ''), u.username, '')
+		FROM form_template_versions v
+		LEFT JOIN users u ON u.id = v.created_by
+		WHERE v.template_id = ? AND v.version = ?`, templateID, version).Scan(
+		&v.ID, &v.TemplateID, &v.Version, &v.Name, &v.Description,
+		&fieldsRaw, &v.Status, &v.ChangeNote, &createdBy, &v.CreatedAt, &v.CreatedByName)
+	if err != nil {
+		return nil, translate(err)
+	}
+	schema, err := decodeFormSchema(fieldsRaw)
+	if err != nil {
+		return nil, err
+	}
+	v.Schema = schema
+	if createdBy.Valid {
+		id := createdBy.Int64
+		v.CreatedBy = &id
+	}
+	return v, nil
+}
+
+// RestoreFormTemplateVersion 将历史版本内容写回模板，并追加一个新版本快照。
+// 即使恢复内容与当前内容一致也会生成新版本，以保留恢复操作审计记录；
+// 旧版本历史全部保留。
+func (s *Store) RestoreFormTemplateVersion(ctx context.Context, templateID int64, targetVersion int, changeNote string, actorID *int64) (*model.FormTemplate, error) {
+	ts := now()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	rollback := func(err error) error {
+		_ = tx.Rollback()
+		return err
+	}
+	var curVersion int
+	if err := tx.QueryRowContext(ctx, `SELECT version FROM form_templates WHERE id = ?`, templateID).Scan(&curVersion); err != nil {
+		return nil, rollback(translate(err))
+	}
+	if curVersion <= 0 {
+		curVersion = 1
+	}
+	var name, description, fieldsJSON string
+	var status int
+	if err := tx.QueryRowContext(ctx, `SELECT name, description, fields_json, status
+		FROM form_template_versions WHERE template_id = ? AND version = ?`, templateID, targetVersion).Scan(
+		&name, &description, &fieldsJSON, &status); err != nil {
+		return nil, rollback(translate(err))
+	}
+	schema, err := decodeFormSchema(fieldsJSON)
+	if err != nil {
+		return nil, rollback(err)
+	}
+	fieldsJSON = encodeFormSchema(schema)
+	settingsJSON := encodeFormSettings(schema)
+	nextVersion := curVersion + 1
+	res, err := tx.ExecContext(ctx, `UPDATE form_templates
+		SET name = ?, description = ?, fields_json = ?, status = ?, version = ?, updated_by = ?, updated_at = ?
+		WHERE id = ? AND version = ?`,
+		name, description, fieldsJSON, status, nextVersion, nullableID(actorID), ts, templateID, curVersion)
+	if err != nil {
+		return nil, rollback(translate(err))
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil, rollback(model.NewError("conflict", "模板内容已被其他操作更新，请刷新后重试"))
+	}
+	note := strings.TrimSpace(changeNote)
+	if note == "" {
+		note = fmt.Sprintf("恢复自 v%d", targetVersion)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO form_template_versions
+		(template_id, version, name, description, fields_json, settings_json, status, change_note, created_by, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		templateID, nextVersion, name, description, fieldsJSON, settingsJSON, status,
+		note, nullableID(actorID), ts); err != nil {
+		return nil, rollback(translate(err))
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetFormTemplate(ctx, templateID)
 }
 
 // ListFormTemplates 分页查询表单模板。

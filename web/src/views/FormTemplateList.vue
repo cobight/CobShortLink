@@ -5,7 +5,11 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { ApiError } from '@/api'
 import { formApi } from '@/api/forms'
 import FormTemplatePreview from '@/components/FormTemplatePreview.vue'
-import type { FormTemplate } from '@/types'
+import type {
+  FormTemplate,
+  FormTemplateVersion,
+  FormTemplateVersionSummary,
+} from '@/types'
 import { useAuthStore } from '@/stores/auth'
 import { getFormTheme } from '@/utils/formThemes'
 import { errorText, formatUnixTime } from '@/utils/format'
@@ -27,14 +31,29 @@ const detailOpen = ref(false)
 const detailLoading = ref(false)
 const detail = ref<FormTemplate | null>(null)
 const detailError = ref('')
-const detailTab = ref<'preview' | 'json'>('preview')
+const detailTab = ref<'preview' | 'json' | 'history'>('preview')
 const copied = ref(false)
 let copyTimer: number | undefined
 
-const detailSchemaJson = computed(() => {
-  const schema = detail.value?.schema ?? { version: 1, rules: [], settings: {} }
-  return JSON.stringify(schema, null, 2)
+const versions = ref<FormTemplateVersionSummary[]>([])
+const versionsLoading = ref(false)
+const versionsError = ref('')
+const versionPreview = ref<FormTemplateVersion | null>(null)
+const previewLoadingVersion = ref<number | null>(null)
+const restoringVersion = ref<number | null>(null)
+
+// activePreview 返回当前用于手机预览/JSON 展示的快照：预览历史版本时取历史快照，否则取当前模板。
+const activePreview = computed(() => versionPreview.value ?? detail.value)
+const activeSchema = computed(
+  () => activePreview.value?.schema ?? { version: 1, rules: [], settings: {} },
+)
+const previewKey = computed(() => {
+  if (versionPreview.value) {
+    return `history-${versionPreview.value.templateId}-${versionPreview.value.version}`
+  }
+  return `${detail.value?.id ?? 0}-${detail.value?.updatedAt ?? 0}`
 })
+const detailSchemaJson = computed(() => JSON.stringify(activeSchema.value, null, 2))
 
 async function load() {
   loading.value = true
@@ -82,6 +101,22 @@ function createFromTemplate(tpl: FormTemplate) {
   router.push({ path: '/forms', query: { createTemplateId: String(tpl.id) } })
 }
 
+async function loadVersions(templateId: number) {
+  versionsLoading.value = true
+  versionsError.value = ''
+  try {
+    const res = await formApi.listTemplateVersions(templateId)
+    if (detail.value?.id === templateId) {
+      versions.value = res.items
+    }
+  } catch (e) {
+    versions.value = []
+    versionsError.value = errorText(e, '加载版本历史失败')
+  } finally {
+    versionsLoading.value = false
+  }
+}
+
 async function openDetail(tpl: FormTemplate) {
   detailOpen.value = true
   detailLoading.value = true
@@ -89,13 +124,74 @@ async function openDetail(tpl: FormTemplate) {
   detailTab.value = 'preview'
   copied.value = false
   detail.value = tpl
+  versions.value = []
+  versionsError.value = ''
+  versionPreview.value = null
+  previewLoadingVersion.value = null
+  restoringVersion.value = null
+  const templateId = tpl.id
+  void loadVersions(templateId)
   try {
-    const res = await formApi.getTemplate(tpl.id)
-    detail.value = res.template
+    const res = await formApi.getTemplate(templateId)
+    if (detail.value?.id === templateId) {
+      detail.value = res.template
+    }
   } catch (e) {
     detailError.value = errorText(e, '读取模板详情失败')
   } finally {
     detailLoading.value = false
+  }
+}
+
+async function previewVersion(item: FormTemplateVersionSummary) {
+  if (!detail.value || previewLoadingVersion.value !== null) return
+  if (item.current) {
+    versionPreview.value = null
+    detailTab.value = 'preview'
+    return
+  }
+  const templateId = detail.value.id
+  previewLoadingVersion.value = item.version
+  try {
+    const res = await formApi.getTemplateVersion(templateId, item.version)
+    if (detail.value?.id !== templateId) return
+    versionPreview.value = res.version
+    detailTab.value = 'preview'
+  } catch (e) {
+    ElMessage.error(errorText(e, '加载历史版本失败'))
+  } finally {
+    previewLoadingVersion.value = null
+  }
+}
+
+function backToCurrentVersion() {
+  versionPreview.value = null
+}
+
+async function restoreVersion(item: FormTemplateVersionSummary) {
+  if (!detail.value || restoringVersion.value !== null) return
+  const templateId = detail.value.id
+  try {
+    await ElMessageBox.confirm(
+      `确定将模板恢复到 v${item.version} 吗？恢复会生成一个新版本并保留全部历史版本，已创建的表单不受影响。`,
+      `恢复到 v${item.version}`,
+      { type: 'warning', confirmButtonText: '恢复到此版本', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  restoringVersion.value = item.version
+  try {
+    const res = await formApi.restoreTemplateVersion(templateId, item.version)
+    if (detail.value?.id !== templateId) return
+    detail.value = res.template
+    versionPreview.value = null
+    ElMessage.success(`已恢复到 v${item.version}，当前版本为 v${res.template.version}`)
+    await Promise.all([loadVersions(templateId), load()])
+  } catch (e) {
+    ElMessage.error(errorText(e, '恢复历史版本失败'))
+  } finally {
+    restoringVersion.value = null
   }
 }
 
@@ -214,6 +310,11 @@ onBeforeUnmount(() => {
             <span class="muted">{{ row.description || '—' }}</span>
           </template>
         </el-table-column>
+        <el-table-column label="版本" width="80" align="center">
+          <template #default="{ row }">
+            <el-tag size="small" type="info" effect="plain">v{{ row.version || 1 }}</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="字段数" width="90" align="center">
           <template #default="{ row }">{{ fieldCount(row) }}</template>
         </el-table-column>
@@ -308,8 +409,8 @@ onBeforeUnmount(() => {
             <el-descriptions-item label="状态">
               {{ detail.status === 1 ? '启用' : '停用' }}
             </el-descriptions-item>
-            <el-descriptions-item label="版本">
-              v{{ detail.schema?.version ?? 1 }}
+            <el-descriptions-item label="当前版本">
+              v{{ detail.version || 1 }}
             </el-descriptions-item>
             <el-descriptions-item label="主题">
               {{ getFormTheme(detail.schema?.settings?.theme).name }}
@@ -323,16 +424,43 @@ onBeforeUnmount(() => {
             </el-descriptions-item>
           </el-descriptions>
 
+          <div
+            v-if="versionPreview"
+            class="history-preview-banner"
+            role="status"
+            data-testid="history-preview-banner"
+          >
+            <el-icon class="history-preview-icon"><WarningFilled /></el-icon>
+            <div class="history-preview-copy">
+              <strong>正在预览历史版本 v{{ versionPreview.version }}</strong>
+              <span class="muted">
+                保存于 {{ formatUnixTime(versionPreview.createdAt) }}
+                <template v-if="versionPreview.createdByName">
+                  · {{ versionPreview.createdByName }}
+                </template>
+              </span>
+            </div>
+            <el-button
+              size="small"
+              type="primary"
+              plain
+              data-testid="back-to-current-version"
+              @click="backToCurrentVersion"
+            >
+              回到当前版本 v{{ detail.version || 1 }}
+            </el-button>
+          </div>
+
           <el-tabs v-model="detailTab" class="template-tabs">
             <el-tab-pane label="手机预览" name="preview">
               <div class="preview-pane">
                 <FormTemplatePreview
-                  :key="`${detail.id}-${detail.updatedAt}`"
-                  :rules="detail.schema?.rules ?? []"
-                  :settings="detail.schema?.settings ?? {}"
-                  :version="detail.schema?.version ?? 1"
-                  :name="detail.name"
-                  :description="detail.description"
+                  :key="previewKey"
+                  :rules="activeSchema.rules ?? []"
+                  :settings="activeSchema.settings ?? {}"
+                  :version="activeSchema.version ?? 1"
+                  :name="activePreview?.name ?? ''"
+                  :description="activePreview?.description ?? ''"
                 />
                 <p class="preview-tip">
                   预览使用与公开填表页相同的渲染器与主题，仅演示外观和校验交互，不会提交或修改真实数据。
@@ -342,7 +470,13 @@ onBeforeUnmount(() => {
             <el-tab-pane label="规则 JSON" name="json">
               <div class="json-pane">
                 <div class="json-toolbar">
-                  <span class="muted json-caption">模板 rules 与 settings（格式化展示）</span>
+                  <span class="muted json-caption">
+                    {{
+                      versionPreview
+                        ? `历史版本 v${versionPreview.version} 的 rules 与 settings（格式化展示）`
+                        : '模板 rules 与 settings（格式化展示）'
+                    }}
+                  </span>
                   <el-button
                     size="small"
                     type="primary"
@@ -355,6 +489,85 @@ onBeforeUnmount(() => {
                   </el-button>
                 </div>
                 <pre class="schema-preview" data-testid="template-schema-json">{{ detailSchemaJson }}</pre>
+              </div>
+            </el-tab-pane>
+            <el-tab-pane label="历史版本" name="history">
+              <div v-loading="versionsLoading" class="history-pane" data-testid="template-version-history">
+                <el-alert
+                  v-if="versionsError"
+                  :title="versionsError"
+                  type="error"
+                  :closable="false"
+                  show-icon
+                />
+                <div v-else-if="!versions.length && !versionsLoading" class="history-empty muted">
+                  暂无历史版本
+                </div>
+                <el-timeline v-else class="version-timeline">
+                  <el-timeline-item
+                    v-for="item in versions"
+                    :key="item.version"
+                    :timestamp="formatUnixTime(item.createdAt)"
+                    placement="top"
+                    :type="item.current ? 'primary' : undefined"
+                    :hollow="!item.current"
+                  >
+                    <div
+                      class="version-item"
+                      :class="{ current: item.current }"
+                      :data-testid="`version-item-${item.version}`"
+                    >
+                      <div class="version-head">
+                        <div class="version-title">
+                          <span class="version-number">v{{ item.version }}</span>
+                          <el-tag
+                            v-if="item.current"
+                            size="small"
+                            type="success"
+                            effect="light"
+                          >
+                            当前版本
+                          </el-tag>
+                        </div>
+                        <div class="version-actions">
+                          <el-button
+                            size="small"
+                            text
+                            type="primary"
+                            :loading="previewLoadingVersion === item.version"
+                            :disabled="
+                              previewLoadingVersion !== null &&
+                              previewLoadingVersion !== item.version
+                            "
+                            :data-testid="`version-preview-${item.version}`"
+                            @click="previewVersion(item)"
+                          >
+                            预览
+                          </el-button>
+                          <el-button
+                            v-if="canWrite && !item.current"
+                            size="small"
+                            text
+                            type="warning"
+                            :loading="restoringVersion === item.version"
+                            :disabled="restoringVersion !== null && restoringVersion !== item.version"
+                            :data-testid="`version-restore-${item.version}`"
+                            @click="restoreVersion(item)"
+                          >
+                            恢复到此版本
+                          </el-button>
+                        </div>
+                      </div>
+                      <div class="version-meta muted">
+                        <span>操作人：{{ item.createdByName || '系统' }}</span>
+                        <span>{{ item.fieldCount }} 个字段</span>
+                      </div>
+                      <div class="version-note">
+                        {{ item.changeNote || '未填写版本说明' }}
+                      </div>
+                    </div>
+                  </el-timeline-item>
+                </el-timeline>
               </div>
             </el-tab-pane>
           </el-tabs>
@@ -389,6 +602,41 @@ onBeforeUnmount(() => {
 
 .template-meta :deep(.el-descriptions__content) {
   word-break: break-word;
+}
+
+.history-preview-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #f3d19e;
+  background: #fdf6ec;
+  color: #8a5a00;
+  font-size: 13px;
+}
+
+.history-preview-icon {
+  flex-shrink: 0;
+  color: #e6a23c;
+  font-size: 16px;
+}
+
+.history-preview-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1;
+  min-width: 160px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.history-preview-copy strong {
+  color: #7a4d00;
+  font-size: 13px;
 }
 
 .template-tabs {
@@ -446,6 +694,88 @@ onBeforeUnmount(() => {
   font-size: 12px;
   line-height: 1.6;
   white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
+.history-pane {
+  min-height: 120px;
+  min-width: 0;
+}
+
+.history-empty {
+  padding: 32px 0;
+  text-align: center;
+  font-size: 13px;
+}
+
+.version-timeline {
+  padding: 4px 0 0 2px;
+  max-height: min(460px, 52vh);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.version-timeline :deep(.el-timeline-item__timestamp) {
+  margin-bottom: 6px;
+  font-size: 12px;
+}
+
+.version-item {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--hb-border);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.version-item.current {
+  border-color: #b3d8ff;
+  background: #f4f9ff;
+}
+
+.version-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.version-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.version-number {
+  font-size: 14px;
+  font-weight: 650;
+  color: var(--hb-text);
+}
+
+.version-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-wrap: wrap;
+}
+
+.version-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.version-note {
+  margin-top: 6px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--hb-text);
   word-break: break-word;
   overflow-wrap: anywhere;
 }

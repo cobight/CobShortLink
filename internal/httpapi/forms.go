@@ -17,6 +17,11 @@ type formTemplateRequest struct {
 	Description *string         `json:"description"`
 	Schema      json.RawMessage `json:"schema"`
 	Status      *int            `json:"status"`
+	ChangeNote  *string         `json:"changeNote"`
+}
+
+type formTemplateRestoreRequest struct {
+	Note string `json:"note"`
 }
 
 type formCreateRequest struct {
@@ -90,6 +95,9 @@ func (a *API) createFormTemplate(w http.ResponseWriter, r *http.Request) {
 	if req.Description != nil {
 		in.Description = *req.Description
 	}
+	if req.ChangeNote != nil {
+		in.ChangeNote = *req.ChangeNote
+	}
 	tpl, err := a.Forms.CreateTemplate(r.Context(), in, currentUser(r))
 	if err != nil {
 		writeError(w, err)
@@ -149,7 +157,81 @@ func (a *API) updateFormTemplate(w http.ResponseWriter, r *http.Request) {
 	if req.Status != nil {
 		in.Status = req.Status
 	}
+	if req.ChangeNote != nil {
+		in.ChangeNote = *req.ChangeNote
+	}
 	tpl, err := a.Forms.UpdateTemplate(r.Context(), id, in, currentUser(r))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	// changed 标明本次 PATCH 是否产生实质内容变化并生成新版本。
+	changed := tpl.Version != existing.Version
+	writeJSON(w, http.StatusOK, map[string]any{"template": tpl, "changed": changed})
+}
+
+// listFormTemplateVersions 返回模板历史版本摘要，按版本号倒序。
+func (a *API) listFormTemplateVersions(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	tpl, err := a.Forms.GetTemplate(r.Context(), id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	items, err := a.Forms.ListTemplateVersions(r.Context(), id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"items": items, "total": len(items), "currentVersion": tpl.Version,
+	})
+}
+
+// getFormTemplateVersion 返回模板指定版本的完整快照。
+func (a *API) getFormTemplateVersion(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	versionID, err := parseID(r, "version")
+	if err != nil {
+		writeError(w, badRequest("版本号不合法"))
+		return
+	}
+	version, err := a.Forms.GetTemplateVersion(r.Context(), id, int(versionID))
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"version": version})
+}
+
+// restoreFormTemplateVersion 恢复历史版本：写回模板内容并追加新版本记录，旧历史全部保留。
+func (a *API) restoreFormTemplateVersion(w http.ResponseWriter, r *http.Request) {
+	id, err := parseID(r, "id")
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	versionID, err := parseID(r, "version")
+	if err != nil {
+		writeError(w, badRequest("版本号不合法"))
+		return
+	}
+	var req formTemplateRestoreRequest
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := decodeJSON(r, &req); err != nil {
+			writeError(w, err)
+			return
+		}
+	}
+	tpl, err := a.Forms.RestoreTemplateVersion(r.Context(), id, int(versionID), req.Note, currentUser(r))
 	if err != nil {
 		writeError(w, err)
 		return

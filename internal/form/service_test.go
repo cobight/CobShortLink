@@ -395,3 +395,143 @@ func TestServiceSubmissionLifecycleAndSnapshot(t *testing.T) {
 		t.Fatal("超过单字段长度上限应失败")
 	}
 }
+
+func TestServiceTemplateVersionHistoryAndRestore(t *testing.T) {
+	ctx := context.Background()
+	svc, st, actor := newFormServiceForTest(t)
+	schema1 := simpleSchemaForTest()
+	tpl, err := svc.CreateTemplate(ctx, TemplateInput{
+		Name: "版本模板", Description: "初始描述", Schema: schema1, ChangeNote: " 初始创建 ",
+	}, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tpl.Version != 1 {
+		t.Fatalf("新模板 version=%d 期望 1", tpl.Version)
+	}
+	versions, err := svc.ListTemplateVersions(ctx, tpl.ID)
+	if err != nil || len(versions) != 1 {
+		t.Fatalf("初始版本列表异常: len=%d err=%v", len(versions), err)
+	}
+	if versions[0].Version != 1 || versions[0].ChangeNote != "初始创建" || !versions[0].Current ||
+		versions[0].CreatedBy == nil || *versions[0].CreatedBy != actor.ID ||
+		versions[0].CreatedByName != actor.DisplayName || versions[0].FieldCount != 2 {
+		t.Fatalf("v1 版本摘要异常: %+v", versions[0])
+	}
+	v1, err := svc.GetTemplateVersion(ctx, tpl.ID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v1.Name != "版本模板" || v1.Description != "初始描述" || len(v1.Schema.Rules) != 2 {
+		t.Fatalf("v1 快照内容异常: %+v", v1)
+	}
+
+	// 内容未变化（仅传不同版本说明）时不创建新版本，也不覆盖已有版本说明。
+	unchanged, err := svc.UpdateTemplate(ctx, tpl.ID, TemplateInput{
+		Name: "版本模板", Description: "初始描述", Schema: schema1, ChangeNote: "不应生效",
+	}, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unchanged.Version != 1 {
+		t.Fatalf("无变化更新不应递增版本: %+v", unchanged)
+	}
+	versions, _ = svc.ListTemplateVersions(ctx, tpl.ID)
+	if len(versions) != 1 || versions[0].ChangeNote != "初始创建" {
+		t.Fatalf("无变化时不应生成新版本: %+v", versions)
+	}
+
+	// 内容变化生成 v2 并记录版本说明与保存人。
+	schema2 := schema1
+	schema2.Rules = append(append([]map[string]any{}, schema1.Rules...),
+		map[string]any{"type": "input", "field": "email", "title": "邮箱"})
+	tpl, err = svc.UpdateTemplate(ctx, tpl.ID, TemplateInput{
+		Name: "版本模板", Description: "修改字段", Schema: schema2, ChangeNote: "增加邮箱字段",
+	}, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tpl.Version != 2 || len(tpl.Schema.Rules) != 3 {
+		t.Fatalf("内容变化后模板异常: %+v", tpl)
+	}
+	versions, _ = svc.ListTemplateVersions(ctx, tpl.ID)
+	if len(versions) != 2 || versions[0].Version != 2 || !versions[0].Current || versions[1].Current {
+		t.Fatalf("版本列表倒序/当前标记异常: %+v", versions)
+	}
+	if versions[0].ChangeNote != "增加邮箱字段" || versions[0].FieldCount != 3 {
+		t.Fatalf("v2 摘要异常: %+v", versions[0])
+	}
+	v2, err := svc.GetTemplateVersion(ctx, tpl.ID, 2)
+	if err != nil || len(v2.Schema.Rules) != 3 || v2.Description != "修改字段" || v2.ChangeNote != "增加邮箱字段" {
+		t.Fatalf("v2 快照异常: %+v err=%v", v2, err)
+	}
+
+	// 基于 v2 创建表单，随后恢复 v1 不应影响该表单快照。
+	form, err := svc.CreateForm(ctx, CreateFormInput{TemplateID: &tpl.ID, Status: intPtr(1)}, actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(form.Schema.Rules) != 3 {
+		t.Fatalf("表单创建快照异常: %+v", form.Schema)
+	}
+
+	restored, err := svc.RestoreTemplateVersion(ctx, tpl.ID, 1, "", actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.Version != 3 || restored.Description != "初始描述" || len(restored.Schema.Rules) != 2 {
+		t.Fatalf("恢复 v1 后模板异常: %+v", restored)
+	}
+	versions, _ = svc.ListTemplateVersions(ctx, tpl.ID)
+	if len(versions) != 3 || versions[0].Version != 3 || !versions[0].Current || versions[0].ChangeNote != "恢复自 v1" {
+		t.Fatalf("恢复后版本历史异常: %+v", versions)
+	}
+	v3, err := svc.GetTemplateVersion(ctx, tpl.ID, 3)
+	if err != nil || len(v3.Schema.Rules) != 2 || v3.Description != "初始描述" || v3.ChangeNote != "恢复自 v1" {
+		t.Fatalf("v3 恢复快照异常: %+v err=%v", v3, err)
+	}
+	if _, err := svc.GetTemplateVersion(ctx, tpl.ID, 2); err != nil {
+		t.Fatal("恢复后旧版本 v2 应保留")
+	}
+	reloaded, err := svc.GetForm(ctx, form.ID)
+	if err != nil || len(reloaded.Schema.Rules) != 3 || reloaded.TemplateName != "版本模板" {
+		t.Fatalf("恢复模板不应影响已创建表单快照: %+v err=%v", reloaded, err)
+	}
+
+	// 恢复内容与当前一致时仍生成新版本，并允许自定义说明。
+	restoredAgain, err := svc.RestoreTemplateVersion(ctx, tpl.ID, 1, "重复恢复校验", actor)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restoredAgain.Version != 4 {
+		t.Fatalf("重复恢复应生成新版本: %+v", restoredAgain)
+	}
+	v4, err := svc.GetTemplateVersion(ctx, tpl.ID, 4)
+	if err != nil || v4.ChangeNote != "重复恢复校验" {
+		t.Fatalf("自定义恢复说明异常: %+v err=%v", v4, err)
+	}
+
+	// 不存在版本、非法版本说明与删除模板清理历史。
+	if _, err := svc.RestoreTemplateVersion(ctx, tpl.ID, 99, "", actor); !model.Is(err, model.ErrNotFound) {
+		t.Fatalf("恢复不存在版本应返回 ErrNotFound: %v", err)
+	}
+	if _, err := svc.GetTemplateVersion(ctx, tpl.ID, 99); !model.Is(err, model.ErrNotFound) {
+		t.Fatalf("读取不存在版本应返回 ErrNotFound: %v", err)
+	}
+	longNote := strings.Repeat("长", 201)
+	if _, err := svc.UpdateTemplate(ctx, tpl.ID, TemplateInput{
+		Name: "版本模板", Description: "另一描述", Schema: schema1, ChangeNote: longNote,
+	}, actor); err == nil || model.ErrorCode(err) != "invalid_argument" {
+		t.Fatalf("超长版本说明应被拒绝: %v", err)
+	}
+	if err := svc.DeleteForm(ctx, form.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteTemplate(ctx, tpl.ID); err != nil {
+		t.Fatal(err)
+	}
+	var remaining int
+	if err := st.DB().QueryRow(`SELECT COUNT(1) FROM form_template_versions WHERE template_id = ?`, tpl.ID).Scan(&remaining); err != nil || remaining != 0 {
+		t.Fatalf("删除模板后历史未清理: remaining=%d err=%v", remaining, err)
+	}
+}
