@@ -156,12 +156,14 @@ cob-short-link/
 │   ├── admin/main.ts           # Element Plus / Pinia / 管理路由
 │   ├── public/{main.ts,PublicForm.vue,LocationPanel.vue,formEngine.ts,location.ts,public.css}
 │   ├── views/{Login,ForcePassword,Forbidden,LinkList,LinkDetail,OperationLog,MediaLibrary,DomainList,VisitLog,FormTemplateList,FormDesigner,FormList,FormSubmissionList,Settings,UserList,RoleList}.vue
-│   ├── components/{LinkFormDialog,FormCreateDialog,FormEditDialog,FormNotificationDialog,MediaPicker,ImageDropZone,CountrySelect,DomainSelect,ModeTag,StatCards,PermCheckbox,ServerStatusCard,UpdateNotice,MobileFormPreview,FormTemplatePreview}.vue
+│   ├── components/{LinkFormDialog,FormCreateDialog,FormEditDialog,FormNotificationDialog,MediaPicker,ImageDropZone,CountrySelect,DomainSelect,ModeTag,StatCards,PermCheckbox,ServerStatusCard,UpdateNotice,PhoneFrame,MobileFormPreview,FormTemplatePreview}.vue
+│   ├── components/form-designer/{DesignerHeader,FieldPalette,DesignerPhoneCanvas,DesignerFieldCard,DesignerFieldPreview,TemplateSettingsPanel,FieldPropertyPanel,HiddenLocationDialog,VersionConflictDialog,PreviewDialog}.vue  # 表单设计器子组件
+│   ├── composables/{useDesignerDocument,useDesignerSaveConflict,useDesignerFields,useFieldDragSort,useHiddenLocationConfig,useDesignerShortcuts,useUnsavedGuard}.ts  # 表单设计器组合式逻辑
 │   ├── layouts/AppLayout.vue
 │   ├── stores/{auth,server}.ts
 │   ├── router/index.ts            # meta.perm / meta.public + 守卫
 │   ├── api/{index,settings,forms,publicForms}.ts
-│   ├── utils/{apiCrypto,formSchema,formDesigner,formThemes,mobileRenderer,form,format,appVersion,appUpdate,chunkRecovery}.ts  # apiCrypto 仅对三个 settings 接口透明加解密
+│   ├── utils/{apiCrypto,formSchema,formDesigner,formDesignerHiddenLocation,formDesignerSchema,formThemes,templateConflict,mobileRenderer,form,format,appVersion,appUpdate,chunkRecovery}.ts  # apiCrypto 仅对三个 settings 接口透明加解密
 │   ├── styles/formThemes.css       # 6 套表单主题 --form-*/--van-* 变量
 │   ├── {App.vue,styles.css,types.ts,env.d.ts}
 │   └── ...

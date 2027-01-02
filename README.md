@@ -47,7 +47,7 @@
 | 地理 | `ip2region` 离线 IPv4 库 |
 | 图片 | `golang.org/x/image`（PNG/JPEG/GIF/WebP + 缩略图） |
 | 二维码 | `skip2/go-qrcode` |
-| 前端 | Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router 5；表单设计器使用自建移动端手机壳与属性面板（Vant H5 风格字段预览），完整预览与公开移动端填表页共用 `vant` + `@form-create/vant`（公开页独立懒加载），主题共用 `src/styles/formThemes.css` CSS 变量（依赖版本以 `web/package.json` 与 `web/package-lock.json` 为准） |
+| 前端 | Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router 5；表单设计器使用自建移动端手机壳与属性面板（Vant H5 风格字段预览），页面按 `components/form-designer` 子组件与 `composables` 组合式逻辑拆分、纯函数集中在 `utils/formDesigner*`，完整预览与公开移动端填表页共用 `vant` + `@form-create/vant`（公开页独立懒加载），主题共用 `src/styles/formThemes.css` CSS 变量（依赖版本以 `web/package.json` 与 `web/package-lock.json` 为准） |
 | 部署 | 多阶段 Dockerfile（Node 构建 → Go 编译 → Alpine 运行，具体版本见 `deploy/docker/Dockerfile`）、k3s/Docker |
 
 ## 快速开始

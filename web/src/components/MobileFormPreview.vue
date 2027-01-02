@@ -30,22 +30,15 @@ const settings = computed(() =>
     ? props.schema.settings
     : {},
 )
-const formRules = computed(() => {
-  const sch: FormSchema = {
-    version: props.schema?.version || 1,
-    rules: Array.isArray(props.schema?.rules) ? props.schema.rules : [],
-    settings: settings.value,
-  }
-  return buildVantRules(sch, settings.value, previewData.value).rules
-})
-const locationRules = computed(() => {
-  const sch: FormSchema = {
-    version: props.schema?.version || 1,
-    rules: Array.isArray(props.schema?.rules) ? props.schema.rules : [],
-    settings: settings.value,
-  }
-  return hiddenLocationRules(sch)
-})
+const normalizedSchema = computed<FormSchema>(() => ({
+  version: props.schema?.version || 1,
+  rules: Array.isArray(props.schema?.rules) ? props.schema.rules : [],
+  settings: settings.value,
+}))
+const formRules = computed(
+  () => buildVantRules(normalizedSchema.value, settings.value, previewData.value).rules,
+)
+const locationRules = computed(() => hiddenLocationRules(normalizedSchema.value))
 const summaryItems = computed(() => {
   const sch = props.schema
   if (!sch) return []
@@ -91,13 +84,8 @@ function validatePreviewSummary(schema: FormSchema, data: Record<string, any>) {
 async function previewSubmit() {
   previewMessage.value = ''
   previewError.value = ''
-  const sch: FormSchema = {
-    version: props.schema?.version || 1,
-    rules: Array.isArray(props.schema?.rules) ? props.schema.rules : [],
-    settings: settings.value,
-  }
   const raw = (formApi.value?.formData?.() || {}) as Record<string, any>
-  const validation = validateFormData(sch, settings.value, raw)
+  const validation = validateFormData(normalizedSchema.value, settings.value, raw)
   if (validation.firstError) {
     previewError.value = validation.firstError.message
     try {

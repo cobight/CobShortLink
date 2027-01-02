@@ -109,11 +109,6 @@ export interface NormalizeFormSchemaResult {
   warnings: string[]
 }
 
-export interface DesignerSchemaResult {
-  rules: Record<string, any>[]
-  hiddenLocationRules: FormSchemaRule[]
-}
-
 function isPlainObject(value: any): value is Record<string, any> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -492,101 +487,4 @@ export function normalizeFormSchema(
     schema: { version: FORM_SCHEMA_VERSION, rules, settings },
     warnings: Array.from(warnings),
   }
-}
-
-function toDesignerValidateItems(item: Record<string, any>): Record<string, any>[] {
-  const base: Record<string, any> = { adapter: true }
-  if (item.trigger !== undefined) base.trigger = item.trigger
-  if (typeof item.message === 'string') base.message = item.message
-  const out: Record<string, any>[] = []
-
-  const typeModes: Record<string, string> = {
-    email: 'email',
-    url: 'url',
-    number: 'number',
-    integer: 'integer',
-  }
-  if (typeof item.type === 'string') {
-    const mode = typeModes[item.type]
-    if (mode) {
-      out.push({ ...base, mode, [mode]: true })
-    } else if (item.type !== 'string') {
-      out.push(cloneValue(item))
-    }
-  }
-  if (item.min !== undefined) out.push({ ...base, mode: 'min', min: item.min })
-  if (item.max !== undefined) out.push({ ...base, mode: 'max', max: item.max })
-  if (item.len !== undefined) out.push({ ...base, mode: 'len', len: item.len })
-  if (typeof item.pattern === 'string' && item.pattern !== '') {
-    out.push({ ...base, mode: 'pattern', pattern: item.pattern })
-  }
-  if (typeof item.whitespace === 'boolean') out.push({ ...base, whitespace: item.whitespace })
-  if (Array.isArray(item.enum) && !out.length) out.push(cloneValue(item))
-  return out
-}
-
-// toDesignerRules 把后端 schema 转换为 FcDesigner 可编辑规则，并暂存不支持编辑的隐藏定位字段。
-export function toDesignerRules(schema?: FormSchema | null): DesignerSchemaResult {
-  const rules: Record<string, any>[] = []
-  const hiddenLocationRules: FormSchemaRule[] = []
-  const source = Array.isArray(schema?.rules) ? schema!.rules : []
-  for (const raw of source) {
-    if (!isPlainObject(raw)) continue
-    if (raw.type === 'hidden_location') {
-      hiddenLocationRules.push(cloneValue(raw) as FormSchemaRule)
-      continue
-    }
-    const rule: Record<string, any> = cloneValue(raw)
-    delete rule.name
-    delete rule.children
-    const type = rule.type
-    if (type === 'number' || type === 'input-number') {
-      rule.type = 'inputNumber'
-      rule._fc_drag_tag = 'inputNumber'
-    } else if (type === 'date-picker') {
-      rule.type = 'datePicker'
-    } else if (type === 'time-picker') {
-      rule.type = 'timePicker'
-    } else if (type === 'textarea') {
-      rule.type = 'input'
-      rule.props = { ...(isPlainObject(rule.props) ? rule.props : {}), type: 'textarea' }
-      rule._fc_drag_tag = 'textarea'
-    } else if (type === 'input' && isPlainObject(rule.props) && rule.props.type === 'textarea') {
-      rule._fc_drag_tag = 'textarea'
-    }
-    if (!Array.isArray(rule.options) && isPlainObject(rule.props) && Array.isArray(rule.props.options)) {
-      rule.options = cloneValue(rule.props.options)
-    }
-    const validate = Array.isArray(rule.validate) ? rule.validate : []
-    const designerValidate: Record<string, any>[] = []
-    let requiredValue: boolean | string = false
-    for (const item of validate) {
-      if (!isPlainObject(item)) continue
-      if (item.required === true) {
-        requiredValue = typeof item.message === 'string' && item.message ? item.message : true
-        const rest: Record<string, any> = cloneValue(item)
-        delete rest.required
-        delete rest.message
-        delete rest.trigger
-        if (
-          rest.type !== undefined ||
-          rest.min !== undefined ||
-          rest.max !== undefined ||
-          rest.len !== undefined ||
-          rest.pattern !== undefined ||
-          rest.whitespace !== undefined ||
-          rest.enum !== undefined
-        ) {
-          designerValidate.push(...toDesignerValidateItems(rest))
-        }
-        continue
-      }
-      designerValidate.push(...toDesignerValidateItems(item))
-    }
-    delete rule.validate
-    if (requiredValue !== false) rule.$required = requiredValue
-    if (designerValidate.length) rule.validate = designerValidate
-    rules.push(rule)
-  }
-  return { rules, hiddenLocationRules }
 }
