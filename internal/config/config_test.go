@@ -245,7 +245,17 @@ func TestRequiredStartupEnvValidation(t *testing.T) {
 		t.Fatalf("默认配置异常: adminPath=%q keyring=%v", loaded.AdminPath, loaded.Keyring)
 	}
 
-	// 全部缺失时应一次性汇总四项必填。
+	// 主密钥不再必填：缺失时允许通过 config.Load，由启动阶段自动生成并写入 config.json。
+	t.Setenv("COB_SHORT_LINK_MASTER_KEY", "")
+	noKey, err := Load([]string{"cob-short-link", "--config", missingConfig})
+	if err != nil {
+		t.Fatalf("缺失主密钥不应在配置加载阶段拒绝启动: %v", err)
+	}
+	if noKey.MasterKey != "" || noKey.Keyring != nil {
+		t.Fatalf("缺失主密钥时应等待启动阶段生成: masterKey=%q keyring=%v", noKey.MasterKey, noKey.Keyring)
+	}
+
+	// 初始超管用户名/密码与 adminPath 仍为必填，应一次性汇总三项。
 	t.Setenv("COB_SHORT_LINK_MASTER_KEY", "")
 	t.Setenv("COB_SHORT_LINK_INIT_ADMIN_USERNAME", "")
 	t.Setenv("COB_SHORT_LINK_INIT_ADMIN_PASSWORD", "")
@@ -256,12 +266,15 @@ func TestRequiredStartupEnvValidation(t *testing.T) {
 	}
 	msg := err.Error()
 	for _, want := range []string{
-		"COB_SHORT_LINK_MASTER_KEY", "COB_SHORT_LINK_INIT_ADMIN_USERNAME",
+		"COB_SHORT_LINK_INIT_ADMIN_USERNAME",
 		"COB_SHORT_LINK_INIT_ADMIN_PASSWORD", "COB_SHORT_LINK_ADMIN_PATH",
 	} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("错误信息应包含 %s: %s", want, msg)
 		}
+	}
+	if strings.Contains(msg, "缺少必填环境变量 COB_SHORT_LINK_MASTER_KEY") {
+		t.Fatalf("主密钥不应再作为必填环境变量校验: %s", msg)
 	}
 
 	// 非法主密钥：格式错误、长度错误、不合法 previous、且不回显密钥内容。

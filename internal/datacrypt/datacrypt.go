@@ -43,6 +43,16 @@ type Key struct {
 	Bytes [KeySize]byte
 }
 
+// GenerateMasterKey 使用 crypto/rand 生成 32 字节随机主密钥并编码为标准 base64 字符串。
+// 返回值等价于 `openssl rand -base64 32`，但不依赖本机安装 openssl。
+func GenerateMasterKey() (string, error) {
+	buf := make([]byte, KeySize)
+	if _, err := io.ReadFull(rand.Reader, buf); err != nil {
+		return "", fmt.Errorf("生成随机主密钥失败: %w", err)
+	}
+	return base64.StdEncoding.EncodeToString(buf), nil
+}
+
 // ParseKey 解析主密钥：接受标准 base64（解码后 32 字节）或 64 位十六进制字符串。
 // 错误信息不包含原始密钥内容。
 func ParseKey(raw string) (Key, error) {
@@ -191,11 +201,11 @@ type Keyring struct {
 func NewKeyring(masterRaw string, previousRaw []string) (*Keyring, error) {
 	currentRaw := strings.TrimSpace(masterRaw)
 	if currentRaw == "" {
-		return nil, errors.New("缺少主密钥 " + EnvMasterKey)
+		return nil, errors.New("缺少主密钥 " + EnvMasterKey + "（或 config.json 中的 masterKey）")
 	}
 	current, err := ParseKey(currentRaw)
 	if err != nil {
-		return nil, fmt.Errorf("%s 非法: %w", EnvMasterKey, err)
+		return nil, fmt.Errorf("%s 或 config.json masterKey 非法: %w", EnvMasterKey, err)
 	}
 	r := &Keyring{current: current, byID: map[string]Key{current.ID: current}}
 	for i, raw := range previousRaw {
@@ -205,7 +215,7 @@ func NewKeyring(masterRaw string, previousRaw []string) (*Keyring, error) {
 		}
 		k, err := ParseKey(s)
 		if err != nil {
-			return nil, fmt.Errorf("%s 第 %d 个密钥非法: %w", EnvPreviousMasterKeys, i+1, err)
+			return nil, fmt.Errorf("%s 或 config.json masterKeyPrevious 第 %d 个旧密钥非法: %w", EnvPreviousMasterKeys, i+1, err)
 		}
 		if _, exists := r.byID[k.ID]; exists {
 			continue

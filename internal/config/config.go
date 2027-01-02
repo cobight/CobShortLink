@@ -24,11 +24,16 @@ var reservedAdminPaths = map[string]bool{
 	"healthz": true, "readyz": true, "favicon.ico": true, "form": true,
 }
 
-// Config 是只读的运行时配置。它按默认值 →
+// Config 是运行时配置。它按默认值 →
 // JSON 文件 → COB_SHORT_LINK_* 环境变量 → 命令行
-// flag 的顺序构建。系统刻意不提供写配置接口。
+// flag 的顺序构建。启动阶段会按需原子写回 config.json 的 masterKey/masterKeyPrevious
+// （配置缺失时由环境变量提供或自动生成）与 schemaVersion（数据库迁移版本），
+// 但系统不提供运行期修改配置的 HTTP 接口。
 type Config struct {
-	ConfigVersion int    `json:"configVersion"`
+	ConfigVersion int `json:"configVersion"`
+	// SchemaVersion 是已应用的数据库 SQL 迁移版本号（与 config.json 的 schemaVersion 对应）。
+	// 0 或缺失表示尚未记录，由启动阶段根据内嵌迁移与数据库 schema_migrations 对齐或升级。
+	SchemaVersion int    `json:"schemaVersion"`
 	AdminAddr     string `json:"adminAddr"`
 	ShortAddr     string `json:"shortAddr"`
 	AdminPath     string `json:"adminPath"`
@@ -65,9 +70,18 @@ type Config struct {
 	MediaSigningKey string `json:"-"`
 	// FormSigningKey 是公开表单访问 Cookie 的 HMAC 密钥，仅从环境变量读取。
 	FormSigningKey string `json:"-"`
-	// MasterKey / PreviousMasterKeys 是字段加密主密钥（仅环境变量注入，不落盘、不输出）。
+	// MasterKey / PreviousMasterKeys 是生效的字段加密主密钥与旧主密钥。
+	// 文件中的 masterKey / masterKeyPrevious 由 UnmarshalJSON 读取；运行时字段不参与 JSON 序列化，
+	// 避免通过设置页或日志泄漏。config.json 已有非空主密钥时始终以配置文件为准，
+	// 环境变量仅在配置缺失/为空时用于提供或补充，并在启动阶段写回 config.json 持久化。
 	MasterKey          string   `json:"-"`
 	PreviousMasterKeys []string `json:"-"`
+	// EnvMasterKey / EnvPreviousMasterKeys 保存环境变量中配置的原始值，
+	// 即使配置文件已有值未采用也保留，便于启动阶段对比并打印不一致告警（不输出密钥内容）。
+	EnvMasterKey          string   `json:"-"`
+	EnvPreviousMasterKeys []string `json:"-"`
+	// MasterKeyFromEnv 报告生效主密钥是否由环境变量提供（仅当 config.json 缺失/为空时可能为 true）。
+	MasterKeyFromEnv bool `json:"-"`
 	// InitAdminUsername / InitAdminPassword 是初始化超级管理员必填环境变量（仅运行时读取）。
 	InitAdminUsername string `json:"-"`
 	InitAdminPassword string `json:"-"`
@@ -91,11 +105,78 @@ type Config struct {
 	DataDir    string `json:"-"`
 }
 
+// UnmarshalJSON 从 config.json 解析配置，并读取不参与普通序列化的主密钥字段。
+// 主密钥只保存在 Config 的运行时字段中，AsMap 等输出不会暴露。
+func (c *Config) UnmarshalJSON(data []byte) error {
+	type plain Config
+	// 保留调用方已填入的默认值，使配置文件缺失字段继续使用默认值。
+	p := plain(*c)
+	if err := json.Unmarshal(data, &p); err != nil {
+		return err
+	}
+	var extras struct {
+		MasterKey         json.RawMessage `json:"masterKey"`
+		MasterKeyPrevious json.RawMessage `json:"masterKeyPrevious"`
+	}
+	if err := json.Unmarshal(data, &extras); err != nil {
+		return err
+	}
+	*c = Config(p)
+	c.MasterKey = ""
+	c.PreviousMasterKeys = nil
+	c.EnvMasterKey = ""
+	c.EnvPreviousMasterKeys = nil
+	c.MasterKeyFromEnv = false
+
+	if len(extras.MasterKey) > 0 && string(extras.MasterKey) != "null" {
+		var key string
+		if err := json.Unmarshal(extras.MasterKey, &key); err != nil {
+			return errors.New("config.json 的 masterKey 必须是字符串")
+		}
+		c.MasterKey = strings.TrimSpace(key)
+	}
+	if len(extras.MasterKeyPrevious) > 0 && string(extras.MasterKeyPrevious) != "null" {
+		keys, err := ParsePreviousMasterKeys(extras.MasterKeyPrevious)
+		if err != nil {
+			return err
+		}
+		c.PreviousMasterKeys = keys
+	}
+	return nil
+}
+
+// ParsePreviousMasterKeys 兼容字符串（逗号分隔）与字符串数组两种 masterKeyPrevious 写法。
+func ParsePreviousMasterKeys(raw json.RawMessage) ([]string, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return nil, nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal([]byte(trimmed), &s); err != nil {
+			return nil, errors.New("config.json 的 masterKeyPrevious 必须是字符串或字符串数组")
+		}
+		return splitList(s), nil
+	}
+	var list []string
+	if err := json.Unmarshal([]byte(trimmed), &list); err != nil {
+		return nil, errors.New("config.json 的 masterKeyPrevious 必须是字符串或字符串数组")
+	}
+	out := make([]string, 0, len(list))
+	for _, item := range list {
+		if s := strings.TrimSpace(item); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out, nil
+}
+
 // Default 返回内置默认值。这些值同时也是写入
 // 空 config/ 卷的模板。
 func Default() *Config {
 	return &Config{
 		ConfigVersion:           1,
+		SchemaVersion:           0,
 		AdminAddr:               ":8080",
 		ShortAddr:               ":8081",
 		AdminPath:               "/admin",
@@ -330,9 +411,23 @@ func applyEnv(cfg *Config) {
 	cfg.UploadLimitPerHour = envInt("COB_SHORT_LINK_UPLOAD_LIMIT_PER_HOUR", cfg.UploadLimitPerHour)
 	cfg.MediaSigningKey = envString("COB_SHORT_LINK_MEDIA_SIGNING_KEY", cfg.MediaSigningKey)
 	cfg.FormSigningKey = envString("COB_SHORT_LINK_FORM_SIGNING_KEY", cfg.FormSigningKey)
-	cfg.MasterKey = strings.TrimSpace(os.Getenv(datacrypt.EnvMasterKey))
+	// config.json 已有非空主密钥时始终以配置文件为准；环境变量仅记录原始值用于启动阶段比对告警。
+	envMasterKey := strings.TrimSpace(os.Getenv(datacrypt.EnvMasterKey))
+	cfg.EnvMasterKey = envMasterKey
+	if strings.TrimSpace(cfg.MasterKey) == "" && envMasterKey != "" {
+		cfg.MasterKey = envMasterKey
+		cfg.MasterKeyFromEnv = true
+	} else {
+		cfg.MasterKeyFromEnv = false
+	}
+	// 旧主密钥同样以 config.json 的 masterKeyPrevious 优先；仅在配置缺失/为空时使用环境变量补充。
+	envPrevious := []string(nil)
 	if v := strings.TrimSpace(os.Getenv(datacrypt.EnvPreviousMasterKeys)); v != "" {
-		cfg.PreviousMasterKeys = splitList(v)
+		envPrevious = splitList(v)
+	}
+	cfg.EnvPreviousMasterKeys = envPrevious
+	if len(cfg.PreviousMasterKeys) == 0 && len(envPrevious) > 0 {
+		cfg.PreviousMasterKeys = append([]string(nil), envPrevious...)
 	}
 	cfg.InitAdminUsername = strings.TrimSpace(os.Getenv("COB_SHORT_LINK_INIT_ADMIN_USERNAME"))
 	cfg.InitAdminPassword = os.Getenv("COB_SHORT_LINK_INIT_ADMIN_PASSWORD")
@@ -412,10 +507,22 @@ func (c *Config) Validate() error {
 		add("logFormat 只能是 text 或 json")
 	}
 
-	// 必填环境变量：字段加密主密钥、初始超级管理员账号与密码。
+	if c.SchemaVersion < 0 {
+		add("schemaVersion 不能为负数")
+	}
+
+	// 字段加密主密钥：缺失时由启动阶段自动生成并写入 config.json；显式配置非法时拒绝启动。
 	c.Keyring = nil
 	if strings.TrimSpace(c.MasterKey) == "" {
-		add("缺少必填环境变量 %s（AES-256-GCM 主密钥：32 字节 base64 或 64 位 hex，可用 openssl rand -base64 32 生成）", datacrypt.EnvMasterKey)
+		// 当前主密钥尚未就绪时也先校验旧主密钥格式，避免启动阶段生成后才失败。
+		for i, raw := range c.PreviousMasterKeys {
+			if strings.TrimSpace(raw) == "" {
+				continue
+			}
+			if _, err := datacrypt.ParseKey(raw); err != nil {
+				add("字段加密旧主密钥配置非法（第 %d 个）: %v", i+1, err)
+			}
+		}
 	} else if keyring, err := datacrypt.NewKeyring(c.MasterKey, c.PreviousMasterKeys); err != nil {
 		add("字段加密主密钥配置非法: %v", err)
 	} else {
@@ -497,8 +604,8 @@ func splitList(v string) []string {
 	return out
 }
 
-// AsMap 将生效配置渲染为只读设置页所需的形式。密钥
-// 从不属于 Config，因此可安全暴露给拥有 settings:read 权限的用户。
+// AsMap 将生效配置渲染为只读设置页所需的形式。主密钥、旧主密钥等敏感字段
+// 使用 json:"-"，不会出现在输出中，可安全暴露给拥有 settings:read 权限的用户。
 func (c *Config) AsMap() map[string]any {
 	b, _ := json.Marshal(c)
 	var m map[string]any

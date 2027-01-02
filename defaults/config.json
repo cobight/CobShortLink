@@ -1,5 +1,6 @@
 {
   "configVersion": 1,
+  "schemaVersion": 0,
   "adminAddr": ":8080",
   "shortAddr": ":8081",
   "adminPath": "/admin",

@@ -204,7 +204,7 @@ func (s *Store) collectEncryptionUpdates(ctx context.Context, tx *sql.Tx, spec e
 				if err != nil {
 					rows.Close()
 					return nil, fmt.Errorf(
-						"启动字段加密校验失败：%s.%s 记录 %d 的密文无法用当前主密钥 %s 或旧主密钥 %s 解密，已拒绝启动（请检查主密钥配置或从备份恢复，不会静默当明文处理/覆盖）: %w",
+						"启动字段加密校验失败：%s.%s 记录 %d 的密文无法用当前主密钥 %s 或 config.json 的 masterKey 解密，旧主密钥 %s 亦无法解密，已拒绝启动（请恢复备份的 config.json/主密钥，切勿丢失或替换主密钥后覆盖数据）: %w",
 						spec.Table, col, id, datacrypt.EnvMasterKey, datacrypt.EnvPreviousMasterKeys, err)
 				}
 				if rewritten {

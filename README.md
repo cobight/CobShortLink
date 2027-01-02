@@ -6,7 +6,8 @@
 - **短链端**：`:8081` 只提供 `/{code}` 与探针，按 `Host` 头路由到多个短链域名。
 - **无注册**：超管创建用户、分配角色；用户/角色管理只对超管开放。
 - **运行期配置只读**：端口、信任代理、国家策略、保留期等全部来自 `config.json` 与环境变量，后台只读展示；系统设置页另提供可编辑的「全局集成配置」（高德 JS API Key/安全密钥与 S3 桶配置，存数据库、重启保留、敏感值仅掩码回显）。
-- **敏感数据静态加密**：表单模板/版本/表单/提交记录/企微通知配置与发送记录/全局配置等业务负载字段使用 AES-256-GCM 应用层加密落库，主密钥由环境变量提供；支持旧库启动自动加密迁移、旧密钥轮换与 VACUUM 残旧清理，详见 [`docs/data-encryption.md`](./docs/data-encryption.md)。
+- **敏感数据静态加密**：表单模板/版本/表单/提交记录/企微通知配置与发送记录/全局配置等业务负载字段使用 AES-256-GCM 应用层加密落库；主密钥以 `config.json` 的 `masterKey` 为准（首次缺失时自动生成或由 `COB_SHORT_LINK_MASTER_KEY` 提供并写回；配置已有值时环境变量不同只告警忽略），支持旧库启动自动加密迁移、旧密钥轮换与 VACUUM 残旧清理，请妥善备份 `config.json`，详见 [`docs/data-encryption.md`](./docs/data-encryption.md)。
+- **配置版本驱动的 SQL 迁移**：`config.json` 的 `schemaVersion` 记录已应用的数据库 SQL 迁移版本，启动时与内嵌迁移最大版本及 `schema_migrations` 对齐后按版本差执行，详见 [`docs/data-encryption.md`](./docs/data-encryption.md) 第 8 节。
 
 详细设计见 [`docs/README.md`](./docs/README.md)、[`docs/tech-stack-and-modules.md`](./docs/tech-stack-and-modules.md)、[`docs/data-encryption.md`](./docs/data-encryption.md)、[`docs/roadmap.md`](./docs/roadmap.md)。
 
@@ -53,7 +54,7 @@
 
 - Go **1.27+**（见 `go.mod`）
 - Node **22.18+ 或 24.11+**（见 `web/package.json` 的 `engines`，CI 使用 Node 24）
-- 启动必填环境变量：字段加密主密钥 `COB_SHORT_LINK_MASTER_KEY`（可用 `openssl rand -base64 32` 生成）、初始超管用户名 `COB_SHORT_LINK_INIT_ADMIN_USERNAME`、初始超管密码 `COB_SHORT_LINK_INIT_ADMIN_PASSWORD` 与 `COB_SHORT_LINK_ADMIN_PATH`（非空，默认 `/admin`）
+- 启动必填环境变量：初始超管用户名 `COB_SHORT_LINK_INIT_ADMIN_USERNAME`、初始超管密码 `COB_SHORT_LINK_INIT_ADMIN_PASSWORD` 与 `COB_SHORT_LINK_ADMIN_PATH`（非空，默认 `/admin`）；字段加密主密钥 `COB_SHORT_LINK_MASTER_KEY` 不再必须由环境变量提供：`config.json` 已有非空 `masterKey` 时始终以配置为准（环境变量不同只告警并忽略），仅当配置缺失/为空时才使用环境变量（并写回 `config.json`）或自动生成写入 `config.json`
 
 ### 本地运行
 
@@ -64,11 +65,12 @@ npm ci
 npm run build
 cd ..
 
-# 2. 启动后端（主密钥请妥善备份，丢失后已加密数据无法恢复）
-export COB_SHORT_LINK_MASTER_KEY="$(openssl rand -base64 32)"
+# 2. 启动后端（首次启动会自动生成主密钥并写入 config.json；请妥善备份 config.json，丢失后已加密数据无法恢复）
 export COB_SHORT_LINK_INIT_ADMIN_USERNAME='admin'
 export COB_SHORT_LINK_INIT_ADMIN_PASSWORD='devpassword123'
 export COB_SHORT_LINK_ADMIN_PATH='/admin'
+# 可选：仅在 config.json 缺失/为空 masterKey 时由环境变量提供并写回；已有配置时不同值只告警忽略
+# export COB_SHORT_LINK_MASTER_KEY="$(openssl rand -base64 32)"
 go run ./cmd/server \
   --config ./dev/config.json \
   --data-dir ./dev/data \
@@ -76,9 +78,9 @@ go run ./cmd/server \
   --short-addr :8081
 ```
 
-打开 <http://localhost:8080/admin/>，使用 `admin / devpassword123` 登录。若已有旧 `dev/config.json` 中 `adminPath` 为空，需要改为 `/admin` 或通过 `--admin-path /admin` 指定。
+启动日志会提示已在 `config.json` 生成主密钥，请妥善备份（日志不会打印密钥）。打开 <http://localhost:8080/admin/>，使用 `admin / devpassword123` 登录。若已有旧 `dev/config.json` 中 `adminPath` 为空，需要改为 `/admin` 或通过 `--admin-path /admin` 指定。
 
-也可以使用 Makefile（`make dev` 会在本地自动生成并复用 `dev/.master-key`）：
+也可以使用 Makefile（`make dev` 默认让主密钥自动生成并写入 `dev/config.json`，兼容旧 `dev/.master-key` 作为环境变量提供）：
 
 ```bash
 make build          # 前端 + 单二进制 -> bin/cob-short-link
@@ -102,7 +104,7 @@ pwsh -ExecutionPolicy Bypass -File .\scripts\dev.ps1 -Mode dev
 ```
 
 - 默认地址：app 模式 `http://localhost:8080/web/`（脚本 `-AdminPath` 默认 `/web`），dev 模式 `http://localhost:5173/`；默认初始账号 `admin / devpassword123`（仅首次空库创建超管时使用）。
-- 首次运行自动由 Go 服务生成 `dev/config.json` 与 `dev/data`（SQLite、媒体、geo 等本地数据），并自动生成/复用 `dev/.master-key` 作为本地开发主密钥（若已设置 `COB_SHORT_LINK_MASTER_KEY` 则优先使用环境变量）；`dev/` 已在 `.gitignore` 中忽略，清理本地数据可执行 `Remove-Item -Recurse -Force .\dev`。
+- 首次运行自动由 Go 服务生成 `dev/config.json` 与 `dev/data`（SQLite、媒体、geo 等本地数据），主密钥默认自动生成并写入 `dev/config.json` 的 `masterKey`（若配置已有 `masterKey` 则始终以配置为准，环境变量不同仅告警忽略；仅在配置缺失/为空时使用环境变量 `COB_SHORT_LINK_MASTER_KEY` 并写回配置）；若 `dev/config.json` 缺失 `masterKey` 且旧 `dev/.master-key` 存在，脚本会导入旧密钥以兼容已有加密数据；`dev/` 已在 `.gitignore` 中忽略，请勿提交，清理本地数据可执行 `Remove-Item -Recurse -Force .\dev`。
 - 常用参数：`-Mode app|dev`、`-RebuildWeb`（强制构建前端：缺少 `web/node_modules` 时先 `npm ci`，再 `npm run build`）、`-Version`（写入 `-ldflags "-X main.version=..."`，默认 `local`，页面动态显示）、`-AdminUser`/`-AdminPassword`、`-AdminAddr`（默认 `:8080`）、`-ShortAddr`（默认 `:8081`）、`-PublicBaseUrl`（默认 `http://127.0.0.1:8080`，用于公开表单链接/二维码）、`-AdminPath`（默认 `/web`，必须非空且以 `/` 开头；传 `/admin` 时管理端挂到该前缀）、`-NoOpen`（不自动打开浏览器）。
 - app 模式默认复用已有 `web/dist`（不存在时自动构建）；dev 模式确保已有 `web/dist` 供 Go 启动并自动安装缺失的 `web/node_modules`；后台 Go 日志写入系统临时目录 `cob-short-link-dev-logs/go-server.err.log`，不污染仓库；退出时（含 Ctrl+C）会终止 Go 子进程树避免端口占用，Vite 代理目标会按 `-AdminAddr` 自动注入 `VITE_API_TARGET`。
 
@@ -120,22 +122,30 @@ Vite 默认 `http://localhost:5173`，会把 `/api`、`/auth`、`/_media` 代理
 
 优先级：**命令行 flag > `COB_SHORT_LINK_*` 环境变量 > `config/config.json` > 内置默认值**。
 
-首次启动时：
+启动与首次初始化流程：
 
-1. 自动创建 `config/`、`data/`、数据目录下 `mediaDir`（默认 `data/pic`）、`data/geo`、`data/tmp`
-2. `config/config.json` 缺失、0 字节或只有空白 → 从内置模板复制 `defaults/config.json`
-3. 配置缺少新增键 → 备份为 `config.json.bak-<ts>` 后补全
-4. 坏 JSON → 拒绝启动，不覆盖；需要重建时设置 `COB_SHORT_LINK_RESET_CONFIG=1`（旧配置会先备份为 `config.json.reset-<ts>`）
-5. 从内嵌的 `assets/ip2region_v4.xdb` 释放到 `data/geo/`；库损坏则降级到 `unknownCountryPolicy`
-6. 打开 SQLite 并执行 embed 迁移；随后执行应用层字段加密迁移（旧明文/旧密钥密文重写为当前主密钥密文，有写入时 checkpoint 并 VACUUM 清理残留）；首次启动种入内置角色与初始超管
-7. 监听端口前执行必填配置校验并汇总错误：主密钥、初始超管用户名/密码、`adminPath` 缺失或非法均拒绝启动
+1. `config.Load` 读取 `config.json` 与环境变量并校验：初始超管用户名/密码必填、`adminPath` 必须非空合法；字段加密主密钥不再要求环境变量；生效的主密钥/旧密钥（`config.json` 优先，缺失时取环境变量）格式非法时拒绝启动，配置已有主密钥时环境变量不同只告警忽略
+2. 自动创建 `config/`、`data/`、数据目录下 `mediaDir`（默认 `data/pic`）、`data/geo`、`data/tmp`
+3. `config/config.json` 缺失、0 字节或只有空白 → 从内置模板复制 `defaults/config.json`；配置缺少新增键 → 备份为 `config.json.bak-<ts>` 后补全（保留已有 `masterKey`/`masterKeyPrevious`/`schemaVersion`）
+4. 主密钥来源规则：**`config.json` 已有非空 `masterKey` 时绝对以配置为准**，环境变量 `COB_SHORT_LINK_MASTER_KEY` 无论如何变化都不会覆盖或改写配置；若环境变量设置了且与配置值不一致，启动控制台打印 warning 说明已忽略环境变量并使用 `config.json` 的值（不打印密钥明文）。仅当 `config.json` 缺失/为空时：若设置了环境变量则校验后使用并原子写回 `config.json` 持久化；否则在打开数据库前自动生成 32 字节随机主密钥（标准 base64，等价 `openssl rand -base64 32`，不依赖 openssl）并原子写回实际 `config.json`（保留其它字段、尽量 0600），日志提示「已在 config.json 生成主密钥，请妥善备份」但不打印密钥；写回后后续同样以 `config.json` 为准。写回失败明确报错阻止启动。`masterKeyPrevious` 同样以配置为准，环境变量仅在配置缺失时补充，不一致打印 warning 并忽略。**请妥善备份 `config.json`（含 `masterKey`），丢失或替换主密钥将导致已有密文无法解密且不可恢复**
+5. 坏 JSON → 拒绝启动，不覆盖；需要重建时设置 `COB_SHORT_LINK_RESET_CONFIG=1`（旧配置先备份为 `config.json.reset-<ts>`，重建时保留原 `masterKey`、`masterKeyPrevious` 与 `schemaVersion`）
+6. 从内嵌的 `assets/ip2region_v4.xdb` 释放到 `data/geo/`；库损坏则降级到 `unknownCountryPolicy`
+7. 打开 SQLite，按 `config.json` 的 `schemaVersion` 与数据库 `schema_migrations` 版本差执行内嵌 SQL 迁移（每个迁移独立事务并写回 `schemaVersion`，详见下文）；随后执行应用层字段加密迁移（旧明文/旧密钥密文重写为当前主密钥密文，有写入时 checkpoint 并 VACUUM 清理残留）；首次启动种入内置角色与初始超管
+8. 监听端口前完成上述校验；任一必填缺项或非法值统一汇总报错并拒绝启动
+
+### config.json 字段与 schemaVersion 迁移
+
+- `schemaVersion`（整数，默认/模板为 `0`，含义是**已应用的数据库 SQL 迁移版本号**，最大为当前内嵌迁移最大编号如 `011` 即 `11`）由启动迁移流程自动维护，无需手工修改；系统设置页「数据库迁移版本」只读展示。`config.json` 可选字段：`masterKey`（当前主密钥，缺失自动生成写回）、`masterKeyPrevious`（旧主密钥，字符串逗号分隔或字符串数组）。
+- 启动迁移流程：`latest` 由 `internal/store/migrations/*.sql` 文件名自动解析（不写死）；旧库已有 `schema_migrations` 记录而旧配置缺失 `schemaVersion`（0）时自动对齐到数据库已应用最大版本并写回，不重跑旧迁移（尤其含 `ALTER TABLE` 的 010/011）；配置版本低于数据库实际时同样对齐；配置版本高于数据库实际、高于 `latest` 或数据库版本高于 `latest` 时报错拒绝启动；版本相等且无待执行迁移时幂等不重复执行、不改写配置。
+- 升级场景（如配置/数据库均为 9、程序 `latest=11`）只按序执行版本号大于 9 的 `010`、`011` 并写回 `11`；任一迁移失败时该迁移事务回滚且不记录版本，`config.json` 版本停留在已完成前序最大号，修复后重启继续。
+- 以后新增迁移只需在 `internal/store/migrations/` 按序号追加 `NNN_说明.sql` 文件（版本号唯一递增、不修改历史迁移、避免事务外语句），`latest` 自动变化，启动按 `config.schemaVersion` 与 `latest` 差执行；不要手工改高 `schemaVersion` 跳过迁移。详细规则见 [`docs/data-encryption.md`](./docs/data-encryption.md) 第 8 节。
 
 常用环境变量（完整映射见 `docs/tech-stack-and-modules.md` 第 7.8 节与 [`defaults/config.json`](./defaults/config.json)）：
 
 | 变量 | 说明 |
 | --- | --- |
-| `COB_SHORT_LINK_MASTER_KEY` | **必填**：字段加密主密钥，32 字节 base64 或 64 位 hex（`openssl rand -base64 32`）；缺失/非法拒绝启动。**丢失后已加密数据不可恢复，请离线备份** |
-| `COB_SHORT_LINK_MASTER_KEY_PREVIOUS` | 可选：旧主密钥（多个逗号分隔），用于启动时解密旧密文并轮换为当前密钥；轮换完成后可移除 |
+| `COB_SHORT_LINK_MASTER_KEY` | **可选（仅配置缺失/为空时生效）**：字段加密主密钥，32 字节 base64 或 64 位 hex（`openssl rand -base64 32`）；`config.json` 已有非空 `masterKey` 时始终以配置为准，环境变量不同只打印 warning 并忽略、不改写配置；仅当配置缺失/为空时校验并使用并写回 `config.json`（此时非法格式拒绝启动）；都缺失则自动生成并写回 `config.json`。**丢失后已加密数据不可恢复，请离线备份 `config.json`/主密钥** |
+| `COB_SHORT_LINK_MASTER_KEY_PREVIOUS` | 可选：旧主密钥（多个逗号分隔），`config.json` 已有 `masterKeyPrevious` 时以配置为准（env 不同打印 warning 并忽略），仅在配置缺失时补充（可随主密钥写回配置），用于启动时解密旧密文并轮换为当前密钥；轮换完成后可移除 |
 | `COB_SHORT_LINK_INIT_ADMIN_USERNAME` | **必填**：初始超管用户名（3-32 位字母/数字/下划线/点/连字符），如 `admin` |
 | `COB_SHORT_LINK_INIT_ADMIN_PASSWORD` | **必填**：初始超管密码（至少 10 位，不落盘、不打印）；管理员已存在时仍必须存在且合法，但不会重置已有密码 |
 | `COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE` | `1` 时首次登录强制改密 |
@@ -160,7 +170,7 @@ Vite 默认 `http://localhost:5173`，会把 `/api`、`/auth`、`/_media` 代理
 | `COB_SHORT_LINK_GEO_V4_PATH` / `COB_SHORT_LINK_GEO_V6_PATH` | IP 地址库相对数据目录的路径 |
 | `COB_SHORT_LINK_LOG_LEVEL` / `COB_SHORT_LINK_LOG_FORMAT` | 日志级别（debug/info/warn/error）与格式（`text` / `json`） |
 | `COB_SHORT_LINK_INSECURE_NO_AUTH` | 仅本地开发：跳过登录并伪造超管，生产禁用 |
-| `COB_SHORT_LINK_RESET_CONFIG` | `1` 时启动前备份并重置配置文件模板 |
+| `COB_SHORT_LINK_RESET_CONFIG` | `1` 时启动前备份并重置配置文件模板（保留原 `masterKey`、`masterKeyPrevious` 与 `schemaVersion`） |
 
 完整配置项见 [`defaults/config.json`](./defaults/config.json) 与文档第 7.8 节。
 
@@ -175,7 +185,6 @@ docker build -f deploy/docker/Dockerfile -t cob-short-link:latest .
 
 docker run -d --name cob-short-link \
   -p 8080:8080 -p 8081:8081 \
-  -e COB_SHORT_LINK_MASTER_KEY='<openssl rand -base64 32 生成的 32 字节主密钥>' \
   -e COB_SHORT_LINK_INIT_ADMIN_USERNAME='admin' \
   -e COB_SHORT_LINK_INIT_ADMIN_PASSWORD='CHANGE_ME' \
   -e COB_SHORT_LINK_ADMIN_PATH='/admin' \
@@ -184,7 +193,7 @@ docker run -d --name cob-short-link \
   cob-short-link:latest
 ```
 
-`CHANGE_ME` 故意不满足密码策略；请替换为强密码，`COB_SHORT_LINK_MASTER_KEY` 占位值也需替换为合法主密钥，否则服务会拒绝启动。主密钥丢失后数据库中的表单/提交/通知/全局配置将无法解密，请离线备份。
+首次启动会自动生成主密钥并写入挂载的 `config/config.json` 的 `masterKey`（`/app/config` 卷必须可写且持久化，建议权限 0600）；日志会提示请妥善备份，但不打印密钥。主密钥丢失或 `config.json` 被替换后，数据库中的表单/提交/通知/全局配置密文将无法解密，请离线备份 `config.json` 与 `data/`。也可额外加 `-e COB_SHORT_LINK_MASTER_KEY='<32 字节 base64 或 64 位 hex>'`，但它仅在 `config.json` 缺失/为空时生效并写回配置；配置已有 `masterKey` 时环境变量不同只会告警并忽略、不改写配置。`CHANGE_ME` 故意不满足密码策略，请替换为强密码。
 
 镜像默认 `COB_SHORT_LINK_ADMIN_PATH=/admin`，管理端访问 `http://localhost:8080/admin/`；`adminPath` 不可为空，显式空值或保留路径会拒绝启动。
 
@@ -206,15 +215,16 @@ docker pull ghcr.io/cobight/cob-short-link:1.2.3
 ```bash
 cd deploy
 # 仓库未提供 .env.example；请新建 deploy/.env（或导出环境变量），至少设置：
-#   COB_SHORT_LINK_MASTER_KEY=<openssl rand -base64 32>   # 必填，务必离线备份
 #   COB_SHORT_LINK_INIT_ADMIN_USERNAME=admin
 #   COB_SHORT_LINK_INIT_ADMIN_PASSWORD=<强密码>
 #   COB_SHORT_LINK_ADMIN_PATH=/admin
-# 轮换主密钥时可临时设置 COB_SHORT_LINK_MASTER_KEY_PREVIOUS=<旧主密钥>
+# 主密钥默认不设置：首次启动自动生成并写入挂载的 ./config/config.json（config 卷需可写持久化，请备份该文件）。
+# 可选：COB_SHORT_LINK_MASTER_KEY=<openssl rand -base64 32>（仅 config.json 缺失 masterKey 时生效并写回；已有配置时不同值告警忽略）
+# 轮换主密钥请修改 config.json 的 masterKey 与 masterKeyPrevious（配置已有 masterKey 时环境变量不会覆盖）
 docker compose up -d --build
 ```
 
-`deploy/docker-compose.yml` 会同时启动应用（映射 `8080`/`8081`）和 nginx（映射 `80`）；通过 nginx 的 `http://localhost/admin/` 访问管理端，管理端域名下的 `/form/{publicId}` 由 nginx 转发到管理端提供公开填表页，其余路径由 nginx 转发到短链服务。`.env` 不应提交到 Git。
+`deploy/docker-compose.yml` 会同时启动应用（映射 `8080`/`8081`）和 nginx（映射 `80`）；通过 nginx 的 `http://localhost/admin/` 访问管理端，管理端域名下的 `/form/{publicId}` 由 nginx 转发到管理端提供公开填表页，其余路径由 nginx 转发到短链服务。`.env` 与 `config/config.json`（含主密钥）都不应提交到 Git，请妥善备份 `config/config.json` 与 `data/`。
 
 ### k3s / Kubernetes
 
@@ -223,7 +233,7 @@ docker compose up -d --build
 kubectl apply -f deploy/k8s/deployment.yaml
 ```
 
-要点：单副本 + `Recreate`、hostPath 目录 `/data/cob-short-link/config` 与 `/data/cob-short-link/data`、initContainer 修正目录属主为 `10001:10001`、`fsGroup: 10001`、Service 默认 `ClusterIP`、探针 `/healthz` / `/readyz`（含 startup/readiness/liveness）。示例 Deployment 的镜像版本见 `deploy/k8s/deployment.yaml`，未包含 Ingress/PVC；Secret 通过 `secretRef` 注入且**必须存在**（`optional: false`）：每次启动都要求 `COB_SHORT_LINK_MASTER_KEY` 与初始超管用户名/密码存在且合法（已有管理员时不会重置密码）；示例中的主密钥与密码均为公开占位值，部署前须通过 External Secrets / sealed-secrets 替换为真实密钥并离线备份主密钥。管理端一级路径在 ConfigMap 的 `COB_SHORT_LINK_ADMIN_PATH` 中配置（必填，默认 `/admin`）。
+要点：单副本 + `Recreate`、hostPath 目录 `/data/cob-short-link/config` 与 `/data/cob-short-link/data`、initContainer 修正目录属主为 `10001:10001`、`fsGroup: 10001`、Service 默认 `ClusterIP`、探针 `/healthz` / `/readyz`（含 startup/readiness/liveness）。示例 Deployment 的镜像版本见 `deploy/k8s/deployment.yaml`，未包含 Ingress/PVC；Secret 通过 `secretRef` 注入且**必须存在**（`optional: false`）：每次启动都要求初始超管用户名/密码存在且合法（已有管理员时不会重置密码），示例中的密码为公开占位值，部署前须通过 External Secrets / sealed-secrets 替换为强密码。字段加密主密钥默认不在 Secret 中提供：首次启动自动生成并写入 hostPath 持久化的 `/data/cob-short-link/config/config.json`（`masterKey`，`/data/cob-short-link/config` 需对 10001 可写持久化），请妥善备份该文件，丢失后已加密数据不可恢复；如确需集群 Secret 注入，可取消 `deployment.yaml` 中 `COB_SHORT_LINK_MASTER_KEY` 注释；环境变量仅在 `config.json` 缺失 `masterKey` 时生效并写回，配置已有值时不同会告警并忽略、不改写配置文件。管理端一级路径在 ConfigMap 的 `COB_SHORT_LINK_ADMIN_PATH` 中配置（必填，默认 `/admin`）。
 
 hostPath 与节点绑定：单节点可直接使用；多节点集群需要配合 `nodeSelector`/`affinity` 固定 Pod，或改用 local PV。升级、迁移节点前请备份 `/data/cob-short-link`。
 
@@ -323,8 +333,8 @@ CI（`.github/workflows/ci.yml`）在 push（`main`/`master`）、PR 及手动�
 - 模板版本历史与乐观锁：版本列表/详情按 `form:template:read` 校验（未登录 401），创建/更新/恢复按 `form:template:write` 校验（运营/只读恢复 403）；恢复总是追加新版本并保留全部旧快照，创建/恢复不影响已创建表单的独立字段快照；版本说明长度限制 200 字符并做输入校验；更新 PATCH 与恢复请求体必填 `baseVersion`、删除通过 `?baseVersion=` 必填（缺失/非正整数 400），事务内以 `WHERE id=? AND version=?` 原子校验，冲突返回 409 `template_version_conflict` 与 `current`（`templateId/currentVersion/updatedBy/updatedByName/updatedAt/changeNote`，无敏感字段），冲突不修改模板、不写入版本历史、不跳号；无变化且 `baseVersion` 正确仍返回 `changed=false` 不建版本
 - 全局集成配置与位置门禁：`GET /api/v1/settings/runtime` 需 `settings:read`，`PUT` 需 `settings:write`（内置仅 admin/super_admin）；响应只返回敏感值的掩码/是否已配置，空 secret 不覆盖已保存明文、清除需显式标记；高德明文仅 `GET /api/v1/settings/amap` 向拥有 `form:write`/`form:template:write`/`settings:write` 的登录用户返回且不写日志；S3 配置本期只存不用于上传。位置验证 Cookie `cob_form_location` 为 HMAC 签名 HttpOnly/SameSite=Lax/按协议 Secure、30 分钟有效，伪造成本与表单访问 Cookie 相同；配置变更/重存表单递增 `geofence_revision` 自动失效；verify-location 按 IP+表单限流，服务端用 WGS84→GCJ-02 + haversine 校验半径/精度且不返回中心精确坐标。网页定位无法防止客户端伪造坐标或直接伪造请求，仅作为正常填写者的范围约束与审计手段
 - 响应安全头：`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`、`Permissions-Policy: camera=(), microphone=(), geolocation=(self), payment=()`（仅允许同源页面使用定位，其余敏感能力保持禁用）
-- 初始超管密码只从环境变量读取，不写入文件、不打印日志；初始超管用户名/密码、主密钥与 `adminPath` 为启动必填项，缺失/非法统一汇总拒绝启动
-- 敏感数据静态加密：AES-256-GCM（随机 12 字节 nonce，密文格式 `enc:v1:<keyId>:<base64(nonce|ciphertext|tag)>`，AAD 绑定 `表名:列名:记录ID`）；加密覆盖表单模板/模板版本/表单/提交记录/企微通知配置与发送记录/全局 `app_settings` 配置值；主密钥从 `COB_SHORT_LINK_MASTER_KEY` 注入（32 字节 base64 或 64 位 hex），支持 `COB_SHORT_LINK_MASTER_KEY_PREVIOUS` 轮换；旧库启动自动加密迁移，无法解密的密文拒绝启动；迁移/轮换写入后执行 `secure_delete=ON`、`wal_checkpoint(TRUNCATE)` 与 `VACUUM` 清除旧明文页；搜索改为应用层解密过滤；详见 [`docs/data-encryption.md`](./docs/data-encryption.md)
+- 初始超管密码只从环境变量读取，不写入文件、不打印日志；初始超管用户名/密码与 `adminPath` 为启动必填项，缺失/非法统一汇总拒绝启动。字段加密主密钥以 `config.json` 为准（已有非空值绝不因环境变量改写；环境变量不同打印不含明文的 warning 并忽略），配置缺失/为空时采用环境变量或自动生成并原子写入 `config.json`（权限尽量 0600），日志提示备份但不打印密钥；生效主密钥非法时拒绝启动
+- 敏感数据静态加密：AES-256-GCM（随机 12 字节 nonce，密文格式 `enc:v1:<keyId>:<base64(nonce|ciphertext|tag)>`，AAD 绑定 `表名:列名:记录ID`）；加密覆盖表单模板/模板版本/表单/提交记录/企微通知配置与发送记录/全局 `app_settings` 配置值；主密钥以 `config.json` 的 `masterKey` 为准（已有非空值绝不因环境变量改写；环境变量不同打印不含明文的 warning 并忽略），仅配置缺失/为空时采用 `COB_SHORT_LINK_MASTER_KEY` 或自动生成 32 字节随机 base64 并写回配置；支持 `masterKeyPrevious`/`COB_SHORT_LINK_MASTER_KEY_PREVIOUS`（同样配置优先、缺失时补充）轮换；旧库启动自动加密迁移，无法解密的密文拒绝启动；迁移/轮换写入后执行 `secure_delete=ON`、`wal_checkpoint(TRUNCATE)` 与 `VACUUM` 清除旧明文页；搜索改为应用层解密过滤；详见 [`docs/data-encryption.md`](./docs/data-encryption.md)
 
 ## License
 

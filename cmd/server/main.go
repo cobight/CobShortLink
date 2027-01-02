@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -47,9 +48,25 @@ func main() {
 		os.Exit(1)
 	}
 
-	st, err := store.OpenWithKeyring(cfg.DBPath(), cfg.Keyring)
+	st, err := store.OpenWithKeyringVersioned(cfg.DBPath(), cfg.Keyring, store.OpenOptions{
+		SchemaVersion: cfg.SchemaVersion,
+		OnSchemaVersionUpdate: func(u store.SchemaVersionUpdate) error {
+			if _, err := config.SetConfigField(cfg.ConfigPath, config.SchemaVersionField, u.Version); err != nil {
+				return fmt.Errorf("写回配置 %s 的 schemaVersion 失败: %w（请检查配置文件权限与卷挂载）", cfg.ConfigPath, err)
+			}
+			cfg.SchemaVersion = u.Version
+			switch u.Reason {
+			case "aligned":
+				log.Warn("配置 schemaVersion 落后于数据库已应用版本，已对齐并写回 config.json",
+					"path", cfg.ConfigPath, "from", u.Previous, "to", u.Version)
+			case "migrated":
+				log.Info("已应用数据库迁移", "migration", u.Migration, "schemaVersion", u.Version)
+			}
+			return nil
+		},
+	})
 	if err != nil {
-		log.Error("初始化数据库或字段加密迁移失败", "error", err)
+		log.Error("初始化数据库、SQL 迁移或字段加密迁移失败", "error", err)
 		os.Exit(1)
 	}
 	defer st.Close()

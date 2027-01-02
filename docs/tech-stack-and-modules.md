@@ -795,6 +795,7 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
 | 配置项（JSON） | 默认值 | 环境变量 | 说明/校验 |
 | --- | --- | --- | --- |
 | `configVersion` | `1` | — | 配置模板版本 |
+| `schemaVersion` | `0` | — | 已应用的数据库 SQL 迁移版本号（启动时按数据库 `schema_migrations` 与内嵌迁移最大编号对齐/升级并自动写回，最大为当前内嵌迁移号如 011 即 11；非负整数，详见 [`data-encryption.md`](./data-encryption.md) 第 8 节） |
 | `adminAddr` | `:8080` | `COB_SHORT_LINK_ADMIN_ADDR` | 管理端监听地址；flag `--admin-addr` |
 | `shortAddr` | `:8081` | `COB_SHORT_LINK_SHORT_ADDR` | 短链端监听地址；flag `--short-addr` |
 | `adminPath` | `/admin` | `COB_SHORT_LINK_ADMIN_PATH` | 管理端一级路径（必填、非空、以 `/` 开头、不含空白；单级路径，禁止 `/` 与 `api/auth/assets/_media/healthz/readyz/favicon.ico/form` 等保留路径，显式空值拒绝启动）；flag `--admin-path` |
@@ -821,8 +822,8 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
 | `uploadLimitPerHour` | `5` | `COB_SHORT_LINK_UPLOAD_LIMIT_PER_HOUR` | 每账号每小时上传上限，0 为不限，0-1000 |
 | `mediaSigningKey` | 未配置 | `COB_SHORT_LINK_MEDIA_SIGNING_KEY` | 仅环境变量；至少 16 位；不写入配置文件、不出现在设置页；留空时启动随机生成（重启后旧预览 URL 失效） |
 | `formSigningKey` | 未配置 | `COB_SHORT_LINK_FORM_SIGNING_KEY` | 仅环境变量；至少 16 位；公开表单访问 Cookie 的 HMAC 签名密钥；未配置时复用 `mediaSigningKey`，都未配置时启动随机生成并日志告警（重启后旧表单访问 Cookie 失效） |
-| `masterKey` | 未配置（**必填**） | `COB_SHORT_LINK_MASTER_KEY` | 仅环境变量；字段加密 AES-256-GCM 主密钥，32 字节 base64 或 64 位 hex（`openssl rand -base64 32`）；缺失/非法拒绝启动；不写入文件/日志/响应，丢失后已加密数据不可恢复 |
-| `previousMasterKeys` | 未配置 | `COB_SHORT_LINK_MASTER_KEY_PREVIOUS` | 仅环境变量；可选旧主密钥（逗号分隔），用于启动时解密旧密文并轮换为当前密钥；格式非法拒绝启动 |
+| `masterKey` | 未配置（缺失时用环境变量或自动生成并写回 config.json） | `COB_SHORT_LINK_MASTER_KEY`（仅配置缺失/为空时生效） | 字段加密 AES-256-GCM 主密钥，32 字节 base64 或 64 位 hex（`openssl rand -base64 32`）；**config.json 已有非空值始终为准**，环境变量无论如何变化都绝不覆盖/不改写配置，不一致时启动日志打印不含明文的 warning 并忽略环境变量；仅当配置缺失/为空时：优先校验并使用环境变量并写回 config.json，否则用 `crypto/rand` 自动生成 32 字节标准 base64 并写回（启动阶段打开数据库前，保留其它字段/尽量 0600，日志提示备份但不打印密钥）；写回后配置成为权威；显式非法生效密钥拒绝启动，写回失败报错阻止启动；不进入日志/设置页响应；丢失或替换后已加密数据不可恢复 |
+| `masterKeyPrevious` | 未配置 | `COB_SHORT_LINK_MASTER_KEY_PREVIOUS` | 可选旧主密钥，config.json 支持字符串（逗号分隔）或字符串数组并优先于环境变量（不一致打印 warning 忽略 env、不改写配置）；仅配置缺失时用环境变量（逗号分隔）补充（主密钥缺失/为空写回配置时一并写入，否则仅本次生效）；用于启动时解密旧密文并轮换为当前密钥；生效值格式非法拒绝启动；重置配置时保留 |
 | `formAccessTTLMinutes` | `120` | `COB_SHORT_LINK_FORM_ACCESS_TTL_MINUTES` | 表单密码验证后访问 Cookie 有效期（分钟），1-1440 |
 | `formVerifyMaxAttempts` | `10` | `COB_SHORT_LINK_FORM_VERIFY_MAX_ATTEMPTS` | 公开表单密码校验失败上限（按 IP+表单），1-1000 |
 | `formVerifyWindowMinutes` | `5` | `COB_SHORT_LINK_FORM_VERIFY_WINDOW_MINUTES` | 密码校验失败统计窗口（分钟），1-1440 |
@@ -837,13 +838,13 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
 
 其他启动/运行时环境变量：
 
-- 字段加密主密钥：`COB_SHORT_LINK_MASTER_KEY`（**必填**，32 字节 base64/64 位 hex）、`COB_SHORT_LINK_MASTER_KEY_PREVIOUS`（可选旧密钥逗号分隔，轮换用）；缺失/非法拒绝启动；详见 [`data-encryption.md`](./data-encryption.md)。
+- 字段加密主密钥：config.json 的 `masterKey` 优先且权威；`COB_SHORT_LINK_MASTER_KEY`（可选，32 字节 base64/64 位 hex）仅在配置缺失/为空时生效并写回配置（配置已有值时不同只打印 warning 并忽略、绝不改写配置）；都缺失则自动生成并写回 config.json（路径需可写持久化并妥善备份）。`masterKeyPrevious` 同样配置优先，`COB_SHORT_LINK_MASTER_KEY_PREVIOUS`（可选旧密钥逗号分隔）仅在配置缺失时补充（不一致告警忽略）。生效值非法拒绝启动；详见 [`data-encryption.md`](./data-encryption.md)。
 - 首次启动与种子：`COB_SHORT_LINK_INIT_ADMIN_USERNAME`（**每次启动必填**，如 `admin`）、`COB_SHORT_LINK_INIT_ADMIN_PASSWORD`（**每次启动必填**，不写入文件、不打印；已有管理员不重置密码）、`COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE`、`COB_SHORT_LINK_DEFAULT_DOMAIN`、`COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL`。
-- 配置自愈：`COB_SHORT_LINK_RESET_CONFIG=1` 时启动前把已有配置备份为 `config.json.reset-<ts>` 并从模板重建。
+- 配置自愈：`COB_SHORT_LINK_RESET_CONFIG=1` 时启动前把已有配置备份为 `config.json.reset-<ts>` 并从模板重建，同时保留原 `masterKey`、`masterKeyPrevious` 与 `schemaVersion`。
 - 仅本地开发：`COB_SHORT_LINK_INSECURE_NO_AUTH=1` 跳过登录并伪造超管身份，启动日志警告，生产禁用。
 - 优先级：**命令行 flag > `COB_SHORT_LINK_*` 环境变量 > 配置文件 > 内置默认值**。
 - 运行期**只读**：没有任何接口能修改这些值；设置页只展示生效值；修改必须改配置文件/环境变量后重启。
-- 配置文件**不含任何密码或密钥**；配置写回仅用于补齐缺失键（临时文件 + fsync + rename，改前备份 `config.json.bak-<ts>`）。
+- 配置文件不保存密码，但会保存自动生成的字段加密主密钥 `masterKey`（可选 `masterKeyPrevious`）与迁移版本 `schemaVersion`；配置写回仅用于补齐缺失键（改前备份 `config.json.bak-<ts>`）、初始化/重建、自动生成主密钥、对齐或升级 `schemaVersion`，均为临时文件 + fsync + rename 原子写入并尽量限制权限 0600。
 - SQLite DSN 开启 WAL / busy_timeout / foreign_keys / synchronous(NORMAL) / `secure_delete(ON)`，`SetMaxOpenConns(1)`。
 
 ### 7.9 启动引导
@@ -858,13 +859,14 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
 
 启动顺序（`cmd/server/main.go`，每步幂等，失败即退出码 1）：
 
-1. `config.Load`：先解析配置文件路径与数据目录（flag/env），读取 JSON（缺失时用内置默认值继续，随后由 bootstrap 落盘），应用环境变量与 flag，校验并规范化配置；**汇总校验必填项**（`COB_SHORT_LINK_MASTER_KEY` 与格式、`COB_SHORT_LINK_INIT_ADMIN_USERNAME`、`COB_SHORT_LINK_INIT_ADMIN_PASSWORD` 格式与密码策略、非空合法的 `COB_SHORT_LINK_ADMIN_PATH`），任一项失败即拒绝启动并构建字段加密密钥环。
+1. `config.Load`：先解析配置文件路径与数据目录（flag/env），读取 JSON（缺失时用内置默认值继续，随后由 bootstrap 落盘），应用环境变量与 flag，校验并规范化配置；**汇总校验必填项**（初始超管 `COB_SHORT_LINK_INIT_ADMIN_USERNAME`、`COB_SHORT_LINK_INIT_ADMIN_PASSWORD` 格式与密码策略、非空合法的 `COB_SHORT_LINK_ADMIN_PATH`；主密钥不再必填环境变量：config.json 已有非空主密钥时始终以配置为准（环境变量不同仅告警忽略），配置缺失/为空时才使用环境变量或自动生成；生效的主密钥/旧密钥非法时拒绝启动；`schemaVersion` 不能为负），缺失主密钥时构建密钥环延后到 bootstrap 生成后进行。
 2. `bootstrap.Ensure(cfg, log)`（**不打开 DB、不种入角色**）：
    - 创建目录：配置目录、`data/`、`data/<mediaDir>`（默认 `pic`）、`data/geo/`、`data/tmp/`，权限 0755；目录不可创建/不可写时报错并提示卷挂载与 UID/GID。
-   - 配置初始化：`COB_SHORT_LINK_RESET_CONFIG=1` 时先把旧配置重命名为 `config.json.reset-<ts>`；`config/config.json` 不存在、0 字节或只有空白 → 从 `defaults.ConfigJSON()` 复制（经临时文件 + fsync + rename）；存在但 JSON 非法 → **拒绝启动、不覆盖**；存在且合法 → 与内嵌模板做键补齐（缺失键从模板复制并备份为 `config.json.bak-<ts>`）。
+   - 配置初始化：`COB_SHORT_LINK_RESET_CONFIG=1` 时先把旧配置重命名为 `config.json.reset-<ts>`，重建时保留原 `masterKey`、`masterKeyPrevious` 与 `schemaVersion`；`config/config.json` 不存在、0 字节或只有空白 → 从 `defaults.ConfigJSON()` 复制（经临时文件 + fsync + rename）；存在但 JSON 非法 → **拒绝启动、不覆盖**；存在且合法 → 与内嵌模板做键补齐（缺失键从模板复制并备份为 `config.json.bak-<ts>`，保留已有主密钥与 schemaVersion）。
+   - 主密钥就绪：config.json 已有非空 `masterKey` 时始终以配置为准（环境变量不同打印不含明文的 warning 并忽略，不改写配置）；配置缺失/为空时优先使用环境变量 `COB_SHORT_LINK_MASTER_KEY`（非法拒绝启动），否则自动生成（`datacrypt.GenerateMasterKey`，`crypto/rand` 32 字节标准 base64），并在打开数据库前原子写回实际 `config.json` 持久化并提示备份（不打印密钥，保留其它字段/尽量 0600）；写回失败明确报错阻止启动。`masterKeyPrevious` 同样配置优先、缺失时环境变量补充，不一致打印 warning 忽略。随后构建字段加密密钥环。
    - 写权限自检：`data/`、`data/<mediaDir>`、`data/tmp/`。
    - geo 库：目标路径不存在且内嵌 `assets/ip2region_v4.xdb` 非空 → 原子释放；随后校验库文件，损坏时仅告警，运行时 geo 降级为 `geoReady=false`。
-3. `store.OpenWithKeyring(cfg.DBPath(), cfg.Keyring)`：创建/打开 SQLite，执行 `migrations/001~011`（按 `schema_migrations` 记录跳过已执行项），启用 WAL/`secure_delete(ON)` 等 PRAGMA，`SetMaxOpenConns(1)`；随后执行应用层字段加密迁移 `migrateFieldEncryption`：在事务内加密旧明文、用当前密钥重加密旧 keyId 密文、遇到无法解密的密文拒绝启动；发生写入后执行 `wal_checkpoint(TRUNCATE)`、`VACUUM`、再次 checkpoint 清理残旧明文，重复启动幂等跳过。
+3. `store.OpenWithKeyringVersioned(cfg.DBPath(), cfg.Keyring, opts)`：创建/打开 SQLite，启用 WAL/`secure_delete(ON)` 等 PRAGMA，`SetMaxOpenConns(1)`；按 `config.json` 的 `schemaVersion` 与数据库 `schema_migrations` 最大已应用版本及内嵌迁移最大编号（自动解析，当前 011/11）驱动迁移：旧库缺失/落后版本自动对齐写回且不重跑、全新库按序 001..latest、按版本差升级、配置高于数据库或超过 latest 报错拒绝启动、每个迁移独立事务成功提交后回调原子写回 `schemaVersion`、失败回滚且版本停在已完成前序最大号（详见 [`data-encryption.md`](./data-encryption.md) 第 8 节）；随后执行应用层字段加密迁移 `migrateFieldEncryption`：在事务内加密旧明文、用当前密钥重加密旧 keyId 密文、遇到无法解密的密文拒绝启动；发生写入后执行 `wal_checkpoint(TRUNCATE)`、`VACUUM`、再次 checkpoint 清理残旧明文，重复启动幂等跳过。
 4. `auth.Seed`：内置角色按 code 仅在不存在时插入；每次启动都校验 `COB_SHORT_LINK_INIT_ADMIN_USERNAME/PASSWORD` 存在且合法（密码满足策略；不打印明文），仅 `users` 表为空时创建超管，已有管理员不重置密码。
 5. `domain.SeedDefault`：`domains` 表为空且配置了 `COB_SHORT_LINK_DEFAULT_DOMAIN` 时创建默认短链域名。
 6. 初始化 `geo`、`auth.Service`、`shortlink.Service`、`media.Service`、`visit` 提取/批量记录/保留期清理。
@@ -899,8 +901,7 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
 ### 8.1 本地
 
 ```bash
-# 后端（主密钥、初始超管用户名/密码与管理端路径均为必填项）
-COB_SHORT_LINK_MASTER_KEY="$(openssl rand -base64 32)" \
+# 后端（初始超管用户名/密码与管理端路径为必填；主密钥默认自动生成并写入 config.json，也可用 COB_SHORT_LINK_MASTER_KEY 覆盖）
 COB_SHORT_LINK_INIT_ADMIN_USERNAME=admin \
 COB_SHORT_LINK_INIT_ADMIN_PASSWORD=devpassword123 \
 COB_SHORT_LINK_ADMIN_PATH=/admin \
@@ -914,7 +915,7 @@ Go/Node 版本要求见 `go.mod` 与 `web/package.json`（`engines`）。`INSECU
 
 Windows 本机推荐 `scripts/dev.ps1`（PowerShell 7 `pwsh`，执行策略受限时可加 `-ExecutionPolicy Bypass`）：
 
-- `-Mode app`（默认）：检查 `go`/`node`/`npm`；`-RebuildWeb` 或缺少 `web/dist/index.html` 时自动 `npm ci`（仅缺 `node_modules`）/`npm run build`，否则复用已有 dist；自动读取或生成 `dev/.master-key` 并设置 `COB_SHORT_LINK_MASTER_KEY`（若进程已有该环境变量则优先使用）、`COB_SHORT_LINK_INIT_ADMIN_USERNAME/PASSWORD`、`COB_SHORT_LINK_PUBLIC_BASE_URL`（默认 `http://127.0.0.1:8080`）与 `COB_SHORT_LINK_ADMIN_PATH`（默认 `/web`），用 `go run -ldflags "-X main.version=<Version>" ./cmd/server --config ./dev/config.json --data-dir ./dev/data --admin-addr :8080 --short-addr :8081 --log-level debug` 前台运行；默认版本参数 `local`；`-NoOpen` 不自动打开浏览器，否则等待 `/healthz` 就绪后打开管理端地址；`dev/`（含 `.master-key` 与本地数据库）自动生成并被 `.gitignore` 忽略，**不要提交**。
+- `-Mode app`（默认）：检查 `go`/`node`/`npm`；`-RebuildWeb` 或缺少 `web/dist/index.html` 时自动 `npm ci`（仅缺 `node_modules`）/`npm run build`，否则复用已有 dist；主密钥默认交给应用自动生成并写入 `dev/config.json`（`dev/config.json` 已有 `masterKey` 时始终以配置为准，环境变量不同仅告警忽略；配置缺失/为空时采用环境变量或自动生成并写回；若 `dev/config.json` 缺失 `masterKey` 且旧 `dev/.master-key` 存在，脚本会预先导入旧密钥到 `dev/config.json` 以兼容旧数据）；设置 `COB_SHORT_LINK_INIT_ADMIN_USERNAME/PASSWORD`、`COB_SHORT_LINK_PUBLIC_BASE_URL`（默认 `http://127.0.0.1:8080`）与 `COB_SHORT_LINK_ADMIN_PATH`（默认 `/web`），用 `go run -ldflags "-X main.version=<Version>" ./cmd/server --config ./dev/config.json --data-dir ./dev/data --admin-addr :8080 --short-addr :8081 --log-level debug` 前台运行；默认版本参数 `local`；`-NoOpen` 不自动打开浏览器，否则等待 `/healthz` 就绪后打开管理端地址；`dev/`（含 `config.json` 主密钥与本地数据库）自动生成并被 `.gitignore` 忽略，**不要提交**。
 - `-Mode dev`：后台通过 `Start-Process` 启动同一 Go 服务（标准输出/错误重定向到系统临时目录 `cob-short-link-dev-logs/`，避免污染仓库），等待 `/healthz` 后在前台 `web/` 执行 `npm run dev`，并按 `-AdminAddr` 设置 `VITE_API_TARGET` 供 Vite 代理 `/api`、`/auth`、`/_media`；输出管理端 `http://localhost:5173/`；退出或 Ctrl+C 时在 `finally` 中用 `taskkill /T /F` 终止 Go 进程树并恢复环境变量。
 - 其余参数：`-Version`、`-AdminUser`（默认 `admin`）、`-AdminPassword`（默认 `devpassword123`）、`-AdminAddr`（默认 `:8080`）、`-ShortAddr`（默认 `:8081`）、`-PublicBaseUrl`、`-AdminPath`、`-NoOpen`；本地数据清理直接删除 `dev/` 目录。
 
@@ -932,7 +933,7 @@ Windows 本机推荐 `scripts/dev.ps1`（PowerShell 7 `pwsh`，执行策略受�
 
 - `replicas: 1` + `strategy: Recreate`；`securityContext` 非 root（`runAsUser/runAsGroup/fsGroup: 10001`）。
 - 存储为宿主机 `hostPath`：`/data/cob-short-link/config` 与 `/data/cob-short-link/data`（`DirectoryOrCreate`），由 `initContainers` 以 root 创建并 `chown -R 10001:10001`；**不是 PVC**。多节点集群需配合 `nodeSelector`/`affinity` 固定 Pod，或改用 local PV。
-- 容器 `envFrom` 引用 ConfigMap 与 Secret（`secretRef.optional: false`）；每次启动都必须提供 `COB_SHORT_LINK_MASTER_KEY`（真实密钥，不能用示例占位值）与初始超管用户名/密码（已有管理员不重置密码）。Secret 中示例主密钥与密码均为公开占位值，部署前须替换并离线备份主密钥。
+- 容器 `envFrom` 引用 ConfigMap 与 Secret（`secretRef.optional: false`）；每次启动必须提供初始超管用户名/密码（已有管理员不重置密码），示例密码为公开占位值部署前须替换。字段加密主密钥默认不在 Secret 中提供：首次启动自动生成并写入 hostPath 持久化的 `/data/cob-short-link/config/config.json`（`masterKey`，目录已由 initContainer chown 给 10001 可写），请离线备份该文件；如确需环境变量提供主密钥可在 Secret 中取消 `COB_SHORT_LINK_MASTER_KEY` 注释（仅在配置缺失 `masterKey` 时生效并写回；配置已有值时不同会告警忽略、绝不改写）。
 - 探针：`startupProbe`（`/healthz`，2s×30）、`readinessProbe`（`/readyz`，5s 后每 10s）、`livenessProbe`（`/healthz`，10s 后每 20s），均在 admin 端口。
 - `Service` 为 `ClusterIP`，暴露 `admin:8080`、`short:8081`。**清单不包含 Ingress/PVC**；示例镜像版本见 `deployment.yaml`。如需外部 HTTPS 暴露，请自行配置 Ingress/Gateway，并保留原始 `Host` 与 `X-Forwarded-Proto`（CSRF 同源校验和 Secure Cookie 依赖它们）；除管理端前缀外，根路径 `/form/`（公开填表页）也需指向 `admin:8080`，短链域名规则指向 `short:8081`。
 

@@ -72,7 +72,8 @@ async function submit() {
 
       <div class="auth-footer">
         登录失败会按 IP 与用户名限流；忘记密码请联系超级管理员重置。<br />
-        首次部署请通过 <span class="mono">COB_SHORT_LINK_MASTER_KEY</span> 注入主密钥，并通过
+        首次部署会自动生成主密钥并写入 <span class="mono">config.json</span>（已有配置始终以
+        <span class="mono">config.json</span> 为准，环境变量不同仅告警忽略，请妥善备份），并通过
         <span class="mono">COB_SHORT_LINK_INIT_ADMIN_USERNAME</span> /
         <span class="mono">COB_SHORT_LINK_INIT_ADMIN_PASSWORD</span> 注入初始超管账号。
         <div class="auth-version" :title="'构建标识：' + (appVersionState.buildId || 'dev')">

@@ -8,7 +8,7 @@
 | 文档 | 内容 | 读者 |
 | --- | --- | --- |
 | [tech-stack-and-modules.md](./tech-stack-and-modules.md) | 技术选型、双端口架构、权限模型、多域名路由、数据模型、接口、部署 | 全员 |
-| [data-encryption.md](./data-encryption.md) | 敏感数据 AES-256-GCM 应用层加密、主密钥/轮换、启动必填校验、旧数据迁移与 VACUUM 清理、加密列与明文边界 | 全员 |
+| [data-encryption.md](./data-encryption.md) | 敏感数据 AES-256-GCM 应用层加密、主密钥 config.json 优先/缺失自动生成或环境变量提供并写回/轮换与不一致告警、启动校验、旧数据迁移与 VACUUM 清理、schemaVersion 版本驱动 SQL 迁移、加密列与明文边界 | 全员 |
 | [roadmap.md](./roadmap.md) | 里程碑、任务拆解清单（可直接派给子 bot）、验收标准 | 技术组长 / 子 bot |
 
 ## 一句话定位
@@ -125,13 +125,14 @@
 - ✅ Docker / k3s，单副本；k3s 样例使用 hostPath 与 initContainer，不含 Ingress/PVC，需自行按域名暴露
 - ✅ 挂载 `config/` 与 `data/`，空卷自动初始化
 - ✅ `config/` 目录缺失自动创建；`config.json` 缺失/为空时从 `defaults/config.json` 复制模板；缺键自动备份补全，坏 JSON 拒绝启动
-- ✅ 超管初始账号密码**只从环境变量注入**，不落配置文件；初始超管用户名/密码、字段加密主密钥 `COB_SHORT_LINK_MASTER_KEY` 与非空 `COB_SHORT_LINK_ADMIN_PATH`（默认 `/admin`）均为启动必填项，缺失/非法时汇总错误并拒绝启动；已有管理员时不会重置密码
-- ✅ 敏感数据静态加密（事项 35）：AES-256-GCM 应用层加密表单模板/版本/表单/提交/企微通知配置与发送记录/全局 `app_settings` 配置值；旧库启动自动加密迁移并 VACUUM/checkpoint 清理残留，支持 `COB_SHORT_LINK_MASTER_KEY_PREVIOUS` 密钥轮换，无法解密密文拒绝启动；详见 [data-encryption.md](./data-encryption.md)
+- ✅ 超管初始账号密码**只从环境变量注入**，不落配置文件；初始超管用户名/密码与非空 `COB_SHORT_LINK_ADMIN_PATH`（默认 `/admin`）为启动必填项，缺失/非法时汇总错误并拒绝启动；已有管理员时不会重置密码。字段加密主密钥不再强制环境变量：`config.json` 已有非空 `masterKey` 时始终以配置为准，环境变量不同只打印 warning 并忽略、绝不改写配置；仅当配置缺失/为空时采用 `COB_SHORT_LINK_MASTER_KEY`（校验并写回配置）或自动生成 32 字节随机密钥并原子写入 `config.json`（保留其它字段/0600/日志提示备份但不打印密钥）；`masterKeyPrevious` 同样配置优先、缺失时环境变量补充（不一致告警忽略）；重置配置时保留主密钥与 schemaVersion
+- ✅ 敏感数据静态加密（事项 35）：AES-256-GCM 应用层加密表单模板/版本/表单/提交/企微通知配置与发送记录/全局 `app_settings` 配置值；旧库启动自动加密迁移并 VACUUM/checkpoint 清理残留，支持 `masterKeyPrevious`/`COB_SHORT_LINK_MASTER_KEY_PREVIOUS` 密钥轮换，无法解密密文安全失败拒绝启动；详见 [data-encryption.md](./data-encryption.md)
+- ✅ `config.json` 增加 `schemaVersion`（已应用 SQL 迁移版本）；启动由内嵌迁移最大编号与数据库 `schema_migrations` 驱动：旧库对齐不重跑、全新库按序执行、按版本差升级、失败回滚且版本不前进、版本不一致拒绝启动；新增迁移只需追加 `internal/store/migrations/NNN_*.sql`
 - ✅ 启动引导（entrypoint 语义）内聚在 Go 里，可测、幂等；SQLite 迁移随启动自动执行
 - ✅ 管理面 Session 鉴权 + CSRF 防护；安全响应头（nosniff、X-Frame-Options、Referrer-Policy、Permissions-Policy：`geolocation=(self)` 仅允许同源公开填表页定位，`camera/microphone/payment` 仍禁用）
 - ✅ 版本标识与展示：tag 构建注入真实版本（如 `v1.2.3`，自动补全/保留 `v` 前缀）、main 分支短 SHA、本地 `dev`；结合提交、构建时间与内嵌前端资产摘要生成 `buildId`，`/api/v1/ping` 与 `/api/v1/server/status` 暴露版本与构建标识，SPA 入口注入全局变量；侧边栏、登录页、系统状态卡、公开页版本徽标统一动态显示，去除硬编码 `v1`
 - ✅ 自动更新与缓存：SPA 入口（含直接访问 `index.html`）`no-store` + `Pragma: no-cache` + `Expires: 0`，哈希资源一年 `immutable`，缺失旧 chunk 404 `no-store`，nginx 管理端与 `/form/` 显式 `proxy_cache off`；管理端启动后每 60 秒、窗口聚焦、页面可见与路由切换检查新版本，展示「发现新版本，点击刷新」，无编辑/弹窗/输入焦点时自动刷新，设计器等未保存场景只提示不强制刷新；`vite:preloadError` 与路由 chunk 加载失败自动刷新一次并有冷却，公开填表页不自动刷新
-- ✅ Windows 本地开发脚本 `scripts/dev.ps1`：app 模式复用/自动构建 `web/dist` 并前台运行 Go 服务，dev 模式后台 Go + 前台 Vite（`/api`、`/auth`、`/_media` 代理），支持 `-RebuildWeb`、`-Version`、账号/端口/公开地址参数与 `-NoOpen`，默认 `-AdminPath /web` 并自动生成/复用 `dev/.master-key` 作为本地开发主密钥、自动设置初始超管与 `adminPath` 必填变量；自动生成并忽略 `dev/` 本地数据，退出时清理 Go 进程树
+- ✅ Windows 本地开发脚本 `scripts/dev.ps1`：app 模式复用/自动构建 `web/dist` 并前台运行 Go 服务，dev 模式后台 Go + 前台 Vite（`/api`、`/auth`、`/_media` 代理），支持 `-RebuildWeb`、`-Version`、账号/端口/公开地址参数与 `-NoOpen`，默认 `-AdminPath /web` 并自动设置初始超管与 `adminPath` 必填变量；主密钥默认由应用自动生成写入 `dev/config.json`（配置已有 `masterKey` 时优先，环境变量不同仅告警忽略；缺失时兼容导入旧 `dev/.master-key` 或采用环境变量并写回）；自动生成并忽略 `dev/` 本地数据，退出时清理 Go 进程树
 - ✅ CI 覆盖 gofmt、go vet、go test -race、govulncheck、权限路由检查、前端审计/类型检查/构建、二进制与 Docker 构建
 
 **不做**

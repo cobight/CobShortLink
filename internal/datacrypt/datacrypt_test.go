@@ -236,3 +236,28 @@ func TestKeyringFromEnv(t *testing.T) {
 		t.Fatalf("逗号分隔旧密钥应可解密: %q %v", got, err)
 	}
 }
+
+// TestGenerateMasterKey 验证自动生成的主密钥为标准 base64 的 32 字节且每次随机不同。
+func TestGenerateMasterKey(t *testing.T) {
+	seen := map[string]bool{}
+	for i := 0; i < 4; i++ {
+		key, err := GenerateMasterKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := base64.StdEncoding.DecodeString(key)
+		if err != nil {
+			t.Fatalf("生成的主密钥不是标准 base64: %v", err)
+		}
+		if len(decoded) != KeySize {
+			t.Fatalf("生成的主密钥解码长度=%d，期望=%d", len(decoded), KeySize)
+		}
+		if _, err := ParseKey(key); err != nil {
+			t.Fatalf("生成的主密钥应可解析: %v", err)
+		}
+		if seen[key] {
+			t.Fatal("自动生成的主密钥不应重复")
+		}
+		seen[key] = true
+	}
+}

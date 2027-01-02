@@ -70,28 +70,67 @@ function Get-RequiredCommand {
     return $command.Source
 }
 
-function Get-OrCreateDevMasterKey {
-    param([string]$KeyFile)
-    if (-not [string]::IsNullOrWhiteSpace($env:COB_SHORT_LINK_MASTER_KEY)) {
-        return $env:COB_SHORT_LINK_MASTER_KEY.Trim()
-    }
-    if (Test-Path -LiteralPath $KeyFile -PathType Leaf) {
-        $existing = (Get-Content -LiteralPath $KeyFile -Raw -Encoding UTF8).Trim()
-        if ($existing -ne '') {
-            return $existing
+function Import-LegacyDevMasterKey {
+    param(
+        [string]$ConfigFile,
+        [string]$KeyFile
+    )
+    $envKeySet = -not [string]::IsNullOrWhiteSpace($env:COB_SHORT_LINK_MASTER_KEY)
+    $configHasKey = $false
+    if (Test-Path -LiteralPath $ConfigFile -PathType Leaf) {
+        $rawConfig = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8
+        if (-not [string]::IsNullOrWhiteSpace($rawConfig)) {
+            try {
+                $doc = $rawConfig | ConvertFrom-Json
+                if ($null -ne $doc -and ($doc.PSObject.Properties.Name -contains 'masterKey')) {
+                    if (-not [string]::IsNullOrWhiteSpace([string]$doc.masterKey)) {
+                        $configHasKey = $true
+                    }
+                }
+            } catch {
+                # 配置文件不是合法 JSON 时交给应用报错，脚本不覆盖。
+                return
+            }
         }
     }
-    $bytes = New-Object byte[] 32
-    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
-    try {
-        $rng.GetBytes($bytes)
-    } finally {
-        $rng.Dispose()
+    if ($configHasKey) {
+        if ($envKeySet) {
+            Write-Step 'dev/config.json 已有 masterKey，将以配置文件为准；环境变量不同时应用会告警并忽略'
+        }
+        return
     }
-    $key = [Convert]::ToBase64String($bytes)
-    Set-Content -LiteralPath $KeyFile -Value $key -Encoding ascii -NoNewline
-    Write-Step "已生成本地开发主密钥并保存到 $KeyFile（dev/ 已忽略，请勿提交）"
-    return $key
+    $legacyKey = ''
+    if (Test-Path -LiteralPath $KeyFile -PathType Leaf) {
+        $legacyKey = (Get-Content -LiteralPath $KeyFile -Raw -Encoding UTF8).Trim()
+    }
+    if ([string]::IsNullOrWhiteSpace($legacyKey)) {
+        if ($envKeySet) {
+            Write-Step 'dev/config.json 缺失 masterKey，将由应用使用环境变量 COB_SHORT_LINK_MASTER_KEY 并写回配置'
+        } else {
+            Write-Step '未检测到主密钥，将由应用自动生成并写入 dev/config.json（请妥善备份，不要提交）'
+        }
+        return
+    }
+    New-Item -ItemType Directory -Path (Split-Path -Parent $ConfigFile) -Force | Out-Null
+    $doc = $null
+    $rawConfig = ''
+    if (Test-Path -LiteralPath $ConfigFile -PathType Leaf) {
+        $rawConfig = Get-Content -LiteralPath $ConfigFile -Raw -Encoding UTF8
+    }
+    if (-not [string]::IsNullOrWhiteSpace($rawConfig)) {
+        $doc = $rawConfig | ConvertFrom-Json
+    }
+    if ($null -eq $doc) {
+        $doc = [pscustomobject]@{}
+    }
+    if ($doc.PSObject.Properties.Name -contains 'masterKey') {
+        $doc.masterKey = $legacyKey
+    } else {
+        $doc | Add-Member -NotePropertyName 'masterKey' -NotePropertyValue $legacyKey
+    }
+    $json = $doc | ConvertTo-Json -Depth 100
+    [System.IO.File]::WriteAllText($ConfigFile, $json + [Environment]::NewLine, (New-Object System.Text.UTF8Encoding($false)))
+    Write-Step "已从旧 $KeyFile 导入主密钥到 dev/config.json（dev/ 已忽略，请勿提交；确认后可删除旧 .master-key）"
 }
 
 function Get-NpmSource {
@@ -345,10 +384,10 @@ try {
 
     New-Item -ItemType Directory -Path $DevDir -Force | Out-Null
     Ensure-WebAssets -NpmPath $NpmExe -ModeName $Mode
-    $masterKey = Get-OrCreateDevMasterKey -KeyFile $DevMasterKeyFile
+    # 主密钥默认由应用自动生成并写入 dev/config.json；仅兼容旧 dev/.master-key 时导入一次。
+    Import-LegacyDevMasterKey -ConfigFile (Join-Path $DevDir 'config.json') -KeyFile $DevMasterKeyFile
 
     # 子进程继承当前进程环境变量；脚本结束时在 finally 中恢复原值。
-    $env:COB_SHORT_LINK_MASTER_KEY = $masterKey
     $env:COB_SHORT_LINK_INIT_ADMIN_USERNAME = $AdminUser
     $env:COB_SHORT_LINK_INIT_ADMIN_PASSWORD = $AdminPassword
     $env:COB_SHORT_LINK_PUBLIC_BASE_URL = $PublicBaseUrl
@@ -386,6 +425,7 @@ try {
             "管理端地址 : $devUrl（Vite 开发服务器，支持热更新）",
             "后端地址   : $adminBaseUrl（Vite 代理 /api、/auth、/_media 到此地址）",
             "数据目录   : $(Join-Path $RepoRoot 'dev\data')",
+            "配置文件   : $(Join-Path $RepoRoot 'dev\config.json')（主密钥自动生成并写入，请妥善备份）",
             "后端日志   : $DevServerErrLog",
             "初始账号   : $AdminUser / $AdminPassword",
             '按 Ctrl+C 停止 Vite 与 Go 服务'
@@ -412,7 +452,7 @@ try {
             "管理端地址 : $adminUrl",
             "短链地址   : $(Get-LocalHttpUrl -Address $ShortAddr)/",
             "数据目录   : $(Join-Path $RepoRoot 'dev\data')",
-            "配置文件   : $(Join-Path $RepoRoot 'dev\config.json')",
+            "配置文件   : $(Join-Path $RepoRoot 'dev\config.json')（主密钥自动生成并写入，请妥善备份）",
             "初始账号   : $AdminUser / $AdminPassword",
             '按 Ctrl+C 停止服务'
         )

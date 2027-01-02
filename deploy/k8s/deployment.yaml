@@ -10,12 +10,13 @@ metadata:
   namespace: cob-short-link
 type: Opaque
 stringData:
-  # 字段加密主密钥（必填，每次启动都会校验）：32 字节 base64 或 64 位 hex。
-  # 可用 `openssl rand -base64 32` 生成；下面的值是公开占位值，部署前必须替换为真实密钥。
-  # 主密钥丢失将无法解密表单/提交/通知/全局配置，请离线备份；不要提交真实密钥到 Git。
-  # 密钥轮换时把旧密钥填入 COB_SHORT_LINK_MASTER_KEY_PREVIOUS（多个逗号分隔），启动完成重加密后可移除。
-  COB_SHORT_LINK_MASTER_KEY: REPLACE_WITH_OPENSSL_RAND_BASE64_32_CHANGE_ME
-  COB_SHORT_LINK_MASTER_KEY_PREVIOUS: ""
+  # 字段加密主密钥默认不在此配置：应用首次启动会自动生成 32 字节随机主密钥并写入
+  # hostPath 持久化的 /app/config/config.json（/data/cob-short-link/config，需可写），请妥善备份该文件。
+  # 主密钥丢失将无法解密表单/提交/通知/全局配置；config.json 已有非空 masterKey 时始终以配置为准，
+  # 环境变量仅在配置缺失/为空时生效并写回，不一致只打印 warning 并忽略、绝不改写配置；不要提交真实密钥到 Git。
+  # 密钥轮换请修改 config.json 的 masterKey 与 masterKeyPrevious（或配置缺失时用下方变量补充）。
+  # COB_SHORT_LINK_MASTER_KEY: "REPLACE_WITH_OPENSSL_RAND_BASE64_32"
+  # COB_SHORT_LINK_MASTER_KEY_PREVIOUS: ""
   # 初始超管用户名/密码环境变量每次启动都必须存在且合法；已有管理员时不会重置其密码。
   # 下面的密码是公开占位值（长度满足至少 10 位策略），部署前必须替换。
   COB_SHORT_LINK_INIT_ADMIN_USERNAME: admin
@@ -100,7 +101,8 @@ spec:
             # 非敏感运行参数，例如 COB_SHORT_LINK_ADMIN_PATH。
             - configMapRef:
                 name: cob-short-link-config
-            # 主密钥与初始超管用户名/密码环境变量每次启动都必须存在，不能设为 optional。
+            # 初始超管用户名/密码环境变量每次启动都必须存在，不能设为 optional；
+            # 主密钥默认自动生成并写入 /app/config/config.json（config hostPath 卷需可写持久化）。
             - secretRef:
                 name: cob-short-link-init-admin
                 optional: false

@@ -41,6 +41,27 @@ type Store struct {
 	keys *datacrypt.Keyring
 }
 
+// SchemaVersionUpdate 描述一次需要写回 config.json 的 schemaVersion 变更。
+type SchemaVersionUpdate struct {
+	// Version 是写回后的版本号。
+	Version int
+	// Previous 是本次变更前的版本号（对齐时为配置原值，迁移时为上一个已应用版本）。
+	Previous int
+	// Reason 为 "aligned"（配置版本落后于数据库实际，自动对齐）或 "migrated"（刚提交新迁移）。
+	Reason string
+	// Migration 是刚应用的迁移文件名（仅 Reason="migrated" 时有效）。
+	Migration string
+}
+
+// OpenOptions 控制按 config.json 版本号驱动的数据库迁移行为。
+type OpenOptions struct {
+	// SchemaVersion 是 config.json 中的 schemaVersion；缺失或旧配置为 0。
+	SchemaVersion int
+	// OnSchemaVersionUpdate 在版本对齐或每个迁移事务成功提交后调用，用于原子写回 config.json。
+	// 返回错误会中止启动（已提交的迁移与数据库记录保持有效，下次启动会据此对齐）。
+	OnSchemaVersionUpdate func(SchemaVersionUpdate) error
+}
+
 // Open 从环境变量读取字段加密主密钥并打开数据库。
 func Open(path string) (*Store, error) {
 	keys, err := datacrypt.KeyringFromEnv()
@@ -50,9 +71,15 @@ func Open(path string) (*Store, error) {
 	return OpenWithKeyring(path, keys)
 }
 
-// OpenWithKeyring 创建数据库（如需要）、执行内嵌 schema 迁移，
+// OpenWithKeyring 创建数据库（如需要）、按默认配置（schemaVersion=0）执行内嵌 schema 迁移，
 // 然后执行应用层字段加密迁移/密钥轮换。主密钥缺失时拒绝打开。
 func OpenWithKeyring(path string, keys *datacrypt.Keyring) (*Store, error) {
+	return OpenWithKeyringVersioned(path, keys, OpenOptions{})
+}
+
+// OpenWithKeyringVersioned 创建数据库、按配置版本号与数据库 schema_migrations 的差异执行迁移，
+// 然后执行应用层字段加密迁移/密钥轮换。主密钥缺失时拒绝打开。
+func OpenWithKeyringVersioned(path string, keys *datacrypt.Keyring, opts OpenOptions) (*Store, error) {
 	if keys == nil {
 		return nil, fmt.Errorf("字段加密主密钥未初始化")
 	}
@@ -78,7 +105,7 @@ func OpenWithKeyring(path string, keys *datacrypt.Keyring) (*Store, error) {
 	// 仅服务用户可读（非 POSIX 系统上为尽力而为）。
 	_ = os.Chmod(path, 0o600)
 	s := &Store{db: db, keys: keys}
-	if err := s.migrate(context.Background()); err != nil {
+	if err := s.migrateVersioned(context.Background(), opts); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -136,18 +163,39 @@ func loadMigrations() ([]migration, error) {
 	return out, nil
 }
 
-// migrate 加载内嵌迁移并应用到当前数据库。
-func (s *Store) migrate(ctx context.Context) error {
+// LatestSchemaVersion 返回内嵌 SQL 迁移的最大版本号（从文件名自动解析，不写死）。
+func LatestSchemaVersion() (int, error) {
+	migrations, err := loadMigrations()
+	if err != nil {
+		return 0, err
+	}
+	latest := 0
+	for _, m := range migrations {
+		if m.Version > latest {
+			latest = m.Version
+		}
+	}
+	return latest, nil
+}
+
+// migrateVersioned 加载内嵌迁移并按配置版本号驱动应用到当前数据库。
+func (s *Store) migrateVersioned(ctx context.Context, opts OpenOptions) error {
 	migrations, err := loadMigrations()
 	if err != nil {
 		return err
 	}
-	return s.applyMigrations(ctx, migrations)
+	return s.applyVersionedMigrations(ctx, migrations, opts)
 }
 
-// applyMigrations 负责迁移表初始化、旧格式迁移表升级，并按版本差顺序执行迁移。
-// 每个迁移在独立事务中执行 SQL 并写入 schema_migrations；失败回滚且不记录版本。
+// applyMigrations 保留直接调用语义：按 schemaVersion=0 对传入迁移列表进行版本化应用。
 func (s *Store) applyMigrations(ctx context.Context, migrations []migration) error {
+	return s.applyVersionedMigrations(ctx, migrations, OpenOptions{})
+}
+
+// applyVersionedMigrations 负责迁移表初始化、旧格式迁移表升级，并按版本差顺序执行迁移。
+// 每个迁移在独立事务中执行 SQL 并写入 schema_migrations；失败回滚且不记录版本。
+// schema_migrations 继续保留用于审计与兼容旧库，config.json 的 schemaVersion 是启动迁移的驱动版本。
+func (s *Store) applyVersionedMigrations(ctx context.Context, migrations []migration, opts OpenOptions) error {
 	if err := s.ensureMigrationTable(ctx); err != nil {
 		return err
 	}
@@ -155,14 +203,74 @@ func (s *Store) applyMigrations(ctx context.Context, migrations []migration) err
 	if err != nil {
 		return err
 	}
+	latest := 0
 	for _, m := range migrations {
+		if m.Version > latest {
+			latest = m.Version
+		}
+	}
+	appliedMax := 0
+	for version := range applied {
+		if version > appliedMax {
+			appliedMax = version
+		}
+	}
+	if opts.SchemaVersion < 0 {
+		return fmt.Errorf("配置 schemaVersion=%d 非法：不能为负数", opts.SchemaVersion)
+	}
+	if opts.SchemaVersion > latest {
+		return fmt.Errorf(
+			"配置 schemaVersion=%d 高于当前程序支持的最新数据库迁移版本 %d，已拒绝启动（请检查 config.json 是否被手动改高，或使用了旧版本程序）",
+			opts.SchemaVersion, latest)
+	}
+	if appliedMax > latest {
+		return fmt.Errorf(
+			"数据库已应用迁移版本 %d 高于当前程序支持的最新版本 %d，已拒绝启动（请升级程序或恢复数据库备份）",
+			appliedMax, latest)
+	}
+	if opts.SchemaVersion > appliedMax {
+		return fmt.Errorf(
+			"配置 schemaVersion=%d 高于数据库实际已应用迁移版本 %d，版本不一致，已拒绝启动（配置版本不能超前于数据库；请检查是否手动修改 config.json 或数据库被回退）",
+			opts.SchemaVersion, appliedMax)
+	}
+
+	effective := opts.SchemaVersion
+	if opts.SchemaVersion < appliedMax {
+		effective = appliedMax
+		if opts.OnSchemaVersionUpdate != nil {
+			if err := opts.OnSchemaVersionUpdate(SchemaVersionUpdate{
+				Version:  effective,
+				Previous: opts.SchemaVersion,
+				Reason:   "aligned",
+			}); err != nil {
+				return fmt.Errorf("配置 schemaVersion 对齐数据库版本 %d 时写回失败: %w", effective, err)
+			}
+		}
+	}
+	for _, m := range migrations {
+		if m.Version <= effective {
+			continue
+		}
 		if _, ok := applied[m.Version]; ok {
+			effective = m.Version
 			continue
 		}
 		if err := s.execMigration(ctx, m); err != nil {
 			return err
 		}
 		applied[m.Version] = m.Name
+		previous := effective
+		effective = m.Version
+		if opts.OnSchemaVersionUpdate != nil {
+			if err := opts.OnSchemaVersionUpdate(SchemaVersionUpdate{
+				Version:   effective,
+				Previous:  previous,
+				Reason:    "migrated",
+				Migration: m.Name,
+			}); err != nil {
+				return fmt.Errorf("迁移 %s 已提交但写回配置 schemaVersion=%d 失败: %w", m.Name, effective, err)
+			}
+		}
 	}
 	return nil
 }
