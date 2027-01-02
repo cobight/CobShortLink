@@ -50,7 +50,7 @@
 
 | 路由 | 页面 | 所需权限 |
 | --- | --- | --- |
-| `/forms/templates` | 表单模板列表（查看弹框含手机预览、规则 JSON、历史版本时间线与历史快照预览/恢复；删除确认、进入设计、从启用模板创建表单） | `form:template:read`；新建/设计/删除/恢复历史版本需 `form:template:write`；从模板创建表单需 `form:write` |
+| `/forms/templates` | 表单模板列表（查看弹框含 9:16 固定比例手机预览、规则 JSON、历史版本时间线与历史快照预览/恢复；删除确认、进入设计、从启用模板创建表单） | `form:template:read`；新建/设计/删除/恢复历史版本需 `form:template:write`；从模板创建表单需 `form:write` |
 | `/forms/templates/new` | 新建表单模板 | `form:template:write` |
 | `/forms/templates/:id/design` | 表单模板设计器（懒加载，显示当前版本并支持保存时填写版本说明） | `form:template:write` |
 | `/forms` | 表单管理列表（新建/编辑/启停/密码/二维码与链接/删除） | `form:read`；写操作需 `form:write`；生成短链需额外 `link:write`（域名下拉需 `domain:read`）；提交记录入口需 `form:submission:read` |

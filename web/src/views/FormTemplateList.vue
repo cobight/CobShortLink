@@ -439,12 +439,17 @@ onBeforeUnmount(() => {
     <el-dialog
       v-model="detailOpen"
       title="模板详情"
-      width="min(880px, 94vw)"
-      top="4vh"
+      width="min(880px, 96vw)"
+      top="2vh"
       destroy-on-close
       append-to-body
+      class="template-detail-dialog"
     >
-      <div v-loading="detailLoading" class="template-detail">
+      <div
+        v-loading="detailLoading"
+        class="template-detail"
+        :class="{ 'has-history-banner': !!versionPreview }"
+      >
         <el-alert v-if="detailError" :title="detailError" type="error" :closable="false" show-icon />
         <template v-else-if="detail">
           <el-descriptions :column="2" border size="small" class="template-meta">
@@ -647,6 +652,11 @@ onBeforeUnmount(() => {
   word-break: break-word;
 }
 
+/* 历史版本横幅会占用额外高度，预览历史快照时同步收紧手机外框，保持 9:16 且不超出视口。 */
+.template-detail.has-history-banner :deep(.template-phone-frame) {
+  --phone-frame-height: min(580px, calc(100dvh - 500px), calc(100cqi * 16 / 9));
+}
+
 .history-preview-banner {
   display: flex;
   align-items: center;
@@ -821,5 +831,82 @@ onBeforeUnmount(() => {
   color: var(--hb-text);
   word-break: break-word;
   overflow-wrap: anywhere;
+}
+
+/* 窄视口下压缩模板元信息与标签栏高度，把更多空间留给 9:16 手机预览。 */
+@media (max-width: 760px) {
+  :global(.template-detail-dialog) {
+    padding: 12px;
+    margin-top: 2vh !important;
+  }
+
+  :global(.template-detail-dialog .el-dialog__header) {
+    padding-bottom: 8px;
+  }
+
+  :global(.template-detail-dialog .el-dialog__body) {
+    padding: 8px 0;
+  }
+
+  :global(.template-detail-dialog .el-dialog__footer) {
+    padding-top: 8px;
+  }
+
+  .template-meta :deep(.el-descriptions__body) {
+    font-size: 11px;
+    line-height: 1.4;
+  }
+
+  .template-meta :deep(.el-descriptions__label),
+  .template-meta :deep(.el-descriptions__content) {
+    padding: 4px 6px !important;
+    font-size: 11px;
+    line-height: 1.4;
+  }
+
+  .template-tabs {
+    margin-top: 8px;
+  }
+
+  .template-tabs :deep(.el-tabs__header) {
+    margin-bottom: 8px;
+  }
+
+  .template-tabs :deep(.el-tabs__item) {
+    height: 34px;
+    line-height: 34px;
+    padding: 0 10px;
+    font-size: 13px;
+  }
+
+  .preview-pane {
+    gap: 6px;
+  }
+
+  .preview-tip {
+    max-width: 330px;
+    font-size: 11px;
+    line-height: 1.45;
+  }
+
+  .history-preview-banner {
+    margin-top: 8px;
+    padding: 6px 8px;
+    gap: 6px;
+    font-size: 11px;
+  }
+
+  .history-preview-copy {
+    min-width: 120px;
+    line-height: 1.35;
+  }
+
+  .history-preview-copy strong {
+    font-size: 12px;
+  }
+
+  .template-detail.has-history-banner :deep(.template-phone-frame) {
+    --phone-frame-height: min(540px, calc(100dvh - 440px), calc(100cqi * 16 / 9));
+  }
 }
 </style>

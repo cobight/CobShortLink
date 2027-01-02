@@ -5,6 +5,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import 'vant/lib/index.css'
 import '@/styles/formThemes.css'
 import MobileFormPreview from '@/components/MobileFormPreview.vue'
+import PhoneFrame from '@/components/PhoneFrame.vue'
 import { formApi } from '@/api/forms'
 import type { FormSchema, FormSchemaRule, FormTemplate, FormTemplateConflictCurrent } from '@/types'
 import { errorText, formatUnixTime } from '@/utils/format'
@@ -1130,28 +1131,35 @@ onBeforeUnmount(() => {
 
         <section class="designer-panel stage-panel">
           <div class="phone-stage">
-            <div
-              class="phone-shell"
-              :data-form-theme="theme"
-              data-testid="phone-shell"
-              @dragover="onShellDragOver"
-              @drop="onShellDrop"
-            >
-              <div class="phone-device">
-                <div class="phone-statusbar">
-                  <span class="phone-time">9:41</span>
-                  <span class="phone-status-icons">
-                    <span class="phone-signal"><i v-for="n in 4" :key="n"></i></span>
-                    <span class="phone-wifi"></span>
-                    <span class="phone-battery"><i></i></span>
-                  </span>
-                </div>
-                <div class="phone-appbar">
-                  <span class="phone-appbar-back">‹</span>
-                  <span class="phone-appbar-title">{{ name.trim() || '填写表单' }}</span>
-                  <span class="phone-appbar-more">···</span>
-                </div>
-                <div ref="phoneScreen" class="phone-screen" @click.self="deselect">
+            <div class="phone-stage-viewport">
+              <div
+                class="phone-shell phone-frame"
+                :data-form-theme="theme"
+                data-testid="phone-shell"
+                @dragover="onShellDragOver"
+                @drop="onShellDrop"
+              >
+                <div class="phone-device phone-frame-device">
+                  <div class="phone-statusbar phone-frame-statusbar">
+                    <span class="phone-time phone-frame-time">9:41</span>
+                    <span class="phone-status-icons phone-frame-status-icons">
+                      <span class="phone-signal phone-frame-signal"><i v-for="n in 4" :key="n"></i></span>
+                      <span class="phone-wifi phone-frame-wifi"></span>
+                      <span class="phone-battery phone-frame-battery"><i></i></span>
+                    </span>
+                  </div>
+                  <div class="phone-appbar phone-frame-appbar">
+                    <span class="phone-appbar-back phone-frame-appbar-back">‹</span>
+                    <span class="phone-appbar-title phone-frame-appbar-title">
+                      {{ name.trim() || '填写表单' }}
+                    </span>
+                    <span class="phone-appbar-more phone-frame-appbar-more">···</span>
+                  </div>
+                  <div
+                    ref="phoneScreen"
+                    class="phone-screen phone-frame-screen"
+                    @click.self="deselect"
+                  >
                   <div class="phone-page" @click.self="deselect">
                     <div class="phone-form-header" @click.self="deselect">
                       <h1 class="phone-form-title">{{ name.trim() || '未命名表单' }}</h1>
@@ -1364,8 +1372,9 @@ onBeforeUnmount(() => {
                       <div class="phone-footer-note">CobShortLink 表单</div>
                     </div>
                   </div>
+                  </div>
+                  <div class="phone-homebar phone-frame-homebar"><span></span></div>
                 </div>
-                <div class="phone-homebar"><span></span></div>
               </div>
             </div>
             <div class="phone-tip">拖动字段可调整顺序；触屏与键盘可用字段工具栏和快捷键操作</div>
@@ -1863,15 +1872,21 @@ onBeforeUnmount(() => {
       append-to-body
       class="designer-preview-dialog"
     >
-      <div class="preview-frame">
-        <div class="preview-frame-inner" :data-form-theme="theme">
+      <div class="preview-frame-wrap">
+        <PhoneFrame
+          v-if="previewSchema"
+          class="preview-frame"
+          :theme="theme"
+          :title="previewName"
+          screen-class="preview-frame-inner"
+          data-testid="designer-preview-phone"
+        >
           <MobileFormPreview
-            v-if="previewSchema"
             :schema="previewSchema"
             :name="previewName"
             :description="previewDescription"
           />
-        </div>
+        </PhoneFrame>
       </div>
       <template #footer>
         <div class="preview-footer">
@@ -2243,170 +2258,25 @@ onBeforeUnmount(() => {
   overflow: hidden;
 }
 
-.phone-shell {
-  width: min(375px, 100%);
-  height: 100%;
-  min-height: 480px;
-  max-height: 820px;
-  flex: 1;
-  padding: 10px;
-  border-radius: 46px;
-  background: linear-gradient(155deg, #1f2937 0%, #0f172a 55%, #020617 100%);
-  box-shadow:
-    0 26px 60px rgba(15, 23, 42, 0.28),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-  display: flex;
-  min-width: 0;
-}
-
-.phone-device {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  border-radius: 36px;
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-  background: var(--form-bg, #f6f8fb);
-  color: var(--form-text, #1f2329);
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
-}
-
-.phone-statusbar {
-  flex-shrink: 0;
-  height: 28px;
-  padding: 0 20px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: var(--form-bg, #f6f8fb);
-  color: var(--form-text, #1f2329);
-  font-size: 11px;
-  font-weight: 700;
-}
-
-.phone-status-icons {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-.phone-signal {
-  display: inline-flex;
-  align-items: flex-end;
-  gap: 1.5px;
-  height: 9px;
-}
-
-.phone-signal i {
-  display: block;
-  width: 2px;
-  border-radius: 1px;
-  background: currentColor;
-}
-
-.phone-signal i:nth-child(1) {
-  height: 3px;
-}
-.phone-signal i:nth-child(2) {
-  height: 5px;
-}
-.phone-signal i:nth-child(3) {
-  height: 7px;
-}
-.phone-signal i:nth-child(4) {
-  height: 9px;
-}
-
-.phone-wifi {
-  width: 9px;
-  height: 9px;
-  border-radius: 50% 50% 0 0;
-  border: 2px solid currentColor;
-  border-bottom: none;
-}
-
-.phone-battery {
-  width: 18px;
-  height: 9px;
-  border: 1.5px solid currentColor;
-  border-radius: 3px;
-  padding: 1px;
-  position: relative;
-}
-
-.phone-battery::after {
-  content: '';
-  position: absolute;
-  right: -3px;
-  top: 2px;
-  width: 2px;
-  height: 4px;
-  border-radius: 0 1px 1px 0;
-  background: currentColor;
-}
-
-.phone-battery i {
-  display: block;
-  width: 70%;
-  height: 100%;
-  border-radius: 1px;
-  background: currentColor;
-}
-
-.phone-appbar {
-  flex-shrink: 0;
-  height: 42px;
-  padding: 0 14px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  background: var(--form-card, #fff);
-  border-bottom: 1px solid var(--form-divider, #eef0f3);
-  color: var(--form-text, #1f2329);
-}
-
-.phone-appbar-back,
-.phone-appbar-more {
-  width: 28px;
-  font-size: 20px;
-  line-height: 1;
-  color: var(--form-muted, #646a73);
-}
-
-.phone-appbar-back {
-  font-size: 24px;
-}
-
-.phone-appbar-more {
-  text-align: right;
-  letter-spacing: 1px;
-}
-
-.phone-appbar-title {
-  flex: 1;
-  min-width: 0;
-  text-align: center;
-  font-size: 14px;
-  font-weight: 650;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.phone-screen {
+/* 用容器查询单位同时约束高度与宽度，确保设计器手机壳始终为 9:16 且不超出舞台。 */
+.phone-stage-viewport {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  background: var(--form-bg-gradient, linear-gradient(180deg, #eef4ff 0, #f6f8fb 190px, #f6f8fb 100%));
-  color: var(--form-text, #1f2329);
-  scrollbar-width: thin;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  container-type: size;
+}
+
+.phone-stage-viewport .phone-frame {
+  --phone-frame-height: min(760px, 100cqh, calc(100cqw * 16 / 9));
 }
 
 .phone-page {
   min-height: 100%;
-  padding: 12px 12px 18px;
+  padding: 12px 12px 20px;
 }
 
 .phone-form-header {
@@ -2432,7 +2302,7 @@ onBeforeUnmount(() => {
 }
 
 .phone-card {
-  padding: 12px 12px 14px;
+  padding: 14px 12px 16px;
   border: 1px solid var(--form-card-border, rgba(15, 23, 42, 0.05));
   border-radius: 16px;
   background: var(--form-card, #fff);
@@ -2443,7 +2313,7 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 8px;
   align-items: flex-start;
-  margin-bottom: 8px;
+  margin-bottom: 12px;
   padding: 9px 10px;
   border-radius: 10px;
   background: var(--form-tip-bg, #eff6ff);
@@ -2521,14 +2391,14 @@ onBeforeUnmount(() => {
 }
 
 .drop-slot {
-  height: 8px;
+  height: 12px;
   margin: 0 -4px;
   display: flex;
   align-items: center;
 }
 
 .drop-slot.end {
-  height: 12px;
+  height: 14px;
 }
 
 /* 高亮条使用绝对定位覆盖在间距中，避免拖拽悬停时改变布局高度导致落点抖动。 */
@@ -2552,7 +2422,7 @@ onBeforeUnmount(() => {
 
 .phone-field {
   position: relative;
-  padding: 10px 10px 11px;
+  padding: 11px 11px 12px;
   border: 1px solid var(--form-divider, #eef0f3);
   border-radius: 12px;
   background: var(--form-option-bg, #fff);
@@ -2713,13 +2583,13 @@ onBeforeUnmount(() => {
 .phone-options {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px 10px;
+  gap: 8px 12px;
   padding-top: 3px;
 }
 
 .phone-options.vertical {
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
 }
 
 .phone-option {
@@ -2815,7 +2685,7 @@ onBeforeUnmount(() => {
 }
 
 .phone-submit {
-  margin-top: 10px;
+  margin-top: 14px;
   min-height: 40px;
   border-radius: 999px;
   display: flex;
@@ -2835,7 +2705,7 @@ onBeforeUnmount(() => {
 }
 
 .phone-footer-note {
-  margin-top: 10px;
+  margin-top: 12px;
   text-align: center;
   color: var(--form-muted, #646a73);
   font-size: 10px;
@@ -3184,20 +3054,17 @@ kbd {
   color: #1d4ed8;
 }
 
-.preview-frame {
-  max-width: 430px;
-  margin: 0 auto;
-  padding: 8px;
-  border-radius: 34px;
-  background: linear-gradient(155deg, #1f2937 0%, #0f172a 55%, #020617 100%);
-  box-shadow: 0 18px 45px rgba(15, 23, 42, 0.25);
+/* 预览弹窗手机外框固定 9:16，高度受弹窗内容宽度与视口高度共同约束。 */
+.preview-frame-wrap {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  justify-content: center;
+  container-type: inline-size;
 }
 
-.preview-frame-inner {
-  max-height: 68vh;
-  border-radius: 27px;
-  overflow-y: auto;
-  background: var(--form-bg, #f6f8fb);
+.preview-frame-wrap :deep(.preview-frame) {
+  --phone-frame-height: min(640px, calc(100dvh - 200px), calc(100cqi * 16 / 9));
 }
 
 .preview-footer {
@@ -3248,10 +3115,10 @@ kbd {
     min-height: 0;
   }
 
-  .phone-shell {
-    flex: none;
-    height: min(700px, 78vh);
-    min-height: 540px;
+  .phone-stage-viewport {
+    flex: 0 0 auto;
+    height: min(640px, 68vh);
+    min-height: 320px;
   }
 
   .inspector-body {
@@ -3317,19 +3184,8 @@ kbd {
     min-height: 580px;
   }
 
-  .phone-shell {
-    height: 620px;
-    min-height: 500px;
-    padding: 7px;
-    border-radius: 38px;
-  }
-
-  .phone-device {
-    border-radius: 31px;
-  }
-
   .phone-page {
-    padding: 10px 10px 16px;
+    padding: 10px 10px 18px;
   }
 
   .phone-card {
@@ -3338,7 +3194,7 @@ kbd {
 
   .phone-field-body {
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
   }
 
   .phone-field-label-wrap {

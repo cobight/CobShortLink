@@ -126,7 +126,7 @@ function resetPreview() {
     <div class="mobile-preview-shell">
       <div class="preview-brand">
         <span class="preview-brand-mark">C</span>
-        <span>CobShortLink 表单</span>
+        <span class="preview-brand-name">CobShortLink 表单</span>
         <span class="preview-badge">预览</span>
       </div>
 
@@ -191,11 +191,14 @@ function resetPreview() {
 
 <style scoped>
 .mobile-preview-page {
+  box-sizing: border-box;
+  width: 100%;
   min-height: 100%;
   padding: 16px 12px 26px;
   background: var(--form-bg-gradient);
   color: var(--form-text);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  overflow-x: hidden;
 }
 
 .mobile-preview-shell {
@@ -210,6 +213,15 @@ function resetPreview() {
   padding: 2px 2px 14px;
   color: var(--form-muted);
   font-size: 12px;
+  min-width: 0;
+}
+
+.preview-brand-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .preview-brand-mark {
@@ -226,11 +238,13 @@ function resetPreview() {
 
 .preview-badge {
   margin-left: auto;
+  flex-shrink: 0;
   padding: 1px 8px;
   border-radius: 999px;
   background: var(--form-primary-soft);
   color: var(--form-primary);
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .preview-form-header {
@@ -255,7 +269,7 @@ function resetPreview() {
 }
 
 .preview-card {
-  padding: 16px 16px 20px;
+  padding: 16px 14px 20px;
   border: 1px solid var(--form-card-border);
   border-radius: 16px;
   background: var(--form-card);
@@ -266,17 +280,28 @@ function resetPreview() {
   width: 100%;
 }
 
-.preview-form-renderer :deep(.fc-form-item) {
-  margin-bottom: 10px;
-  padding: 10px 12px;
-  border: 1px solid var(--form-border);
-  border-radius: 10px;
-  background: var(--form-input-bg);
-  color: var(--form-text);
+/* form-create 会把每个字段包在 .fc-form-col 中，间距放在列上才能避免 :last-child 误命中每个字段。 */
+.preview-form-renderer :deep(.fc-form-col) {
+  margin-bottom: 14px;
 }
 
-.preview-form-renderer :deep(.fc-form-item:last-child) {
+.preview-form-renderer :deep(.fc-form-col:last-child) {
   margin-bottom: 0;
+}
+
+.preview-form-renderer :deep(.fc-form-item) {
+  margin-bottom: 0;
+  padding: 12px 12px;
+  border: 1px solid var(--form-border);
+  border-radius: 12px;
+  background: var(--form-input-bg);
+  color: var(--form-text);
+  min-height: 48px;
+  transition: border-color 0.15s ease;
+}
+
+.preview-form-renderer :deep(.fc-form-item:has(.van-field__error-message)) {
+  border-color: color-mix(in srgb, var(--form-danger) 55%, var(--form-border));
 }
 
 .preview-form-renderer :deep(.fc-form-item .van-cell) {
@@ -286,45 +311,118 @@ function resetPreview() {
   background: transparent;
   font-size: 15px;
   color: var(--form-text);
+  min-height: 24px;
 }
 
 .preview-form-renderer :deep(.van-cell::after) {
   display: none;
 }
 
-.preview-form-renderer :deep(.van-field__label) {
-  max-width: 44%;
+.preview-form-renderer :deep(.fc-form-item .van-field__label) {
+  max-width: 42%;
+  margin-right: 10px;
+  padding-right: 0;
   color: var(--form-text);
-  font-size: 15px;
+  font-size: 14px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.preview-form-renderer :deep(.van-field__label--required::before) {
+  color: var(--form-danger);
+}
+
+.preview-form-renderer :deep(.fc-form-title) {
+  font-weight: 500;
+}
+
+.preview-form-renderer :deep(.fc-form-item .van-field__value) {
+  min-width: 0;
+  color: var(--form-text);
+}
+
+.preview-form-renderer :deep(.van-field__body) {
+  min-height: 24px;
+  align-items: center;
 }
 
 .preview-form-renderer :deep(.van-field__control) {
   color: var(--form-text);
-  font-size: 16px;
+  font-size: 15px;
+  line-height: 1.5;
+  min-height: 24px;
+  padding: 0;
+}
+
+.preview-form-renderer :deep(.van-field__control--min-height) {
+  min-height: 68px;
 }
 
 .preview-form-renderer :deep(.van-field__control::placeholder) {
   color: var(--form-placeholder);
 }
 
-.preview-form-renderer :deep(.van-radio-group--horizontal),
-.preview-form-renderer :deep(.van-checkbox-group--horizontal) {
+.preview-form-renderer :deep(.van-field__right-icon),
+.preview-form-renderer :deep(.van-cell__right-icon) {
+  color: var(--form-muted);
+  font-size: 14px;
+}
+
+.preview-form-renderer :deep(.van-field__error-message) {
+  margin-top: 6px;
+  padding-top: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--form-danger);
+}
+
+.preview-form-renderer :deep(.van-radio-group),
+.preview-form-renderer :deep(.van-checkbox-group) {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px 16px;
-  padding: 4px 0;
+  align-items: flex-start;
+  gap: 10px 16px;
+  width: 100%;
+  padding: 2px 0;
+}
+
+.preview-form-renderer :deep(.van-radio-group--vertical),
+.preview-form-renderer :deep(.van-checkbox-group--vertical) {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  gap: 10px;
 }
 
 .preview-form-renderer :deep(.van-radio),
 .preview-form-renderer :deep(.van-checkbox) {
   margin-right: 0;
+  min-height: 24px;
+  align-items: center;
   color: var(--form-text);
+}
+
+.preview-form-renderer :deep(.van-radio__label),
+.preview-form-renderer :deep(.van-checkbox__label) {
+  color: var(--form-text);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.preview-form-renderer :deep(.van-switch) {
+  flex-shrink: 0;
+}
+
+.preview-form-renderer :deep(._fc-date-picker),
+.preview-form-renderer :deep(._fc-time-picker),
+.preview-form-renderer :deep(._fc-select) {
+  width: 100%;
 }
 
 .preview-form-renderer :deep(._fc-date-picker .van-field),
 .preview-form-renderer :deep(._fc-time-picker .van-field),
 .preview-form-renderer :deep(._fc-select .van-field) {
   padding: 0;
+  width: 100%;
 }
 
 .preview-empty {
@@ -451,5 +549,29 @@ function resetPreview() {
   color: var(--form-muted);
   font-size: 12px;
   line-height: 1.6;
+}
+
+/* 窄视口下手机内宽有限，适度收紧内边距，保持字段间距与可读性。 */
+@media (max-width: 760px) {
+  .mobile-preview-page {
+    padding: 12px 10px 22px;
+  }
+
+  .preview-card {
+    padding: 14px 10px 18px;
+  }
+
+  .preview-form-renderer :deep(.fc-form-col) {
+    margin-bottom: 12px;
+  }
+
+  .preview-form-renderer :deep(.fc-form-item) {
+    padding: 10px 10px;
+  }
+
+  .preview-form-renderer :deep(.fc-form-item .van-field__label) {
+    margin-right: 8px;
+    font-size: 13px;
+  }
 }
 </style>
