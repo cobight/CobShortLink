@@ -59,7 +59,7 @@ func TestServiceTemplateSnapshotAndDeleteConstraint(t *testing.T) {
 		Rules: []map[string]any{
 			{"type": "input", "field": "name", "title": "姓名", "validate": []any{map[string]any{"required": true}}},
 		},
-		Settings: map[string]any{"submitText": "提交"},
+		Settings: map[string]any{"submitText": "提交", "theme": "sakura"},
 	}
 	tpl, err := svc.CreateTemplate(ctx, TemplateInput{Name: " 报名模板 ", Description: " 描述 ", Schema: schema1}, actor)
 	if err != nil {
@@ -90,6 +90,9 @@ func TestServiceTemplateSnapshotAndDeleteConstraint(t *testing.T) {
 	}
 	if len(form.Schema.Rules) != 2 || form.Version != 1 || form.Status != 1 || form.PublicID == "" {
 		t.Fatalf("表单快照异常: %+v", form)
+	}
+	if form.Schema.Settings["theme"] != "sakura" || form.Schema.Settings["submitText"] != "提交" {
+		t.Fatalf("模板 settings（含主题）未复制到表单快照: %+v", form.Schema.Settings)
 	}
 	if err := ValidatePublicID(form.PublicID); err != nil {
 		t.Fatalf("自动生成的 publicId 非法: %v", err)

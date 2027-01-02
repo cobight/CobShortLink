@@ -92,7 +92,7 @@
 | IP 库 | `ip2region`（`service` 包，BufferCache） | 离线、微秒级、自带 ISO 码 |
 | 图片 | `golang.org/x/image`（webp + draw） | 官方扩展 |
 | 二维码 | `skip2/go-qrcode` | 链接二维码 PNG 生成与下载已实现 |
-| 前端 | Vue3 + TypeScript + Vite + Element Plus + Pinia + Vue Router 5；表单设计器 `@form-create/designer` + `@form-create/element-ui`；公开移动端填表页 `vant` + `@form-create/vant`（独立懒加载入口，不加载管理端依赖） | 熟悉、组件全；版本见 `web/package.json` |
+| 前端 | Vue3 + TypeScript + Vite + Element Plus + Pinia + Vue Router 5；表单设计器自建移动端手机壳与属性面板（Vant H5 风格字段预览，不再加载 `@form-create/designer`）；完整预览与公开移动端填表页共用 `vant` + `@form-create/vant`（公开页独立懒加载入口，不加载管理端依赖）；主题共用 `src/styles/formThemes.css` CSS 变量 | 熟悉、组件全；版本见 `web/package.json` |
 | 前端托管 | `//go:embed all:web/dist` | 单二进制（`web/dist` 随仓库提交） |
 | 镜像 | 多阶段构建，Alpine 运行镜像 + tzdata（版本见 `deploy/docker/Dockerfile`） | 可排查，体积可控 |
 
@@ -110,7 +110,7 @@ golang.org/x/crypto
 github.com/skip2/go-qrcode
 ```
 
-前端表单设计器依赖说明：`@form-create/designer` 未启用的富文本组件会传递引入存在高危公告且无修复版本的 `wangeditor`；`web/package.json` 的 `overrides` 将其替换为本地最小桩包 `web/vendor/component-wangeditor-stub`，并升级传递依赖 `glob`、`editorconfig`、`minimatch`，以满足 `npm audit --omit=dev --audit-level=high`。设计器左菜单隐藏富文本等后端不支持的组件。
+前端依赖与历史设计器说明：表单设计器已改为自建移动端手机壳与属性面板，运行时不再加载 `@form-create/designer`/`@form-create/element-ui`；为保持锁文件与审计基线暂保留这两个历史依赖。`@form-create/designer` 未启用的富文本组件会传递引入存在高危公告且无修复版本的 `wangeditor`，`web/package.json` 的 `overrides` 仍将其替换为本地最小桩包 `web/vendor/component-wangeditor-stub`，并升级传递依赖 `glob`、`editorconfig`、`minimatch`，以满足 `npm audit --omit=dev --audit-level=high`。
 
 ## 4. 代码结构（单模块）
 
@@ -152,12 +152,13 @@ cob-short-link/
 │   ├── admin/main.ts           # Element Plus / Pinia / 管理路由
 │   ├── public/{main.ts,PublicForm.vue,LocationPanel.vue,formEngine.ts,location.ts,public.css}
 │   ├── views/{Login,ForcePassword,Forbidden,LinkList,LinkDetail,OperationLog,MediaLibrary,DomainList,VisitLog,FormTemplateList,FormDesigner,FormList,FormSubmissionList,Settings,UserList,RoleList}.vue
-│   ├── components/{LinkFormDialog,FormCreateDialog,FormEditDialog,MediaPicker,ImageDropZone,CountrySelect,DomainSelect,ModeTag,StatCards,PermCheckbox,ServerStatusCard,UpdateNotice}.vue
+│   ├── components/{LinkFormDialog,FormCreateDialog,FormEditDialog,MediaPicker,ImageDropZone,CountrySelect,DomainSelect,ModeTag,StatCards,PermCheckbox,ServerStatusCard,UpdateNotice,MobileFormPreview}.vue
 │   ├── layouts/AppLayout.vue
 │   ├── stores/{auth,server}.ts
 │   ├── router/index.ts            # meta.perm / meta.public + 守卫
 │   ├── api/{index,forms,publicForms}.ts
-│   ├── utils/{formSchema,form,format,appVersion,appUpdate,chunkRecovery}.ts
+│   ├── utils/{formSchema,formDesigner,formThemes,mobileRenderer,form,format,appVersion,appUpdate,chunkRecovery}.ts
+│   ├── styles/formThemes.css       # 6 套表单主题 --form-*/--van-* 变量
 │   ├── {App.vue,styles.css,types.ts,env.d.ts}
 │   └── ...
 ├── scripts/{check-permissions.sh,smoke.sh,dev.ps1}
@@ -544,6 +545,7 @@ CREATE TABLE IF NOT EXISTS form_submissions (
 - `POST /forms` 生成短链时复用 `shortlink.Service.Create`：必须提供 `domainId` 且域名存在（由短链服务校验），以表单名称作为短链标题，目标地址为公开页地址；若 `linkId` 同时传入或无法确定公开基础地址则返回 400。失败回滚刚创建的表单，不留下半完成表单或短链日志。
 - 表单二维码内容优先使用有效关联短链；若短链已停用、删除或非跳转类型，则回退公开页地址。管理端列表/详情/创建/更新/密码接口响应都不泄露密码哈希；创建短链权限在 `form:write` 基础上额外校验 `link:write`。
 - 隐藏定位字段（`type=hidden_location`）为非必填字段，schema 白名单新增 `props.allowManual`（布尔，默认 true），`props.precision`（0-10 整数，默认 6 位小数，与 `validateProps` 一致）；`validate` 中 `required:true` 被拒绝。提交对象允许 `source=browser/manual`（必须同时带合法 `lat`/`lng`）与降级来源 `denied/unavailable/timeout/unsupported`（可不带坐标且绝不接受编造坐标）；经纬度按字段精度四舍五入，`accuracy` 保留 2 位小数、限制 0-1000000，`capturedAt` 为整数秒。
+- 表单主题通过 `settings.theme` 持久化，schema 白名单仅允许 `^[a-z][a-z0-9_-]{0,31}$`；模板创建表单时复制完整 settings 快照；旧模板无 `theme` 时前端回退默认蓝主题。公开 GET 在密码未解锁时额外返回非敏感 `theme` 字段供密码页保持主题一致，仍绝不返回 `rules`/`schema`/完整 `settings`。
 
 ### 6.7 公开表单接口（匿名，显式 `a.public(...)` 包装）
 
@@ -551,7 +553,7 @@ CREATE TABLE IF NOT EXISTS form_submissions (
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `GET` | `/public/forms/{publicId}` | 停用 410（`form_unavailable`）、未知/已删除 404；始终返回 `publicId/name/title/description/passwordRequired`；无密码或 Cookie 已验证时返回 `version/formVersion/schemaVersion/allowEdit/rules/settings/schema`；需密码且未验证时只返回 `passwordRequired:true` 与提示，绝不返回字段规则 |
+| `GET` | `/public/forms/{publicId}` | 停用 410（`form_unavailable`）、未知/已删除 404；始终返回 `publicId/name/title/description/passwordRequired`，配置了主题时额外返回非敏感 `theme`；无密码或 Cookie 已验证时返回 `version/formVersion/schemaVersion/allowEdit/rules/settings/schema`；需密码且未验证时只返回 `passwordRequired:true`、提示与非敏感 `theme`，绝不返回字段规则/完整 settings |
 | `POST` | `/public/forms/{publicId}/verify-password` | `{password}`；bcrypt 校验；按 IP+表单统计失败，达到上限返回 429 `rate_limited`；错误返回 401 `invalid_credentials`；成功下发 `cob_form_access` Cookie（HttpOnly、SameSite=Lax、按请求协议 Secure、Path 包含 adminPath 与 publicId、有效期 `formAccessTTLMinutes`）；Cookie 使用 HMAC-SHA256 签名，绑定 publicId、`password_version`、过期时间 |
 | `POST` | `/public/forms/{publicId}/submissions` | 请求体 `{data:{...}}`（最大 256KB）；有密码时必须带有效访问 Cookie（否则 403 `form_password_required`）；按 IP+表单提交限流；成功 201 返回 `{submission, editToken}`（`editToken` 仅本次明文返回，DB 存 SHA-256 哈希） |
 | `GET` | `/public/forms/{publicId}/submissions/{sid}` | 需请求头 `X-Edit-Token`；有密码表单同时要求有效访问 Cookie；错误/缺失 token 或跨表单访问 404；返回 schema 快照、data、revision、createdAt/updatedAt |
@@ -560,7 +562,7 @@ CREATE TABLE IF NOT EXISTS form_submissions (
 - 公开接口响应统一 `Cache-Control: no-store`；日志只记录方法/路径/状态/IP，不记录请求体、密码或表单 PII。
 - 密码表单修改密码后 `password_version` 变化，旧 Cookie 立即失效；旧的 edit token 仍绑定提交记录，但再次访问/修改前需用新密码重新验证 Cookie。
 - 公开表单 Cookie 签名密钥：优先 `COB_SHORT_LINK_FORM_SIGNING_KEY`，其次复用 `COB_SHORT_LINK_MEDIA_SIGNING_KEY`，都未配置时启动随机生成（重启后旧 Cookie 失效，需要重新输入表单密码）。
-- 公开移动端填表页路径为管理端域名根路径 `/form/{publicId}`（不带 `adminPath` 前缀），由 Go 管理端口 SPA fallback 提供；页面资源与公开 API 仍按管理端前缀加载。前端按路径选择独立公开入口（`src/public/main.ts`，加载 Vant + `@form-create/vant`），不加载 Element Plus、表单设计器或后台路由/鉴权代码；`meta.public` 页面不要求登录或管理权限，`meta.guestOnly` 仅用于登录页的已登录跳转。
+- 公开移动端填表页路径为管理端域名根路径 `/form/{publicId}`（不带 `adminPath` 前缀），由 Go 管理端口 SPA fallback 提供；页面资源与公开 API 仍按管理端前缀加载。前端按路径选择独立公开入口（`src/public/main.ts`，加载 Vant + `@form-create/vant`），不加载 Element Plus、表单设计器或后台路由/鉴权代码；`meta.public` 页面不要求登录或管理权限，`meta.guestOnly` 仅用于登录页的已登录跳转。公开页主题通过 `document.documentElement` 的 `data-form-theme` 与 `--form-*`/`--van-*` CSS 变量应用到整页及 teleport 弹层/toast，卸载时移除属性。
 - 表单公开链接、关联短链目标与二维码内容由 `publicBaseURL`（或请求推断地址）生成；公开页对外地址与实际填写的 Host 不一致时应在部署配置中固定 `COB_SHORT_LINK_PUBLIC_BASE_URL`。
 
 ## 7. 关键实现约定
@@ -643,7 +645,7 @@ form:submission:read  form:submission:delete
 | `operator` | 运营 | `link:read/write`、`media:read/write`、`visit:read`、`domain:read`、`form:template:read`、`form:read`、`form:write`、`form:submission:read`。**无 `link:delete`、无 `media:delete`、无 `link:audit`/`link:restore`、无 `form:template:write`、无 `form:submission:delete`**，只能禁用链接 |
 | `viewer` | 只读 | `link:read`、`media:read`、`visit:read`、`domain:read`、`form:template:read`、`form:read`；**无 `link:audit`/`link:restore`、无 `settings:read`、无 `form:write`、无 `form:submission:read`/`delete`** |
 
-> 表单模块已完成 P1A/P1B 后端（表/迁移/权限/规则与提交校验/store/领域服务、管理端 API 与公开填表 API）、P2 管理端页面（模板列表、`@form-create/designer` 设计器、表单管理列表、提交记录）、P3 公开移动端填表页 `/form/{publicId}`（Vant 4 + `@form-create/vant`）、P4 表单短链/二维码联动、`publicBaseURL` 与完整表单管理交互，以及 P5 隐藏定位字段配置、浏览器定位采集、降级对象与手动经纬度降级。
+> 表单模块已完成 P1A/P1B 后端（表/迁移/权限/规则与提交校验/store/领域服务、管理端 API 与公开填表 API）、P2 管理端页面（模板列表、移动端手机壳表单设计器、表单管理列表、提交记录）、P3 公开移动端填表页 `/form/{publicId}`（Vant 4 + `@form-create/vant`）、P4 表单短链/二维码联动、`publicBaseURL` 与完整表单管理交互、P5 隐藏定位字段配置/浏览器定位采集/降级对象/手动经纬度降级，以及 6 套表单主题（设计器手机壳、完整预览与公开页统一样式）。
 
 - 运营点"删除"在 UI 上不可见，直接调 `DELETE /links/{id}` 返回 403；禁用（`POST /links/{id}/status`）走 `link:write`，允许。
 
@@ -679,8 +681,9 @@ form:submission:read  form:submission:delete
 | `/form/:publicId` | 公开移动端填表页（根路径、无管理端布局） | 无（公开，`meta.public`） |
 
 - 侧边栏一级「表单」目录包含「表单模板」「表单管理」，按权限过滤子项；无 `form:template:write` 时模板列表不显示新建、设计、删除入口，直接访问设计器路由由路由守卫跳转 `/403`。
-- 设计器加载/保存后端 `{version,rules,settings}`，规则经前端白名单清洗后提交；预览使用 `@form-create/element-ui` 渲染，保存失败与未保存离开均有提示。
-- 设计器提供表单级「隐藏定位字段（hidden_location）」开关（默认关闭并带说明文字），可配置字段标题、字段说明、经纬度小数位（0-10，默认 6）和定位失败时是否允许手动填写；保存时注入 `hidden_location` 规则并计入字段数，加载时回显，预览中以说明条展示隐藏字段而不交给表单组件渲染；字段标识默认 `location`，与普通字段冲突时自动避让。
+- 设计器加载/保存后端 `{version,rules,settings}`，规则经前端白名单清洗后提交；输出布局为左侧组件面板（单行/多行/数字/手机号/身份证/邮箱/日期/时间/下拉/单选/多选/开关/隐藏定位共 13 项，可拖拽到手机壳指定位置或点击添加到末尾）+ 中部约 375px 手机外形壳（状态栏/顶部条/圆角边框/Home 条/主题背景，Vant H5 风格实时渲染字段，选中高亮，支持拖拽排序、字段工具栏复制/删除/上移/下移，以及方向键切换、Alt+方向键移动、Ctrl/Cmd+D 复制、Delete 删除、Esc 取消选中）+ 右侧属性面板（未选中时编辑提交按钮文案、提交成功提示、主题与隐藏定位，选中时编辑标签、字段标识 field/name、说明、占位符、必填与提示、选项与禁用/方向、长度、数字范围与小数位、预设校验、正则与提示、开关文案、字段宽度）；完整预览通过 `MobileFormPreview.vue` 复用公开页 `buildVantRules`/校验逻辑，以大手机框展示表单、校验提示与预览结果页且不提交真实数据；保存失败、规范化警告、路由未保存确认与 `beforeunload` 提示均保留；旧模板规则（含 `name`、额外 props、组合 validate、style、禁用选项与额外隐藏定位字段）加载回显并在保存时尽量原样保留。
+- 设计器提供表单级「隐藏定位字段（hidden_location）」开关（默认关闭并带说明文字），可通过顶部按钮、组件面板隐藏定位项、手机壳提示条或右侧表单设置打开配置弹框，设置字段标题、字段说明、经纬度小数位（0-10，默认 6）和定位失败时是否允许手动填写；保存时注入 `hidden_location` 规则并计入字段数，加载时回显，预览中以说明条展示隐藏字段而不交给表单组件渲染；字段标识默认 `location`，与普通字段冲突时自动避让并保留旧模板的额外隐藏定位规则。
+- 表单主题实现：`src/utils/formThemes.ts` 定义 6 套主题（默认蓝 `blue`、樱花粉 `sakura`、暗黑 `dark`、简约白 `white`、薄荷绿 `mint`、暖橙 `orange`）与未知值回退 `blue`；`src/styles/formThemes.css` 按 `[data-form-theme]` 定义 `--form-*` 设计变量并映射到 Vant `--van-*` 变量。设计器仅在手机壳/预览容器局部设置 `data-form-theme`，公开页同时在根元素与 `document.documentElement` 设置以覆盖弹层/toast，管理后台其他页面不套用主题；设计器位于 `/forms/templates/new` 与 `/forms/templates/:id/design`，窄屏（≤860px）隐藏侧边栏避免挤压与横向溢出。
 - 表单模板列表在模板启用且具备 `form:write` 时提供「创建表单」入口（跳转 `/forms?createTemplateId=` 并自动打开新建对话框）；表单列表「新建表单」对话框加载启用模板、展示字段数与描述，支持名称/描述/允许修改/可选访问密码/可选生成跳转短链并选择域名（需 `link:write` + `domain:read`），创建成功直接打开链接与二维码弹窗。
 - 表单管理列表按 `form:write` 控制新建/编辑/启停/密码/删除，按 `form:submission:read` 显示提交记录入口；提供编辑元数据与设置、停用确认（提示公开页 410、短链保留）、删除确认（提示级联删除提交记录与关联短链）、密码设置/清除弹窗（仅显示已设置/未设置状态，不回显明文），以及链接与二维码弹窗（短链/公开页地址复制、512 预览、1024 PNG 下载；无短链时提示并使用公开页地址）。
 - 提交记录页按提交快照 schema 生成动态表头与详情字段顺序，选项字段映射 label、开关显示是/否或自定义文案、`hidden_location` 显示经纬度/±精度/来源或降级状态/未采集占位，展示 revision 与更新时间，并按 `form:submission:delete` 控制删除。

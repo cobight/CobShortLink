@@ -21,6 +21,7 @@ import {
 } from 'vant'
 import formCreateMobile from '@form-create/vant'
 import 'vant/lib/index.css'
+import '@/styles/formThemes.css'
 import './public.css'
 import { ensureAppVersion } from '@/utils/appVersion'
 import PublicForm from './PublicForm.vue'

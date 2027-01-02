@@ -93,6 +93,10 @@ func publicFormPayload(f *model.Form, unlocked bool) map[string]any {
 		"description":      f.Description,
 		"passwordRequired": f.HasPassword,
 	}
+	// 主题仅影响视觉样式，不属于敏感字段规则；密码门未解锁前也返回以便主题一致。
+	if theme, ok := f.Schema.Settings["theme"].(string); ok && theme != "" {
+		payload["theme"] = theme
+	}
 	if !f.HasPassword || unlocked {
 		payload["version"] = f.Version
 		payload["formVersion"] = f.Version

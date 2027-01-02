@@ -101,8 +101,10 @@ var (
 
 	allowedSettingsKeys = map[string]bool{
 		"submitText": true, "successMessage": true, "allowEdit": true,
-		"fieldPresets": true,
+		"fieldPresets": true, "theme": true,
 	}
+
+	formThemeRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 	allowedPresets = map[string]bool{
 		"phone": true, "id_card": true, "email": true,
@@ -303,6 +305,12 @@ func ValidateSchema(schema model.FormSchema) error {
 		if v, exists := schema.Settings["allowEdit"]; exists {
 			if _, ok := v.(bool); !ok {
 				return invalidf("settings.allowEdit 必须为布尔值")
+			}
+		}
+		if v, exists := schema.Settings["theme"]; exists {
+			s, ok := v.(string)
+			if !ok || !formThemeRe.MatchString(s) {
+				return invalidf("settings.theme 必须为小写字母开头的 1-32 位主题标识")
 			}
 		}
 		if v, exists := schema.Settings["fieldPresets"]; exists {

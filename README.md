@@ -25,7 +25,8 @@
 - 失效语义：禁用/过期返回 `410` +「链接已消失 / 图片已消失」占位内容，`Cache-Control: no-store`
 - 图片响应支持 `ETag` / `304` / Range
 - 二维码（API 与链接列表弹窗，支持 PNG 下载）、访问日志 CSV 导出、操作记录 CSV 导出、只读设置页
-- 表单：管理端提供表单模板列表（可直接从启用模板创建表单）、基于 `@form-create/designer` 的表单设计器、完整表单管理（新建并可选密码/短链、编辑元数据与设置、启停、密码设置/清除、二维码与链接弹窗、删除确认）和按提交 schema 动态展示的提交记录页面（路由与权限见文档）；公开移动端填表页位于管理端域名根路径 `/form/{publicId}`（不带 `adminPath` 前缀，Vant 4 + `@form-create/vant` 渲染同一份规则，密码保护、提交/修改、结果汇总与本地 editToken 恢复；独立入口不加载 Element Plus/设计器/后台代码）；后端提供模板/表单/提交管理与公开访问 API（规则白名单校验、可选密码与签名 Cookie、公开提交限流、edit token 修改记录）、表单公开访问基础地址 `publicBaseURL`（留空按请求协议与 Host 推断，支持 `trustProxy` 转发头）、创建表单时可选生成跳转短链以及表单二维码 PNG；停用表单公开页返回 410 且保留短链，删除表单级联清理提交记录与关联短链；隐藏定位字段支持设计器配置与公开页采集/手动降级（见下一条）
+- 表单：管理端提供表单模板列表（可直接从启用模板创建表单）、手机外形壳拖动式移动端表单设计器（左侧 13 项组件可拖拽到手机壳指定位置或点击添加到末尾；手机壳内 Vant H5 风格实时渲染字段，选中高亮，支持拖拽排序与工具栏/快捷键复制、删除、上移、下移；右侧属性面板编辑标签、字段标识、占位符、必填、选项、长度/数字范围、预设校验、正则、开关文案与宽度；大手机框完整预览、未保存离开提示、旧模板规则与设置兼容回显）、完整表单管理（新建并可选密码/短链、编辑元数据与设置、启停、密码设置/清除、二维码与链接弹窗、删除确认）和按提交 schema 动态展示的提交记录页面（路由与权限见文档）；公开移动端填表页位于管理端域名根路径 `/form/{publicId}`（不带 `adminPath` 前缀，Vant 4 + `@form-create/vant` 渲染同一份规则，密码保护、提交/修改、结果汇总与本地 editToken 恢复；独立入口不加载 Element Plus/设计器/后台代码）；后端提供模板/表单/提交管理与公开访问 API（规则白名单校验、可选密码与签名 Cookie、公开提交限流、edit token 修改记录）、表单公开访问基础地址 `publicBaseURL`（留空按请求协议与 Host 推断，支持 `trustProxy` 转发头）、创建表单时可选生成跳转短链以及表单二维码 PNG；停用表单公开页返回 410 且保留短链，删除表单级联清理提交记录与关联短链；隐藏定位字段支持设计器配置与公开页采集/手动降级（见下一条）
+- 表单主题：设计器顶部下拉与右侧面板可快速切换 6 套主题（默认蓝、樱花粉、暗黑、简约白、薄荷绿、暖橙），保存到 `settings.theme`（后端白名单校验 `^[a-z][a-z0-9_-]{0,31}$`，模板创建表单时复制 settings 快照，旧模板缺省回退默认蓝）；主题通过 `src/styles/formThemes.css` 的 `--form-*` 与 `--van-*` CSS 变量同时作用于设计器手机壳、完整预览与公开填表页（背景、卡片、输入框、标签、按钮、选项选中态、密码页、结果页/修改页、定位与手动输入、弹窗/toast），管理后台其他页面不套用表单主题
 - 隐藏定位（P5）：设计器可开关配置隐藏定位字段（字段标题/说明、经纬度小数位 0-10 默认 6、定位失败时是否允许手动填写）；公开页仅在 HTTPS/localhost 安全上下文请求浏览器 WGS84 定位，定位失败/拒绝/超时/不支持不阻塞提交，按 `source=denied/timeout/unavailable/unsupported` 记录降级对象；允许时提供 Vant 数字输入手动填写经纬度（纬度 -90~90、经度 -180~180、按字段精度四舍五入），不填也可提交；修改记录支持保留原定位、重新采集或手动覆盖；结果页与后台列表/详情展示纬度、经度、±精度米或降级状态
 - 运行版本与自动更新：服务端构建时注入 `version`/`commit`/`buildTime` 并计算内嵌前端资产摘要，形成 `buildId`（版本、提交、构建时间或前端资产任一变化都会改变）；`/api/v1/ping` 与 `/api/v1/server/status` 返回规范化版本与 `buildId`，SPA 入口页注入版本/构建标识全局变量，侧边栏、登录页、系统状态卡、公开填表页动态展示版本（tag 构建显示 `v1.2.3`，main 分支构建显示短 SHA，本地默认 `dev`）；管理端定时/聚焦/可见性/路由切换检查新版本并展示「发现新版本，点击刷新」提示，无未保存编辑/弹窗/输入焦点时延迟自动刷新，设计器等未保存场景只提示并在刷新后加载新版本；Vite chunk 加载失败自动刷新一次并有冷却防循环；公开填表页不自动刷新打断填写
 - Docker / docker compose / k8s / nginx 样例，空卷自举
@@ -40,7 +41,7 @@
 | 地理 | `ip2region` 离线 IPv4 库 |
 | 图片 | `golang.org/x/image`（PNG/JPEG/GIF/WebP + 缩略图） |
 | 二维码 | `skip2/go-qrcode` |
-| 前端 | Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router 5；表单设计器使用 `@form-create/designer` + `@form-create/element-ui`；公开移动端填表页使用 `vant` + `@form-create/vant` 并独立懒加载（依赖版本以 `web/package.json` 与 `web/package-lock.json` 为准） |
+| 前端 | Vue 3、TypeScript、Vite、Element Plus、Pinia、Vue Router 5；表单设计器使用自建移动端手机壳与属性面板（Vant H5 风格字段预览），完整预览与公开移动端填表页共用 `vant` + `@form-create/vant`（公开页独立懒加载），主题共用 `src/styles/formThemes.css` CSS 变量（依赖版本以 `web/package.json` 与 `web/package-lock.json` 为准） |
 | 部署 | 多阶段 Dockerfile（Node 构建 → Go 编译 → Alpine 运行，具体版本见 `deploy/docker/Dockerfile`）、k3s/Docker |
 
 ## 快速开始

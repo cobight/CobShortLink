@@ -123,9 +123,9 @@ function fieldDescription(state: PublicLocationFieldState): string {
 
 .location-item {
   padding: 12px;
-  border: 1px solid var(--public-border);
+  border: 1px solid var(--form-border);
   border-radius: 12px;
-  background: #fbfcfe;
+  background: var(--form-input-bg);
   scroll-margin-top: 16px;
   scroll-margin-bottom: 160px;
 }
@@ -142,7 +142,7 @@ function fieldDescription(state: PublicLocationFieldState): string {
 }
 
 .location-title {
-  color: var(--public-text);
+  color: var(--form-text);
   font-size: 14px;
   font-weight: 600;
   line-height: 1.5;
@@ -151,7 +151,7 @@ function fieldDescription(state: PublicLocationFieldState): string {
 
 .location-desc {
   margin-top: 2px;
-  color: var(--public-muted);
+  color: var(--form-muted);
   font-size: 12px;
   line-height: 1.6;
   word-break: break-word;
@@ -161,7 +161,7 @@ function fieldDescription(state: PublicLocationFieldState): string {
   padding: 0;
   border: none;
   background: transparent;
-  color: #2563eb;
+  color: var(--form-primary);
   font-size: 12px;
   line-height: 1.6;
   cursor: pointer;
@@ -169,29 +169,29 @@ function fieldDescription(state: PublicLocationFieldState): string {
 }
 
 .location-link-btn:disabled {
-  color: #9ca3af;
+  color: var(--form-placeholder);
   cursor: default;
 }
 
 .location-status {
   margin-top: 8px;
-  color: #1f2937;
+  color: var(--form-text);
   font-size: 13px;
   line-height: 1.65;
   word-break: break-word;
 }
 
 .location-status.degraded {
-  color: #9a3412;
+  color: var(--form-warning-text);
 }
 
 .location-status.error {
-  color: #b91c1c;
+  color: var(--form-danger-text);
 }
 
 .location-note {
   margin-top: 4px;
-  color: #9a3412;
+  color: var(--form-warning-text);
   font-size: 12px;
   line-height: 1.6;
 }
@@ -203,8 +203,8 @@ function fieldDescription(state: PublicLocationFieldState): string {
 .location-manual-box {
   padding: 10px 10px 8px;
   border-radius: 10px;
-  border: 1px solid var(--public-border);
-  background: #fff;
+  border: 1px solid var(--form-border);
+  background: var(--form-card);
 }
 
 .location-manual-head {
@@ -213,7 +213,7 @@ function fieldDescription(state: PublicLocationFieldState): string {
   justify-content: space-between;
   gap: 8px;
   margin-bottom: 2px;
-  color: var(--public-text);
+  color: var(--form-text);
   font-size: 13px;
   font-weight: 600;
 }
@@ -233,8 +233,9 @@ function fieldDescription(state: PublicLocationFieldState): string {
 
 .location-hint {
   margin-top: 4px;
-  color: var(--public-muted);
+  color: var(--form-muted);
   font-size: 12px;
   line-height: 1.6;
 }
 </style>
+

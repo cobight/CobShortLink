@@ -1,12 +1,7 @@
 :root {
-  --van-primary-color: #2563eb;
-  --van-success-color: #16a34a;
-  --van-danger-color: #dc2626;
-  --public-bg: #f2f5fa;
-  --public-card: #ffffff;
-  --public-text: #1f2329;
-  --public-muted: #646a73;
-  --public-border: #e5e7eb;
+  --van-primary-color: var(--form-primary, #2563eb);
+  --van-success-color: var(--form-success-icon, #16a34a);
+  --van-danger-color: var(--form-danger, #dc2626);
 }
 
 html,
@@ -22,8 +17,8 @@ html {
 }
 
 body {
-  background: var(--public-bg);
-  color: var(--public-text);
+  background: var(--form-bg, #f2f5fa);
+  color: var(--form-text, #1f2329);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
   -webkit-font-smoothing: antialiased;
   -webkit-tap-highlight-color: transparent;
@@ -41,7 +36,8 @@ body {
   padding-right: max(12px, env(safe-area-inset-right));
   padding-bottom: calc(24px + env(safe-area-inset-bottom));
   padding-left: max(12px, env(safe-area-inset-left));
-  background: linear-gradient(180deg, #eef4ff 0, #f6f8fb 190px, #f6f8fb 100%);
+  background: var(--form-bg-gradient, linear-gradient(180deg, #eef4ff 0, #f6f8fb 190px, #f6f8fb 100%));
+  color: var(--form-text, #1f2329);
 }
 
 .public-shell {
@@ -55,7 +51,7 @@ body {
   align-items: center;
   gap: 8px;
   padding: 2px 2px 14px;
-  color: #64748b;
+  color: var(--form-muted, #64748b);
   font-size: 12px;
   letter-spacing: 0.02em;
 }
@@ -66,8 +62,8 @@ body {
   border-radius: 7px;
   display: grid;
   place-items: center;
-  background: linear-gradient(135deg, #2563eb, #7c3aed);
-  color: #fff;
+  background: linear-gradient(135deg, var(--form-primary, #2563eb), var(--form-primary-strong, #7c3aed));
+  color: var(--form-on-primary, #fff);
   font-size: 12px;
   font-weight: 800;
 }
@@ -76,8 +72,8 @@ body {
   margin-left: 2px;
   padding: 1px 6px;
   border-radius: 999px;
-  background: rgba(100, 116, 139, 0.12);
-  color: #475569;
+  background: var(--form-primary-soft, rgba(100, 116, 139, 0.12));
+  color: var(--form-primary, #475569);
   font-size: 11px;
   line-height: 1.5;
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -94,11 +90,12 @@ body {
   line-height: 1.35;
   letter-spacing: -0.01em;
   word-break: break-word;
+  color: var(--form-text);
 }
 
 .form-desc {
   margin: 0;
-  color: var(--public-muted);
+  color: var(--form-muted);
   font-size: 14px;
   line-height: 1.7;
   white-space: pre-wrap;
@@ -109,10 +106,10 @@ body {
 .form-card,
 .result-card {
   width: 100%;
-  background: var(--public-card);
-  border: 1px solid rgba(15, 23, 42, 0.05);
+  background: var(--form-card);
+  border: 1px solid var(--form-card-border);
   border-radius: 16px;
-  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
+  box-shadow: var(--form-shadow);
 }
 
 .state-card {
@@ -130,11 +127,12 @@ body {
   margin: 4px 0 0;
   font-size: 19px;
   line-height: 1.4;
+  color: var(--form-text);
 }
 
 .state-card p {
   margin: 0 0 10px;
-  color: var(--public-muted);
+  color: var(--form-muted);
   font-size: 14px;
   line-height: 1.65;
 }
@@ -156,14 +154,14 @@ body {
 
 .password-box {
   padding: 14px;
-  border: 1px solid var(--public-border);
+  border: 1px solid var(--form-border);
   border-radius: 12px;
-  background: #fbfcfe;
+  background: var(--form-input-bg);
 }
 
 .password-tip {
   margin: 0 0 12px;
-  color: var(--public-muted);
+  color: var(--form-muted);
   font-size: 14px;
   line-height: 1.6;
 }
@@ -172,8 +170,8 @@ body {
   margin-bottom: 12px;
   padding: 8px 10px;
   border-radius: 10px;
-  border: 1px solid var(--public-border);
-  background: #fff;
+  border: 1px solid var(--form-border);
+  background: var(--form-card);
 }
 
 .form-card {
@@ -189,8 +187,8 @@ body {
   margin: 0 0 10px;
   padding: 9px 11px;
   border-radius: 8px;
-  background: #eff6ff;
-  color: #1d4ed8;
+  background: var(--form-tip-bg);
+  color: var(--form-tip-text);
   font-size: 13px;
   line-height: 1.6;
 }
@@ -200,42 +198,53 @@ body {
 }
 
 .form-renderer .fc-form-item {
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--form-border);
+  border-radius: 10px;
+  background: var(--form-input-bg);
+  color: var(--form-text);
+}
+
+.form-renderer .fc-form-item:last-child {
   margin-bottom: 0;
 }
 
-.form-renderer .van-cell {
-  padding: 12px 0;
+.form-renderer .fc-form-item .van-cell {
+  padding: 0;
+  border: none;
+  border-radius: 0;
   background: transparent;
   font-size: 15px;
+  color: var(--form-text);
 }
 
 .form-renderer .van-cell::after {
-  left: 0;
-  right: 0;
-  border-color: #eef0f3;
+  display: none;
 }
 
 .form-renderer .van-field__label {
   max-width: 44%;
-  color: var(--public-text);
+  color: var(--form-text);
   font-size: 15px;
   line-height: 1.5;
 }
 
 .form-renderer .van-field__control {
-  color: var(--public-text);
+  color: var(--form-text);
   font-size: 16px;
   line-height: 1.5;
 }
 
 .form-renderer .van-field__control::placeholder {
-  color: #a8abb2;
+  color: var(--form-placeholder);
 }
 
 .form-renderer .van-field__error-message {
   padding-top: 4px;
   font-size: 12px;
   line-height: 1.5;
+  color: var(--form-danger);
 }
 
 .form-renderer .van-radio-group--horizontal,
@@ -249,12 +258,7 @@ body {
 .form-renderer .van-radio,
 .form-renderer .van-checkbox {
   margin-right: 0;
-}
-
-.form-renderer ._fc-date-picker .van-field,
-.form-renderer ._fc-time-picker .van-field,
-.form-renderer ._fc-select .van-field {
-  padding: 0;
+  color: var(--form-text);
 }
 
 .public-btn {
@@ -262,6 +266,7 @@ body {
   margin-top: 18px;
   font-size: 16px;
   font-weight: 600;
+  color: var(--form-on-primary);
 }
 
 .secondary-btn {
@@ -273,7 +278,7 @@ body {
 .empty-form {
   padding: 26px 0;
   text-align: center;
-  color: var(--public-muted);
+  color: var(--form-muted);
   font-size: 14px;
 }
 
@@ -281,8 +286,8 @@ body {
   margin-top: 14px;
   padding: 10px 12px;
   border-radius: 8px;
-  background: #fef2f2;
-  color: #b91c1c;
+  background: var(--form-danger-bg);
+  color: var(--form-danger-text);
   font-size: 13px;
   line-height: 1.6;
   word-break: break-word;
@@ -291,8 +296,8 @@ body {
 .form-alert.warning {
   margin-top: 0;
   margin-bottom: 14px;
-  background: #fff7ed;
-  color: #9a3412;
+  background: var(--form-warning-bg);
+  color: var(--form-warning-text);
 }
 
 .result-error {
@@ -316,19 +321,20 @@ body {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  background: #dcfce7;
-  color: var(--van-success-color);
+  background: var(--form-success-bg);
+  color: var(--form-success-icon);
 }
 
 .result-hero h2 {
   margin: 0 0 6px;
   font-size: 20px;
   line-height: 1.4;
+  color: var(--form-text);
 }
 
 .result-hero p {
   margin: 0;
-  color: var(--public-muted);
+  color: var(--form-muted);
   font-size: 14px;
   line-height: 1.6;
   white-space: pre-wrap;
@@ -336,7 +342,7 @@ body {
 }
 
 .summary-list {
-  border-top: 1px solid #eef0f3;
+  border-top: 1px solid var(--form-divider);
 }
 
 .summary-row {
@@ -344,12 +350,12 @@ body {
   align-items: flex-start;
   gap: 12px;
   padding: 13px 0;
-  border-bottom: 1px solid #eef0f3;
+  border-bottom: 1px solid var(--form-divider);
 }
 
 .summary-label {
   flex: 0 0 38%;
-  color: var(--public-muted);
+  color: var(--form-muted);
   font-size: 14px;
   line-height: 1.65;
   word-break: break-word;
@@ -358,7 +364,7 @@ body {
 .summary-value {
   flex: 1;
   min-width: 0;
-  color: var(--public-text);
+  color: var(--form-text);
   font-size: 14px;
   line-height: 1.65;
   text-align: right;
@@ -370,8 +376,8 @@ body {
   margin-top: 14px;
   padding: 12px 14px;
   border-radius: 10px;
-  background: #f6f8fb;
-  color: var(--public-muted);
+  background: var(--form-meta-bg);
+  color: var(--form-muted);
   font-size: 12px;
   line-height: 1.9;
 }
@@ -380,8 +386,8 @@ body {
   margin-top: 12px;
   padding: 10px 12px;
   border-radius: 8px;
-  background: #fff7ed;
-  color: #9a3412;
+  background: var(--form-warning-bg);
+  color: var(--form-warning-text);
   font-size: 13px;
   line-height: 1.6;
   word-break: break-word;

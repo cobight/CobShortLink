@@ -68,6 +68,9 @@ const activePath = computed(() => {
 })
 
 const currentTitle = computed(() => (route.meta.title as string) || '链接')
+const isDesignerRoute = computed(
+  () => route.name === 'form-template-new' || route.name === 'form-template-design',
+)
 
 async function onLogout() {
   await auth.logout()
@@ -76,7 +79,7 @@ async function onLogout() {
 </script>
 
 <template>
-  <el-container class="layout">
+  <el-container class="layout" :class="{ 'layout-designer': isDesignerRoute }">
     <el-aside width="224px" class="sidebar">
       <div class="sidebar-brand">
         <div class="brand-mark">h</div>
@@ -252,6 +255,10 @@ async function onLogout() {
 }
 
 @media (max-width: 860px) {
+  .layout-designer .sidebar {
+    display: none;
+  }
+
   .sidebar {
     width: 72px !important;
   }

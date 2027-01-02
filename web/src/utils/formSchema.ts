@@ -406,6 +406,9 @@ function normalizeRule(raw: any, index: number, warnings: Set<string>): FormSche
     type,
     field: typeof raw.field === 'string' ? raw.field : '',
   }
+  if (typeof raw.name === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(raw.name)) {
+    rule.name = raw.name
+  }
   if (typeof raw.title === 'string' && raw.title !== '') rule.title = raw.title
   if (typeof raw.info === 'string' && raw.info !== '') rule.info = raw.info
 
@@ -446,6 +449,9 @@ function normalizeSettings(
     out.successMessage = raw.successMessage
   }
   if (typeof raw.allowEdit === 'boolean') out.allowEdit = raw.allowEdit
+  if (typeof raw.theme === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(raw.theme)) {
+    out.theme = raw.theme
+  }
   if (isPlainObject(raw.fieldPresets)) {
     const presets: Record<string, string> = {}
     for (const [field, preset] of Object.entries(raw.fieldPresets)) {

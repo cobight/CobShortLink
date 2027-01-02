@@ -330,6 +330,36 @@ func TestPublicFormRateLimits(t *testing.T) {
 	e.publicCall(t, client, http.MethodPost, submit2, map[string]any{"data": map[string]any{"name": "其他表单"}}, true, nil, http.StatusCreated)
 }
 
+func TestPublicFormThemeVisibility(t *testing.T) {
+	e := newEnv(t)
+	schema := httpFormSchema()
+	schema["settings"].(map[string]any)["theme"] = "dark"
+	form, _ := e.createHTTPForm(t, map[string]any{
+		"name": "主题公开表单", "schema": schema, "status": 1, "password": "secret123",
+	})
+	publicPath := "/api/v1/public/forms/" + form["publicId"].(string)
+	client := e.publicClient()
+
+	// 密码未验证时仅返回非敏感 theme 供密码页使用同一主题，不泄露规则与完整 settings。
+	_, locked, _ := e.publicCall(t, client, http.MethodGet, publicPath, nil, false, nil, http.StatusOK)
+	if locked["passwordRequired"] != true || locked["theme"] != "dark" {
+		t.Fatalf("未验证密码响应应返回公开主题: %v", locked)
+	}
+	for _, key := range []string{"schema", "rules", "settings", "version", "allowEdit", "formVersion"} {
+		if _, exists := locked[key]; exists {
+			t.Fatalf("未验证密码响应泄露字段 %s: %v", key, locked)
+		}
+	}
+
+	// 验证密码后返回完整 settings 与 theme。
+	e.publicCall(t, client, http.MethodPost, publicPath+"/verify-password", map[string]any{"password": "secret123"}, true, nil, http.StatusOK)
+	_, unlocked, _ := e.publicCall(t, client, http.MethodGet, publicPath, nil, false, nil, http.StatusOK)
+	settings, ok := unlocked["settings"].(map[string]any)
+	if !ok || unlocked["theme"] != "dark" || settings["theme"] != "dark" || unlocked["rules"] == nil {
+		t.Fatalf("验证后公开表单主题响应异常: %v", unlocked)
+	}
+}
+
 func TestPublicFormUnderAdminPath(t *testing.T) {
 	e := newEnvWithPath(t, "/manage")
 	form, _ := e.createHTTPForm(t, map[string]any{"name": "前缀表单", "schema": httpFormSchema(), "status": 1, "password": "secret123"})

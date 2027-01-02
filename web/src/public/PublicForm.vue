@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import {
   Button as VanButton,
   Field as VanField,
@@ -18,6 +18,7 @@ import {
 import type { FormSchema, PublicFormPayload, PublicFormSubmission } from '@/types'
 import { formatUnixTime } from '@/utils/format'
 import { appVersionState } from '@/utils/appVersion'
+import { normalizeFormTheme } from '@/utils/formThemes'
 import {
   buildSubmissionData,
   buildVantRules,
@@ -128,6 +129,21 @@ const settings = computed<Record<string, any>>(() => {
 })
 
 const formTitle = computed(() => form.value?.title || form.value?.name || '填写表单')
+const formTheme = computed(() => normalizeFormTheme(form.value?.theme || settings.value?.theme))
+watch(
+  formTheme,
+  (theme) => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-form-theme', theme)
+    }
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  if (typeof document !== 'undefined') {
+    document.documentElement.removeAttribute('data-form-theme')
+  }
+})
 const submitText = computed(() => {
   const text = settings.value.submitText
   return typeof text === 'string' && text.trim() !== '' ? text.trim() : '提交'
@@ -815,7 +831,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="public-page">
+  <div class="public-page" :data-form-theme="formTheme">
     <div class="public-shell">
       <div class="public-brand" :title="'构建标识：' + (appVersionState.buildId || 'dev')">
         <span class="public-brand-mark">C</span>

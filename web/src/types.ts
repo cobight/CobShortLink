@@ -256,6 +256,7 @@ export interface PublicFormPayload extends PublicFormMeta {
   formVersion?: number
   schemaVersion?: number
   allowEdit?: boolean
+  theme?: string
   rules?: FormSchemaRule[]
   settings?: Record<string, any>
   schema?: FormSchema

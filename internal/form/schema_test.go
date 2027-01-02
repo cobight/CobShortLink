@@ -176,7 +176,7 @@ func TestValidateSchemaRules(t *testing.T) {
 			s.Rules[0]["validate"] = []any{map[string]any{"min": -1}}
 		}},
 		{"settings unknown key", func(s *model.FormSchema) {
-			s.Settings["theme"] = "dark"
+			s.Settings["unknownSetting"] = "x"
 		}},
 		{"settings preset missing field", func(s *model.FormSchema) {
 			s.Settings["fieldPresets"] = map[string]any{"not_exist": "phone"}
@@ -218,6 +218,28 @@ func TestValidateSchemaRules(t *testing.T) {
 				t.Fatalf("期望 invalid_argument，得到 %v", err)
 			}
 		})
+	}
+}
+
+func TestValidateSchemaSettingsTheme(t *testing.T) {
+	for _, theme := range []string{"blue", "sakura", "dark", "white", "mint", "orange"} {
+		s := model.FormSchema{Version: 1, Rules: []map[string]any{}, Settings: map[string]any{"theme": theme}}
+		if err := ValidateSchema(s); err != nil {
+			t.Fatalf("合法主题 %q 应通过: %v", theme, err)
+		}
+	}
+	badThemes := []any{"", "Blue", "dark mode", "1dark", "a" + strings.Repeat("b", 32), 123, true}
+	for _, theme := range badThemes {
+		s := model.FormSchema{Version: 1, Rules: []map[string]any{}, Settings: map[string]any{"theme": theme}}
+		if err := ValidateSchema(s); err == nil || model.ErrorCode(err) != "invalid_argument" {
+			t.Fatalf("非法主题 %#v 应拒绝: %v", theme, err)
+		}
+	}
+	// 带 theme 的模板规则可通过 ParseSchema 往返。
+	raw := []byte(`{"version":1,"rules":[],"settings":{"theme":"sakura"}}`)
+	parsed, err := ParseSchema(raw)
+	if err != nil || parsed.Settings["theme"] != "sakura" {
+		t.Fatalf("主题设置解析异常: schema=%+v err=%v", parsed, err)
 	}
 }
 
