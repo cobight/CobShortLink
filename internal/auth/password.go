@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"math/big"
 	"strings"
+	"sync/atomic"
 	"unicode/utf8"
 
 	"github.com/cobight/CobShortLink/internal/model"
@@ -13,11 +14,32 @@ import (
 // BcryptCost 按安全基线固定为 12。
 const BcryptCost = 12
 
+// bcryptCost 保存当前进程的 bcrypt 成本，默认等于 BcryptCost。
+// 仅允许测试在 TestMain 中通过 SetBcryptCostForTest 调低，生产代码不得修改。
+var bcryptCost atomic.Int32
+
+func init() {
+	bcryptCost.Store(BcryptCost)
+}
+
+// SetBcryptCostForTest 仅供测试在 TestMain 中调整 bcrypt 成本，返回恢复原值的函数。
+// 生产环境密码哈希成本始终为 BcryptCost（12），测试使用低成本哈希生成的密文
+// 仍可被 CheckPassword 按密文中记录的成本正常校验。
+func SetBcryptCostForTest(cost int) func() {
+	if cost < bcrypt.MinCost || cost > bcrypt.MaxCost {
+		panic("SetBcryptCostForTest: bcrypt 成本超出合法范围")
+	}
+	prev := bcryptCost.Swap(int32(cost))
+	return func() {
+		bcryptCost.Store(prev)
+	}
+}
+
 const tempPasswordCharset = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
 // HashPassword 使用 bcrypt 对明文密码进行哈希。
 func HashPassword(password string) (string, error) {
-	b, err := bcrypt.GenerateFromPassword([]byte(password), BcryptCost)
+	b, err := bcrypt.GenerateFromPassword([]byte(password), int(bcryptCost.Load()))
 	if err != nil {
 		return "", err
 	}

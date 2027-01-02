@@ -3,6 +3,8 @@ package auth
 import (
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestValidatePassword(t *testing.T) {
@@ -42,6 +44,41 @@ func TestHashAndCheckPassword(t *testing.T) {
 	}
 	if CheckPassword(h1, "wrongpassword") {
 		t.Fatal("wrong password should fail")
+	}
+}
+
+// TestBcryptCostConfiguration 验证生产成本保持 12、测试可临时降成本并恢复，
+// 且不同成本的哈希都能通过 CheckPassword 正常校验。
+func TestBcryptCostConfiguration(t *testing.T) {
+	if BcryptCost != 12 {
+		t.Fatalf("生产 BcryptCost 应保持 12，实际 %d", BcryptCost)
+	}
+	h, err := HashPassword("devpassword123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cost, err := bcrypt.Cost([]byte(h))
+	if err != nil || cost != bcrypt.MinCost {
+		t.Fatalf("测试哈希成本应为 %d，实际 cost=%d err=%v", bcrypt.MinCost, cost, err)
+	}
+	if !CheckPassword(h, "devpassword123") || CheckPassword(h, "wrongpassword") {
+		t.Fatal("低成本哈希应能正常校验正确与错误密码")
+	}
+	restore := SetBcryptCostForTest(bcrypt.MinCost + 1)
+	h2, err := HashPassword("devpassword123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cost2, err := bcrypt.Cost([]byte(h2)); err != nil || cost2 != bcrypt.MinCost+1 {
+		t.Fatalf("临时调整后成本应为 %d，实际 cost=%d err=%v", bcrypt.MinCost+1, cost2, err)
+	}
+	restore()
+	h3, err := HashPassword("devpassword123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cost3, err := bcrypt.Cost([]byte(h3)); err != nil || cost3 != bcrypt.MinCost {
+		t.Fatalf("恢复后成本应为 %d，实际 cost=%d err=%v", bcrypt.MinCost, cost3, err)
 	}
 }
 
