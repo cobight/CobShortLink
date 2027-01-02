@@ -4,8 +4,13 @@ import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import 'vant/lib/index.css'
 import '@/styles/formThemes.css'
-import MobileFormPreview from '@/components/MobileFormPreview.vue'
 import PhoneFrame from '@/components/PhoneFrame.vue'
+import FieldPalette from '@/components/form-designer/FieldPalette.vue'
+import FieldPropertyPanel from '@/components/form-designer/FieldPropertyPanel.vue'
+import HiddenLocationDialog from '@/components/form-designer/HiddenLocationDialog.vue'
+import PreviewDialog from '@/components/form-designer/PreviewDialog.vue'
+import TemplateSettingsPanel from '@/components/form-designer/TemplateSettingsPanel.vue'
+import VersionConflictDialog from '@/components/form-designer/VersionConflictDialog.vue'
 import { formApi } from '@/api/forms'
 import type { FormSchema, FormSchemaRule, FormTemplate, FormTemplateConflictCurrent } from '@/types'
 import { errorText, formatUnixTime } from '@/utils/format'
@@ -13,7 +18,6 @@ import { parseTemplateConflict, templateConflictMessage } from '@/utils/template
 import { setUnsavedWork } from '@/utils/appUpdate'
 import {
   FIELD_PALETTE,
-  addDesignerOption,
   createDesignerField,
   designerFieldFromRule,
   duplicateDesignerField,
@@ -21,10 +25,7 @@ import {
   fieldKeyError as computeFieldKeyError,
   fieldPlaceholder,
   fieldTypeLabel,
-  isOptionField,
-  paletteIcon,
   patternError as computePatternError,
-  supportsPlaceholder,
   validateDesignerFields,
   type DesignerField,
   type PaletteItem,
@@ -401,20 +402,6 @@ function removeField(uid: string) {
 function removeSelected() {
   if (!selectedUid.value) return
   removeField(selectedUid.value)
-}
-
-function addOption() {
-  const field = selectedField.value
-  if (!field) return
-  if (!addDesignerOption(field)) {
-    ElMessage.warning('每个字段最多配置 200 个选项')
-  }
-}
-
-function removeOption(index: number) {
-  const field = selectedField.value
-  if (!field) return
-  field.options.splice(index, 1)
 }
 
 function resetDrag() {
@@ -926,43 +913,12 @@ onBeforeUnmount(() => {
       </div>
 
       <template v-else>
-        <aside class="designer-panel palette-panel">
-          <div class="panel-head">
-            <div class="panel-head-main">
-              <div class="panel-title">组件库</div>
-              <div class="panel-sub">拖入手机壳指定位置，或点击添加到末尾</div>
-            </div>
-          </div>
-          <div class="palette-list">
-            <div
-              v-for="item in FIELD_PALETTE"
-              :key="item.key"
-              class="palette-item"
-              :class="{
-                special: item.special === 'hidden_location',
-                active: item.special === 'hidden_location' && locationEnabled,
-              }"
-              :draggable="true"
-              :data-palette-key="item.key"
-              :title="item.description"
-              @dragstart="onPaletteDragStart($event, item)"
-              @dragend="resetDrag"
-              @click="onPaletteClick(item)"
-            >
-              <span class="palette-icon">{{ paletteIcon(item) }}</span>
-              <span class="palette-text">
-                <span class="palette-label">{{ item.label }}</span>
-                <span class="palette-desc">{{ item.description }}</span>
-              </span>
-              <span v-if="item.special === 'hidden_location'" class="palette-badge">
-                {{ locationEnabled ? '已启用' : '配置' }}
-              </span>
-            </div>
-          </div>
-          <div class="palette-foot">
-            支持拖拽排序与点击添加；触屏可用字段工具栏按钮，键盘可用方向键与快捷键操作。
-          </div>
-        </aside>
+        <FieldPalette
+          :location-enabled="locationEnabled"
+          @add="onPaletteClick"
+          @drag-start="onPaletteDragStart"
+          @drag-end="resetDrag"
+        />
 
         <section class="designer-panel stage-panel">
           <div class="phone-stage">
@@ -1231,507 +1187,71 @@ onBeforeUnmount(() => {
             <el-button v-if="selectedField" size="small" text @click="deselect">表单设置</el-button>
           </div>
 
-          <div v-if="!selectedField" class="inspector-body">
-            <section class="inspector-section">
-              <div class="section-title">提交设置</div>
-              <el-form label-position="top" class="inspector-form" @submit.prevent>
-                <el-form-item label="提交按钮文案">
-                  <el-input v-model="submitText" placeholder="提交" maxlength="100" show-word-limit />
-                </el-form-item>
-                <el-form-item label="提交成功提示">
-                  <el-input
-                    v-model="successMessage"
-                    type="textarea"
-                    :rows="2"
-                    placeholder="提交成功"
-                    maxlength="500"
-                    show-word-limit
-                  />
-                </el-form-item>
-              </el-form>
-            </section>
+          <TemplateSettingsPanel
+            v-if="!selectedField"
+            :submit-text="submitText"
+            :success-message="successMessage"
+            :theme="theme"
+            :location-enabled="locationEnabled"
+            :location-title="locationTitle"
+            :effective-location-field="effectiveLocationField"
+            :location-precision="locationPrecision"
+            :location-allow-manual="locationAllowManual"
+            @update:submit-text="submitText = $event"
+            @update:success-message="successMessage = $event"
+            @update:theme="theme = $event"
+            @open-location="openLocationDialog"
+          />
 
-            <section class="inspector-section">
-              <div class="section-title">表单主题</div>
-              <div class="theme-summary">
-                <span class="theme-summary-dot" :style="themeSwatchStyle(currentTheme)"></span>
-                <div class="theme-summary-copy">
-                  <div class="theme-summary-name">{{ currentTheme.name }}</div>
-                  <div class="theme-summary-desc">{{ currentTheme.description }}</div>
-                </div>
-              </div>
-              <div class="theme-chips">
-                <button
-                  v-for="item in FORM_THEMES"
-                  :key="item.id"
-                  type="button"
-                  class="theme-chip"
-                  :class="{ active: theme === item.id }"
-                  @click="theme = item.id"
-                >
-                  <span class="theme-chip-dot" :style="themeSwatchStyle(item)"></span>
-                  {{ item.name }}
-                </button>
-              </div>
-              <p class="inspector-tip">顶部主题下拉可快速切换，主题将保存到 settings.theme 并同步到公开填表页。</p>
-            </section>
-
-            <section class="inspector-section">
-              <div class="section-title">隐藏定位字段</div>
-              <div class="location-summary" :class="{ enabled: locationEnabled }">
-                <div class="location-summary-row">
-                  <span>状态</span>
-                  <el-tag
-                    size="small"
-                    :type="locationEnabled ? 'success' : 'info'"
-                    effect="plain"
-                  >
-                    {{ locationEnabled ? '已启用' : '未启用' }}
-                  </el-tag>
-                </div>
-                <template v-if="locationEnabled">
-                  <div class="location-summary-row">
-                    <span>字段标题</span>
-                    <strong>{{ locationTitle.trim() || '定位信息' }}</strong>
-                  </div>
-                  <div class="location-summary-row">
-                    <span>字段标识</span>
-                    <code class="mono">{{ effectiveLocationField }}</code>
-                  </div>
-                  <div class="location-summary-row">
-                    <span>小数位</span>
-                    <span>{{ locationPrecision }} 位</span>
-                  </div>
-                  <div class="location-summary-row">
-                    <span>手动填写</span>
-                    <span>{{ locationAllowManual ? '允许' : '不允许' }}</span>
-                  </div>
-                </template>
-                <p class="location-summary-desc">
-                  默认关闭，开启后公开填表页会在提交时尝试采集定位；字段不在表单中显示，定位失败不阻塞提交。
-                </p>
-                <el-button size="small" @click="openLocationDialog">
-                  {{ locationEnabled ? '编辑配置' : '开启并配置' }}
-                </el-button>
-              </div>
-            </section>
-
-            <section class="inspector-section">
-              <div class="section-title">快捷键与操作</div>
-              <ul class="shortcut-list">
-                <li><kbd>↑</kbd>/<kbd>↓</kbd> 切换选中字段</li>
-                <li><kbd>Alt</kbd>+<kbd>↑</kbd>/<kbd>↓</kbd> 调整字段顺序</li>
-                <li><kbd>Ctrl/⌘</kbd>+<kbd>D</kbd> 复制选中字段</li>
-                <li><kbd>Delete</kbd> 删除选中字段</li>
-                <li><kbd>Esc</kbd> 取消选中</li>
-              </ul>
-              <p class="inspector-tip">
-                左侧组件可拖入手机壳指定位置，也可点击添加到末尾；触屏可用字段工具栏按钮排序、复制和删除。
-              </p>
-            </section>
-          </div>
-
-          <div v-else class="inspector-body">
-            <el-form label-position="top" class="inspector-form" @submit.prevent>
-              <section class="inspector-section">
-                <div class="section-title">基础信息</div>
-                <el-form-item label="标签名称">
-                  <el-input
-                    v-model="selectedField.title"
-                    maxlength="200"
-                    show-word-limit
-                    placeholder="字段标签"
-                    data-testid="prop-title"
-                  />
-                </el-form-item>
-                <el-form-item label="字段标识（field/name）" :error="fieldKeyError">
-                  <el-input
-                    v-model="selectedField.field"
-                    maxlength="64"
-                    placeholder="字母开头，仅字母数字下划线"
-                    class="mono-input"
-                    data-testid="prop-field"
-                  />
-                </el-form-item>
-                <el-form-item label="字段说明（可选）">
-                  <el-input
-                    v-model="selectedField.info"
-                    maxlength="500"
-                    placeholder="显示在字段下方的辅助说明"
-                  />
-                </el-form-item>
-                <el-form-item v-if="supportsPlaceholder(selectedField)" label="占位提示">
-                  <el-input
-                    v-model="selectedField.placeholder"
-                    maxlength="200"
-                    :placeholder="fieldPlaceholder(selectedField)"
-                  />
-                </el-form-item>
-              </section>
-
-              <section class="inspector-section">
-                <div class="section-title">校验规则</div>
-                <el-form-item>
-                  <div class="switch-row">
-                    <span>必填字段</span>
-                    <el-switch v-model="selectedField.required" data-testid="prop-required" />
-                  </div>
-                </el-form-item>
-                <el-form-item v-if="selectedField.required" label="必填提示文案（可选）">
-                  <el-input
-                    v-model="selectedField.requiredMessage"
-                    maxlength="200"
-                    :placeholder="`${fieldDisplayLabel(selectedField)}为必填项`"
-                  />
-                </el-form-item>
-                <el-form-item v-if="selectedField.type === 'input'" label="预设校验">
-                  <el-select v-model="selectedField.preset" style="width: 100%">
-                    <el-option label="无" value="" />
-                    <el-option label="手机号（11 位中国大陆手机）" value="phone" />
-                    <el-option label="身份证号（18 位校验码）" value="id_card" />
-                    <el-option label="邮箱格式" value="email" />
-                  </el-select>
-                </el-form-item>
-                <div
-                  v-if="selectedField.type === 'input' || selectedField.type === 'textarea'"
-                  class="form-grid-2"
-                >
-                  <el-form-item label="最小长度">
-                    <el-input-number
-                      v-model="selectedField.minlength"
-                      :min="0"
-                      :max="5000"
-                      :step="1"
-                      :precision="0"
-                      controls-position="right"
-                      placeholder="不限"
-                      style="width: 100%"
-                    />
-                  </el-form-item>
-                  <el-form-item label="最大长度">
-                    <el-input-number
-                      v-model="selectedField.maxlength"
-                      :min="0"
-                      :max="5000"
-                      :step="1"
-                      :precision="0"
-                      controls-position="right"
-                      placeholder="不限"
-                      style="width: 100%"
-                    />
-                  </el-form-item>
-                </div>
-                <template v-if="selectedField.type === 'number'">
-                  <div class="form-grid-2">
-                    <el-form-item label="最小值">
-                      <el-input-number
-                        v-model="selectedField.min"
-                        :step="1"
-                        controls-position="right"
-                        placeholder="不限"
-                        style="width: 100%"
-                      />
-                    </el-form-item>
-                    <el-form-item label="最大值">
-                      <el-input-number
-                        v-model="selectedField.max"
-                        :step="1"
-                        controls-position="right"
-                        placeholder="不限"
-                        style="width: 100%"
-                      />
-                    </el-form-item>
-                  </div>
-                  <el-form-item label="小数位数（0-10）">
-                    <el-input-number
-                      v-model="selectedField.precision"
-                      :min="0"
-                      :max="10"
-                      :step="1"
-                      :precision="0"
-                      controls-position="right"
-                      placeholder="不限"
-                      style="width: 100%"
-                    />
-                  </el-form-item>
-                </template>
-                <template
-                  v-if="selectedField.type === 'input' || selectedField.type === 'textarea'"
-                >
-                  <el-form-item label="正则校验（可选）" :error="patternError">
-                    <el-input
-                      v-model="selectedField.pattern"
-                      placeholder="例如 ^[A-Za-z0-9]+$"
-                      class="mono-input"
-                    />
-                  </el-form-item>
-                  <el-form-item v-if="selectedField.pattern.trim()" label="正则校验失败提示（可选）">
-                    <el-input
-                      v-model="selectedField.patternMessage"
-                      maxlength="200"
-                      placeholder="格式不正确"
-                    />
-                  </el-form-item>
-                </template>
-              </section>
-
-              <section v-if="isOptionField(selectedField)" class="inspector-section">
-                <div class="section-head-row">
-                  <div class="section-title">选项设置</div>
-                  <el-button size="small" data-testid="add-option" @click="addOption">
-                    ＋ 添加选项
-                  </el-button>
-                </div>
-                <div
-                  v-if="selectedField.type === 'radio' || selectedField.type === 'checkbox'"
-                  class="direction-row"
-                >
-                  <span>排列方向</span>
-                  <el-radio-group v-model="selectedField.direction" size="small">
-                    <el-radio-button value="horizontal">横向</el-radio-button>
-                    <el-radio-button value="vertical">纵向</el-radio-button>
-                  </el-radio-group>
-                </div>
-                <div class="option-editor-list">
-                  <div
-                    v-for="(option, optionIndex) in selectedField.options"
-                    :key="optionIndex"
-                    class="option-editor-row"
-                  >
-                    <span class="option-index">{{ optionIndex + 1 }}</span>
-                    <el-input
-                      v-model="option.label"
-                      placeholder="选项标签"
-                      maxlength="200"
-                      data-testid="option-label"
-                    />
-                    <el-input
-                      v-model="option.value"
-                      placeholder="选项值"
-                      maxlength="100"
-                      data-testid="option-value"
-                    />
-                    <el-checkbox v-model="option.disabled" title="禁用该选项">禁用</el-checkbox>
-                    <el-button text type="danger" size="small" @click="removeOption(optionIndex)">
-                      删除
-                    </el-button>
-                  </div>
-                </div>
-                <div v-if="!selectedField.options.length" class="empty-options">
-                  至少添加一个选项，否则无法保存。
-                </div>
-              </section>
-
-              <section v-if="selectedField.type === 'switch'" class="inspector-section">
-                <div class="section-title">开关文案</div>
-                <div class="form-grid-2">
-                  <el-form-item label="开启文案">
-                    <el-input v-model="selectedField.activeText" maxlength="20" placeholder="是" />
-                  </el-form-item>
-                  <el-form-item label="关闭文案">
-                    <el-input v-model="selectedField.inactiveText" maxlength="20" placeholder="否" />
-                  </el-form-item>
-                </div>
-              </section>
-
-              <section class="inspector-section">
-                <div class="section-title">布局与样式</div>
-                <el-form-item label="字段宽度（可选）">
-                  <el-input
-                    v-model="selectedField.width"
-                    maxlength="32"
-                    placeholder="例如 50% 或 240px"
-                  />
-                </el-form-item>
-              </section>
-            </el-form>
-
-            <div class="inspector-actions">
-              <el-button size="small" :disabled="selectedIndex <= 0" @click="moveSelected(-1)">
-                上移
-              </el-button>
-              <el-button
-                size="small"
-                :disabled="selectedIndex >= fields.length - 1"
-                @click="moveSelected(1)"
-              >
-                下移
-              </el-button>
-              <el-button size="small" @click="duplicateSelected">复制</el-button>
-              <el-button size="small" type="danger" plain @click="removeSelected">删除</el-button>
-            </div>
-          </div>
+          <FieldPropertyPanel
+            v-else
+            :field="selectedField"
+            :index="selectedIndex"
+            :total="fields.length"
+            :field-key-error="fieldKeyError"
+            :pattern-error="patternError"
+            @move="moveSelected"
+            @duplicate="duplicateSelected"
+            @remove="removeSelected"
+          />
         </aside>
       </template>
     </div>
 
-    <el-dialog
+    <HiddenLocationDialog
       v-model="locationDialogOpen"
-      title="隐藏定位字段配置"
-      width="min(560px, 94vw)"
-      append-to-body
-    >
-      <div class="location-dialog">
-        <div class="location-dialog-head">
-          <div>
-            <div class="location-dialog-title">启用隐藏定位字段（hidden_location）</div>
-            <p class="muted location-dialog-desc">
-              默认关闭，需明确开启。开启后公开填表页会尝试获取浏览器 WGS84 定位并记录经纬度；字段不在表单中显示，定位失败/拒绝/超时/不支持不会阻塞提交，仅记录降级状态。
-            </p>
-          </div>
-          <el-switch
-            v-model="locationEnabled"
-            active-text="启用"
-            inactive-text="关闭"
-            data-testid="location-enabled"
-          />
-        </div>
-        <el-form
-          v-if="locationEnabled"
-          label-position="top"
-          class="location-dialog-form"
-          @submit.prevent
-        >
-          <el-form-item label="字段标题">
-            <el-input v-model="locationTitle" maxlength="200" placeholder="例如：定位信息" />
-          </el-form-item>
-          <el-form-item label="字段说明（可选）">
-            <el-input
-              v-model="locationInfo"
-              type="textarea"
-              :rows="2"
-              maxlength="500"
-              show-word-limit
-              placeholder="例如：用于记录提交位置，定位失败不影响提交"
-            />
-          </el-form-item>
-          <div class="form-grid-2">
-            <el-form-item label="经纬度小数位（0-10）">
-              <el-input-number
-                v-model="locationPrecision"
-                :min="0"
-                :max="10"
-                :step="1"
-                :precision="0"
-                controls-position="right"
-                style="width: 100%"
-              />
-            </el-form-item>
-            <el-form-item label="定位失败时允许手动填写">
-              <el-switch v-model="locationAllowManual" active-text="允许" inactive-text="不允许" />
-            </el-form-item>
-          </div>
-        </el-form>
-        <div class="location-dialog-note">
-          默认保留 6 位小数（0-10 可调，与后端校验和四舍五入一致）；坐标范围纬度 -90~90、经度 -180~180。关闭“允许手动填写”后，微信等定位失败场景只记录降级状态，仍可提交。字段标识默认使用
-          <span class="mono">{{ effectiveLocationField }}</span
-          >，如与普通字段冲突会自动避让。
-        </div>
-        <div v-if="locationEnabled && extraHiddenLocationRules.length" class="location-dialog-extra">
-          另有 {{ extraHiddenLocationRules.length }} 个隐藏定位字段会按原配置保留。
-        </div>
-      </div>
-      <template #footer>
-        <el-button type="primary" @click="locationDialogOpen = false">完成</el-button>
-      </template>
-    </el-dialog>
+      :location-enabled="locationEnabled"
+      :location-title="locationTitle"
+      :location-info="locationInfo"
+      :location-precision="locationPrecision"
+      :location-allow-manual="locationAllowManual"
+      :effective-location-field="effectiveLocationField"
+      :extra-rules-count="extraHiddenLocationRules.length"
+      @update:location-enabled="locationEnabled = $event"
+      @update:location-title="locationTitle = $event"
+      @update:location-info="locationInfo = $event"
+      @update:location-precision="locationPrecision = $event"
+      @update:location-allow-manual="locationAllowManual = $event"
+    />
 
-    <el-dialog
+    <VersionConflictDialog
       v-model="conflictOpen"
-      title="模板版本冲突"
-      width="min(560px, 94vw)"
-      append-to-body
-      :close-on-click-modal="false"
-      class="template-conflict-dialog"
-      data-testid="template-conflict-dialog"
-    >
-      <div class="conflict-dialog-body">
-        <el-alert
-          :title="conflictText"
-          type="warning"
-          show-icon
-          :closable="false"
-          data-testid="template-conflict-message"
-        />
-        <p class="muted conflict-dialog-tip">
-          你的本地修改尚未丢失，仍保留在编辑器中。请选择如何处理：
-        </p>
-        <ul class="conflict-dialog-options">
-          <li>
-            <strong>加载最新版本：</strong>放弃本地修改并重新加载服务端最新内容（v{{
-              conflictCurrent?.currentVersion ?? ''
-            }}）。
-          </li>
-          <li>
-            <strong>将我的修改另存为新模板：</strong>基于当前本地草稿创建新模板，原模板保持他人的最新版本。
-          </li>
-          <li><strong>取消：</strong>关闭弹窗继续编辑本地草稿，之后保存仍会提示冲突。</li>
-        </ul>
-      </div>
-      <template #footer>
-        <div class="conflict-dialog-footer">
-          <el-button
-            :disabled="conflictActing"
-            data-testid="template-conflict-cancel"
-            @click="cancelConflict"
-          >
-            取消
-          </el-button>
-          <el-button
-            :loading="conflictActing"
-            :disabled="saving"
-            data-testid="template-conflict-save-as"
-            @click="saveAsNewTemplate"
-          >
-            将我的修改另存为新模板
-          </el-button>
-          <el-button
-            type="primary"
-            :loading="conflictActing"
-            :disabled="saving"
-            data-testid="template-conflict-load-latest"
-            @click="loadLatestVersion"
-          >
-            加载最新版本
-          </el-button>
-        </div>
-      </template>
-    </el-dialog>
+      :message="conflictText"
+      :current-version="conflictCurrent?.currentVersion ?? null"
+      :acting="conflictActing"
+      :saving="saving"
+      @cancel="cancelConflict"
+      @load-latest="loadLatestVersion"
+      @save-as-new="saveAsNewTemplate"
+    />
 
-    <el-dialog
+    <PreviewDialog
       v-model="previewOpen"
-      title="移动端预览"
-      width="min(540px, 94vw)"
-      top="4vh"
-      destroy-on-close
-      append-to-body
-      class="designer-preview-dialog"
-    >
-      <div class="preview-frame-wrap">
-        <PhoneFrame
-          v-if="previewSchema"
-          class="preview-frame"
-          :theme="theme"
-          :title="previewName"
-          screen-class="preview-frame-inner"
-          data-testid="designer-preview-phone"
-        >
-          <MobileFormPreview
-            :schema="previewSchema"
-            :name="previewName"
-            :description="previewDescription"
-          />
-        </PhoneFrame>
-      </div>
-      <template #footer>
-        <div class="preview-footer">
-          <span class="preview-footer-tip">
-            预览使用与公开填表页相同的 Vant 渲染器，不会提交或修改真实数据。
-          </span>
-          <el-button @click="previewOpen = false">关闭</el-button>
-        </div>
-      </template>
-    </el-dialog>
+      :schema="previewSchema"
+      :name="previewName"
+      :description="previewDescription"
+      :theme="theme"
+    />
   </div>
 </template>
 
@@ -1813,9 +1333,7 @@ onBeforeUnmount(() => {
 }
 
 .theme-picker-dot,
-.theme-option-dot,
-.theme-summary-dot,
-.theme-chip-dot {
+.theme-option-dot {
   display: inline-block;
   width: 14px;
   height: 14px;
@@ -1972,108 +1490,6 @@ onBeforeUnmount(() => {
   color: var(--hb-muted);
   font-size: 12px;
   line-height: 1.5;
-}
-
-.palette-panel {
-  overflow-y: auto;
-}
-
-.palette-list {
-  padding: 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.palette-item {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  padding: 8px 9px;
-  border: 1px solid var(--hb-border);
-  border-radius: 10px;
-  background: #fff;
-  cursor: grab;
-  user-select: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
-}
-
-.palette-item:hover {
-  border-color: #93c5fd;
-  background: #f8fbff;
-  box-shadow: 0 2px 8px rgba(37, 99, 235, 0.08);
-}
-
-.palette-item:active {
-  cursor: grabbing;
-}
-
-.palette-item.special {
-  border-style: dashed;
-}
-
-.palette-item.active {
-  border-color: #86efac;
-  background: #f0fdf4;
-}
-
-.palette-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  background: var(--hb-primary-soft);
-  color: var(--hb-primary);
-  font-size: 13px;
-  font-weight: 700;
-}
-
-.palette-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-}
-
-.palette-label {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--hb-text);
-}
-
-.palette-desc {
-  font-size: 11px;
-  color: var(--hb-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.palette-badge {
-  flex-shrink: 0;
-  padding: 0 6px;
-  border-radius: 999px;
-  background: #f1f5f9;
-  color: var(--hb-muted);
-  font-size: 10px;
-  line-height: 18px;
-}
-
-.palette-item.active .palette-badge {
-  background: #dcfce7;
-  color: #15803d;
-}
-
-.palette-foot {
-  margin-top: auto;
-  padding: 10px 12px 14px;
-  border-top: 1px dashed var(--hb-border);
-  color: var(--hb-muted);
-  font-size: 11px;
-  line-height: 1.65;
 }
 
 .stage-panel {
@@ -2577,346 +1993,6 @@ onBeforeUnmount(() => {
   min-width: 0;
 }
 
-.inspector-body {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px 14px 16px;
-}
-
-.inspector-form :deep(.el-form-item) {
-  margin-bottom: 14px;
-}
-
-.inspector-form :deep(.el-form-item__label) {
-  margin-bottom: 4px;
-  line-height: 1.4;
-  font-size: 12px;
-  color: var(--hb-muted);
-}
-
-.inspector-section {
-  padding-bottom: 14px;
-  margin-bottom: 14px;
-  border-bottom: 1px solid var(--hb-border);
-}
-
-.inspector-section:last-child {
-  border-bottom: none;
-  margin-bottom: 0;
-  padding-bottom: 0;
-}
-
-.section-title {
-  margin-bottom: 10px;
-  font-size: 13px;
-  font-weight: 650;
-  color: var(--hb-text);
-}
-
-.section-head-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.section-head-row .section-title {
-  margin-bottom: 0;
-}
-
-.switch-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  font-size: 13px;
-  color: var(--hb-text);
-}
-
-.form-grid-2 {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 10px;
-}
-
-.mono-input :deep(input) {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 12.5px;
-}
-
-.theme-summary {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px;
-  border: 1px solid var(--hb-border);
-  border-radius: 10px;
-  background: #f8fafc;
-}
-
-.theme-summary-dot {
-  width: 30px;
-  height: 30px;
-  border-radius: 50%;
-}
-
-.theme-summary-copy {
-  min-width: 0;
-}
-
-.theme-summary-name {
-  font-size: 13px;
-  font-weight: 650;
-}
-
-.theme-summary-desc {
-  margin-top: 2px;
-  font-size: 11px;
-  color: var(--hb-muted);
-  line-height: 1.5;
-}
-
-.theme-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 10px;
-}
-
-.theme-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 4px 8px;
-  border: 1px solid var(--hb-border);
-  border-radius: 999px;
-  background: #fff;
-  color: var(--hb-text);
-  font-size: 12px;
-  line-height: 1.4;
-  cursor: pointer;
-  font-family: inherit;
-}
-
-.theme-chip:hover {
-  border-color: #93c5fd;
-}
-
-.theme-chip.active {
-  border-color: var(--hb-primary);
-  background: var(--hb-primary-soft);
-  color: var(--hb-primary);
-  font-weight: 600;
-}
-
-.theme-chip-dot {
-  width: 11px;
-  height: 11px;
-  border-radius: 50%;
-}
-
-.inspector-tip {
-  margin: 8px 0 0;
-  color: var(--hb-muted);
-  font-size: 11px;
-  line-height: 1.65;
-}
-
-.location-summary {
-  padding: 10px;
-  border: 1px solid var(--hb-border);
-  border-radius: 10px;
-  background: #f8fafc;
-}
-
-.location-summary.enabled {
-  border-color: #bbf7d0;
-  background: #f0fdf4;
-}
-
-.location-summary-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 3px 0;
-  font-size: 12px;
-  color: var(--hb-muted);
-  min-width: 0;
-}
-
-.location-summary-row strong,
-.location-summary-row code {
-  color: var(--hb-text);
-  font-weight: 600;
-  overflow-wrap: anywhere;
-  text-align: right;
-}
-
-.location-summary-desc {
-  margin: 7px 0 10px;
-  color: var(--hb-muted);
-  font-size: 11px;
-  line-height: 1.6;
-}
-
-.shortcut-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--hb-muted);
-}
-
-kbd {
-  display: inline-block;
-  min-width: 20px;
-  padding: 1px 5px;
-  border: 1px solid var(--hb-border);
-  border-bottom-width: 2px;
-  border-radius: 5px;
-  background: #f8fafc;
-  color: var(--hb-text);
-  font-size: 11px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  text-align: center;
-}
-
-.direction-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 10px;
-  font-size: 12px;
-  color: var(--hb-muted);
-}
-
-.option-editor-list {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.option-editor-row {
-  display: grid;
-  grid-template-columns: 18px minmax(0, 1.15fr) minmax(0, 1fr) auto auto;
-  align-items: center;
-  gap: 5px;
-}
-
-.option-index {
-  color: var(--hb-muted);
-  font-size: 11px;
-  text-align: center;
-}
-
-.option-editor-row :deep(.el-checkbox__label) {
-  font-size: 12px;
-}
-
-.option-editor-row :deep(.el-button) {
-  padding-left: 4px;
-  padding-right: 4px;
-}
-
-.empty-options {
-  padding: 8px 10px;
-  border: 1px dashed #fca5a5;
-  border-radius: 8px;
-  color: #b91c1c;
-  background: #fef2f2;
-  font-size: 12px;
-}
-
-.inspector-actions {
-  position: sticky;
-  bottom: -16px;
-  margin: 12px -14px -16px;
-  padding: 10px 14px;
-  display: flex;
-  gap: 8px;
-  background: rgba(255, 255, 255, 0.96);
-  border-top: 1px solid var(--hb-border);
-}
-
-.inspector-actions .el-button {
-  flex: 1;
-  margin-left: 0;
-}
-
-.location-dialog-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 14px;
-  flex-wrap: wrap;
-}
-
-.location-dialog-title {
-  font-size: 14px;
-  font-weight: 650;
-}
-
-.location-dialog-desc {
-  margin: 4px 0 0;
-  font-size: 12px;
-  line-height: 1.65;
-}
-
-.location-dialog-form {
-  margin-top: 12px;
-}
-
-.location-dialog-note,
-.location-dialog-extra {
-  margin-top: 6px;
-  padding: 10px 12px;
-  border-radius: 8px;
-  background: #f8fafc;
-  color: var(--hb-muted);
-  font-size: 12px;
-  line-height: 1.65;
-}
-
-.location-dialog-extra {
-  background: #eff6ff;
-  color: #1d4ed8;
-}
-
-/* 预览弹窗手机外框固定 9:16，高度受弹窗内容宽度与视口高度共同约束。 */
-.preview-frame-wrap {
-  width: 100%;
-  min-width: 0;
-  display: flex;
-  justify-content: center;
-  container-type: inline-size;
-}
-
-.preview-frame-wrap :deep(.preview-frame) {
-  --phone-frame-height: min(640px, calc(100dvh - 200px), calc(100cqi * 16 / 9));
-}
-
-.preview-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.preview-footer-tip {
-  color: var(--hb-muted);
-  font-size: 12px;
-  text-align: left;
-  line-height: 1.5;
-}
-
 @media (max-width: 1180px) {
   .designer-page {
     height: auto;
@@ -2928,20 +2004,6 @@ kbd {
     display: flex;
     flex-direction: column;
   }
-
-  .palette-panel {
-    overflow: visible;
-  }
-
-  .palette-list {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  }
-
-  .palette-foot {
-    margin-top: 0;
-  }
-
   .stage-panel {
     min-height: 640px;
   }
@@ -2954,16 +2016,6 @@ kbd {
     flex: 0 0 auto;
     height: min(640px, 68vh);
     min-height: 320px;
-  }
-
-  .inspector-body {
-    overflow: visible;
-  }
-
-  .inspector-actions {
-    position: static;
-    bottom: auto;
-    margin: 12px 0 0;
   }
 }
 
@@ -3040,48 +2092,5 @@ kbd {
   .phone-field-control {
     width: 100%;
   }
-
-  .option-editor-row {
-    grid-template-columns: 16px minmax(0, 1fr) minmax(0, 1fr);
-  }
-
-  .option-editor-row :deep(.el-checkbox) {
-    grid-column: 2;
-  }
-
-  .option-editor-row :deep(.el-button) {
-    grid-column: 3;
-    justify-self: end;
-  }
-}
-
-.conflict-dialog-body {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.conflict-dialog-tip {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.6;
-}
-
-.conflict-dialog-options {
-  margin: 0;
-  padding-left: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  font-size: 13px;
-  line-height: 1.6;
-  color: var(--hb-text);
-}
-
-.conflict-dialog-footer {
-  display: flex;
-  justify-content: flex-end;
-  flex-wrap: wrap;
-  gap: 8px;
 }
 </style>
