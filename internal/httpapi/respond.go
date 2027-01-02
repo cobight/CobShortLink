@@ -14,6 +14,8 @@ type errorBody struct {
 	Code    string         `json:"code,omitempty"`
 	Current any            `json:"current,omitempty"`
 	Data    map[string]any `json:"data,omitempty"`
+	// AllowedClients 仅在客户端限制拦截（client_restricted）时返回，方便调用方直接读取。
+	AllowedClients []string `json:"allowedClients,omitempty"`
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -46,7 +48,7 @@ func writeError(w http.ResponseWriter, err error) {
 		status = http.StatusBadRequest
 	case "unauthorized", "invalid_credentials":
 		status = http.StatusUnauthorized
-	case "forbidden", "form_password_required", "location_verification_required":
+	case "forbidden", "form_password_required", "location_verification_required", "client_restricted":
 		status = http.StatusForbidden
 	case "form_unavailable":
 		status = http.StatusGone
@@ -67,7 +69,13 @@ func writeError(w http.ResponseWriter, err error) {
 	if errors.As(err, &appErr) {
 		data = appErr.Data
 	}
-	writeJSON(w, status, errorBody{Error: model.ErrorMessage(err), Code: code, Data: data})
+	body := errorBody{Error: model.ErrorMessage(err), Code: code, Data: data}
+	if code == "client_restricted" && data != nil {
+		if clients, ok := data["allowedClients"].([]string); ok {
+			body.AllowedClients = clients
+		}
+	}
+	writeJSON(w, status, body)
 }
 
 func badRequest(msg string) error { return model.NewError("invalid_argument", msg) }

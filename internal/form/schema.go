@@ -102,6 +102,7 @@ var (
 	allowedSettingsKeys = map[string]bool{
 		"submitText": true, "successMessage": true, "allowEdit": true,
 		"fieldPresets": true, "theme": true, "geofence": true,
+		"clientRestriction": true,
 	}
 
 	formThemeRe = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -332,6 +333,14 @@ func ValidateSchema(schema model.FormSchema) error {
 			if err := validateGeofenceSetting(v); err != nil {
 				return err
 			}
+		}
+		if v, exists := schema.Settings["clientRestriction"]; exists {
+			normalized, err := normalizeClientRestrictionSetting(v)
+			if err != nil {
+				return err
+			}
+			// 将去重后的白名单回写到 settings，保证新旧配置在持久化与比较时保持一致。
+			schema.Settings["clientRestriction"] = normalized
 		}
 	}
 	return nil

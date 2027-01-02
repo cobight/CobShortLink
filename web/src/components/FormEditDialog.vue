@@ -5,6 +5,13 @@ import { ApiError } from '@/api'
 import { formApi } from '@/api/forms'
 import type { FormItem, GeofenceCenterDraft } from '@/types'
 import GeofenceMapPickerDialog from '@/components/GeofenceMapPickerDialog.vue'
+import ClientRestrictionCard from '@/components/ClientRestrictionCard.vue'
+import {
+  buildClientRestrictionSetting,
+  emptyClientRestrictionState,
+  normalizeClientRestrictionState,
+  type ClientRestrictionState,
+} from '@/utils/clientRestriction'
 
 const props = withDefaults(
   defineProps<{ modelValue: boolean; form?: FormItem | null }>(),
@@ -44,6 +51,7 @@ const state = reactive({
     radiusMeters: 500,
     maxAccuracyMeters: 100,
   } as GeofenceFormState,
+  clientRestriction: emptyClientRestrictionState() as ClientRestrictionState,
 })
 
 function isPlainObject(value: any): value is Record<string, any> {
@@ -71,6 +79,7 @@ function resetFromForm(form: FormItem | null) {
   state.allowEdit = form?.allowEdit ?? true
   state.status = form?.status ?? 1
   resetGeofence(form?.schema?.settings?.geofence)
+  state.clientRestriction = normalizeClientRestrictionState(form?.schema?.settings?.clientRestriction)
   error.value = ''
   mapPickerOpen.value = false
 }
@@ -139,6 +148,8 @@ function buildSchemaWithGeofence(): Record<string, any> {
   } else {
     settings.geofence = { enabled: false }
   }
+  // 关闭开关或未勾选任何客户端时按不限制保存；启用时必须至少选择一种客户端。
+  settings.clientRestriction = buildClientRestrictionSetting(state.clientRestriction)
   schema.settings = settings
   return schema
 }
@@ -216,6 +227,9 @@ async function submit() {
           停用后公开页与公开接口将返回 410；关联短链会保留，重新启用后恢复访问。
         </div>
       </el-form-item>
+
+      <el-divider content-position="left">客户端限制</el-divider>
+      <ClientRestrictionCard v-model="state.clientRestriction" />
 
       <el-divider content-position="left">位置范围限制（geofence）</el-divider>
       <div class="geofence-card" data-testid="form-geofence-settings">

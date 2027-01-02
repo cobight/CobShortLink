@@ -33,6 +33,12 @@ import {
   validateFormData,
 } from './formEngine'
 import LocationPanel from './LocationPanel.vue'
+import ClientRestrictedNotice from './ClientRestrictedNotice.vue'
+import {
+  clientRestrictedTitle,
+  parseClientRestrictedError,
+  type ClientRestrictedState,
+} from '@/utils/clientRestriction'
 import {
   effectiveLocationValue,
   hasLocationCoordinates,
@@ -90,6 +96,7 @@ function createFormOption() {
 const publicId = resolvePublicId()
 const loading = ref(true)
 const loadError = ref<LoadErrorState | null>(null)
+const clientRestricted = ref<ClientRestrictedState | null>(null)
 const form = ref<PublicFormPayload | null>(null)
 const passwordGate = ref(false)
 const password = ref('')
@@ -147,7 +154,12 @@ const settings = computed<Record<string, any>>(() => {
 })
 
 const formTitle = computed(() => form.value?.title || form.value?.name || '填写表单')
-const formTheme = computed(() => normalizeFormTheme(form.value?.theme || settings.value?.theme))
+const formTheme = computed(() =>
+  normalizeFormTheme(
+    form.value?.theme || settings.value?.theme || clientRestricted.value?.theme || undefined,
+  ),
+)
+
 watch(
   formTheme,
   (theme) => {
@@ -250,6 +262,24 @@ function clearStoredSubmission(pid: string, submissionId?: number) {
   if (submissionId === undefined || latest === submissionId) {
     removeStorage(latestKey(pid))
   }
+}
+
+// applyClientRestrictedError 识别服务端 403 client_restricted，并切换到专用受限提示页；
+// 受限时清空表单数据与密码/位置门禁，避免继续展示任何字段或入口。
+function applyClientRestrictedError(e: unknown): boolean {
+  if (!(e instanceof PublicFormApiError)) return false
+  const state = parseClientRestrictedError(e.status, e.code, e.message, e.data)
+  if (!state) return false
+  clientRestricted.value = state
+  form.value = null
+  loadError.value = null
+  passwordGate.value = false
+  locationGate.value = false
+  locationInfo.value = null
+  fillNotice.value = ''
+  submitError.value = ''
+  document.title = `${clientRestrictedTitle(state.allowedLabels)} · CobShortLink`
+  return true
 }
 
 function describeLoadError(e: unknown): LoadErrorState {
@@ -392,6 +422,7 @@ async function verifyLocation() {
     window.scrollTo(0, 0)
   } catch (e) {
     if (e instanceof PublicFormApiError) {
+      if (applyClientRestrictedError(e)) return
       if (e.status === 403 && e.code === 'form_password_required') {
         locationGate.value = false
         passwordGate.value = true
@@ -650,6 +681,7 @@ async function restoreStoredSubmission(data: PublicFormPayload): Promise<boolean
     return true
   } catch (e) {
     if (e instanceof PublicFormApiError) {
+      if (applyClientRestrictedError(e)) return true
       if (e.status === 403 && e.code === 'form_password_required' && data.passwordRequired) {
         passwordGate.value = true
         passwordError.value = '访问密码验证已过期，请重新输入密码'
@@ -692,6 +724,7 @@ async function refreshForm(restore = true) {
   }
   loading.value = true
   loadError.value = null
+  clientRestricted.value = null
   passwordError.value = ''
   fillNotice.value = ''
   try {
@@ -746,6 +779,7 @@ async function refreshForm(restore = true) {
   } catch (e) {
     passwordGate.value = false
     locationGate.value = false
+    if (applyClientRestrictedError(e)) return
     const described = describeLoadError(e)
     loadError.value = described
     if (described.status === 404) document.title = '表单不存在 · CobShortLink'
@@ -769,6 +803,7 @@ async function submitPassword() {
     password.value = ''
     await refreshForm(true)
   } catch (e) {
+    if (applyClientRestrictedError(e)) return
     passwordError.value = passwordErrorMessage(e)
   } finally {
     verifying.value = false
@@ -825,6 +860,7 @@ async function submitCreate() {
     viewMode.value = 'result'
     window.scrollTo(0, 0)
   } catch (e) {
+    if (applyClientRestrictedError(e)) return
     if (e instanceof PublicFormApiError && e.status === 403 && e.code === 'location_verification_required') {
       // 位置凭证过期或表单配置已变更：保留已填草稿并回到位置验证页，重新验证后自动恢复。
       pendingDraft = raw
@@ -871,6 +907,7 @@ function cancelEdit() {
 }
 
 function handleEditFailure(e: unknown, sub: PublicFormSubmission) {
+  if (applyClientRestrictedError(e)) return
   if (!(e instanceof PublicFormApiError)) {
     submitError.value = '保存失败，请检查网络后重试。'
     return
@@ -961,6 +998,7 @@ async function submitEdit() {
     viewMode.value = 'result'
     window.scrollTo(0, 0)
   } catch (e) {
+    if (applyClientRestrictedError(e)) return
     if (e instanceof PublicFormApiError && e.status === 403 && e.code === 'location_verification_required') {
       pendingDraft = raw
       pendingDraftEdit = true
@@ -1012,6 +1050,8 @@ onMounted(() => {
           重新加载
         </VanButton>
       </div>
+
+      <ClientRestrictedNotice v-else-if="clientRestricted" :state="clientRestricted" />
 
       <section v-else-if="passwordGate" class="state-card password-card">
         <h1 class="form-title">{{ formTitle }}</h1>

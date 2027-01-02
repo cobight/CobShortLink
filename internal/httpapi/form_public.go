@@ -37,6 +37,11 @@ func (a *API) loadPublicForm(ctx context.Context, r *http.Request) (*model.Form,
 	if f.Status != model.FormStatusEnabled {
 		return nil, model.NewError("form_unavailable", "表单未发布或已停用")
 	}
+	// 客户端限制优先于密码、位置等门禁校验；UA 不匹配时统一返回 403 client_restricted，
+	// 且不返回任何字段规则、设置或提交数据。UA 可被伪造，仅作为使用范围限制而非强安全认证。
+	if cfg, enabled := form.FormClientRestriction(f); enabled && !form.ClientRestrictionAllowsUA(cfg, r.UserAgent()) {
+		return nil, form.ClientRestrictedError(f, cfg)
+	}
 	return f, nil
 }
 
