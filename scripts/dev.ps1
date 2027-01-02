@@ -22,7 +22,7 @@ param(
 
     [string]$PublicBaseUrl = 'http://127.0.0.1:8080',
 
-    [string]$AdminPath = '',
+    [string]$AdminPath = '/web',
 
     [switch]$NoOpen
 )
@@ -33,6 +33,7 @@ $RepoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $WebDir = Join-Path $RepoRoot 'web'
 $DistIndex = Join-Path (Join-Path $WebDir 'dist') 'index.html'
 $DevDir = Join-Path $RepoRoot 'dev'
+$DevMasterKeyFile = Join-Path $DevDir '.master-key'
 $ConfigRel = './dev/config.json'
 $DataRel = './dev/data'
 $DevLogDir = Join-Path ([System.IO.Path]::GetTempPath()) 'cob-short-link-dev-logs'
@@ -67,6 +68,30 @@ function Get-RequiredCommand {
         throw "未找到命令 '$Name'。$Hint"
     }
     return $command.Source
+}
+
+function Get-OrCreateDevMasterKey {
+    param([string]$KeyFile)
+    if (-not [string]::IsNullOrWhiteSpace($env:COB_SHORT_LINK_MASTER_KEY)) {
+        return $env:COB_SHORT_LINK_MASTER_KEY.Trim()
+    }
+    if (Test-Path -LiteralPath $KeyFile -PathType Leaf) {
+        $existing = (Get-Content -LiteralPath $KeyFile -Raw -Encoding UTF8).Trim()
+        if ($existing -ne '') {
+            return $existing
+        }
+    }
+    $bytes = New-Object byte[] 32
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try {
+        $rng.GetBytes($bytes)
+    } finally {
+        $rng.Dispose()
+    }
+    $key = [Convert]::ToBase64String($bytes)
+    Set-Content -LiteralPath $KeyFile -Value $key -Encoding ascii -NoNewline
+    Write-Step "已生成本地开发主密钥并保存到 $KeyFile（dev/ 已忽略，请勿提交）"
+    return $key
 }
 
 function Get-NpmSource {
@@ -276,6 +301,7 @@ $goProcess = $null
 $browserJob = $null
 $pushedRoot = $false
 $envKeys = @(
+    'COB_SHORT_LINK_MASTER_KEY',
     'COB_SHORT_LINK_INIT_ADMIN_USERNAME',
     'COB_SHORT_LINK_INIT_ADMIN_PASSWORD',
     'COB_SHORT_LINK_PUBLIC_BASE_URL',
@@ -319,8 +345,10 @@ try {
 
     New-Item -ItemType Directory -Path $DevDir -Force | Out-Null
     Ensure-WebAssets -NpmPath $NpmExe -ModeName $Mode
+    $masterKey = Get-OrCreateDevMasterKey -KeyFile $DevMasterKeyFile
 
     # 子进程继承当前进程环境变量；脚本结束时在 finally 中恢复原值。
+    $env:COB_SHORT_LINK_MASTER_KEY = $masterKey
     $env:COB_SHORT_LINK_INIT_ADMIN_USERNAME = $AdminUser
     $env:COB_SHORT_LINK_INIT_ADMIN_PASSWORD = $AdminPassword
     $env:COB_SHORT_LINK_PUBLIC_BASE_URL = $PublicBaseUrl

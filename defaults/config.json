@@ -2,7 +2,7 @@
   "configVersion": 1,
   "adminAddr": ":8080",
   "shortAddr": ":8081",
-  "adminPath": "",
+  "adminPath": "/admin",
   "publicBaseURL": "",
   "sessionTTLHours": 168,
   "loginMaxAttempts": 5,

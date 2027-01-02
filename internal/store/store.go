@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/cobight/CobShortLink/internal/datacrypt"
 	"github.com/cobight/CobShortLink/internal/model"
 	_ "modernc.org/sqlite"
 )
@@ -36,16 +37,30 @@ type legacyMigration struct {
 // Store 持有 SQLite 句柄。所有访问均通过显式 SQL 完成，
 // 不使用 ORM。单连接符合 SQLite 的单写者模型。
 type Store struct {
-	db *sql.DB
+	db   *sql.DB
+	keys *datacrypt.Keyring
 }
 
-// Open 创建数据库（如需要）并执行内嵌迁移。
+// Open 从环境变量读取字段加密主密钥并打开数据库。
 func Open(path string) (*Store, error) {
+	keys, err := datacrypt.KeyringFromEnv()
+	if err != nil {
+		return nil, fmt.Errorf("加载字段加密主密钥失败: %w", err)
+	}
+	return OpenWithKeyring(path, keys)
+}
+
+// OpenWithKeyring 创建数据库（如需要）、执行内嵌 schema 迁移，
+// 然后执行应用层字段加密迁移/密钥轮换。主密钥缺失时拒绝打开。
+func OpenWithKeyring(path string, keys *datacrypt.Keyring) (*Store, error) {
+	if keys == nil {
+		return nil, fmt.Errorf("字段加密主密钥未初始化")
+	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("创建数据目录失败: %w", err)
 	}
 	dsn := "file:" + filepath.ToSlash(path) +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)"
+		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=secure_delete(ON)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("打开数据库失败: %w", err)
@@ -55,11 +70,19 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("连接数据库失败: %w", err)
 	}
+	if _, err := db.ExecContext(context.Background(), `PRAGMA secure_delete = ON`); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("开启 secure_delete 失败: %w", err)
+	}
 	// 数据库包含密码哈希与会话哈希；保持
 	// 仅服务用户可读（非 POSIX 系统上为尽力而为）。
 	_ = os.Chmod(path, 0o600)
-	s := &Store{db: db}
+	s := &Store{db: db, keys: keys}
 	if err := s.migrate(context.Background()); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := s.migrateFieldEncryption(context.Background()); err != nil {
 		db.Close()
 		return nil, err
 	}

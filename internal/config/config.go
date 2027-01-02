@@ -11,9 +11,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/cobight/CobShortLink/internal/datacrypt"
 )
 
 var adminPathRe = regexp.MustCompile(`^/[A-Za-z0-9][A-Za-z0-9._~-]{0,63}$`)
+var initAdminUsernameRe = regexp.MustCompile(`^[a-z0-9_.-]{3,32}$`)
 
 var reservedAdminPaths = map[string]bool{
 	"api": true, "auth": true, "assets": true, "_media": true,
@@ -61,6 +65,14 @@ type Config struct {
 	MediaSigningKey string `json:"-"`
 	// FormSigningKey 是公开表单访问 Cookie 的 HMAC 密钥，仅从环境变量读取。
 	FormSigningKey string `json:"-"`
+	// MasterKey / PreviousMasterKeys 是字段加密主密钥（仅环境变量注入，不落盘、不输出）。
+	MasterKey          string   `json:"-"`
+	PreviousMasterKeys []string `json:"-"`
+	// InitAdminUsername / InitAdminPassword 是初始化超级管理员必填环境变量（仅运行时读取）。
+	InitAdminUsername string `json:"-"`
+	InitAdminPassword string `json:"-"`
+	// Keyring 是校验通过后构建的字段加密密钥环，供 store 使用。
+	Keyring *datacrypt.Keyring `json:"-"`
 	// FormAccessTTLMinutes 是公开表单密码验证后访问 Cookie 的有效期（分钟）。
 	FormAccessTTLMinutes int `json:"formAccessTTLMinutes"`
 	// FormVerifyMaxAttempts/FormVerifyWindowMinutes 控制密码校验失败限流。
@@ -86,7 +98,7 @@ func Default() *Config {
 		ConfigVersion:           1,
 		AdminAddr:               ":8080",
 		ShortAddr:               ":8081",
-		AdminPath:               "",
+		AdminPath:               "/admin",
 		SessionTTLHours:         168,
 		LoginMaxAttempts:        5,
 		LoginWindowMinutes:      5,
@@ -153,17 +165,21 @@ func resolve(base, p string) string {
 	return filepath.Join(base, p)
 }
 
-// NormalizeAdminPath 规范化管理端一级路径。空值或 "/" 表示挂在根路径。
+// NormalizeAdminPath 规范化管理端一级路径。路径必须非空、以 / 开头、
+// 不含空白，且只能是没有尾随斜杠的单级路径（例如 /admin）。
 func NormalizeAdminPath(raw string) (string, error) {
-	path := strings.TrimSpace(raw)
-	if path == "" || path == "/" {
-		return "", nil
+	if strings.TrimSpace(raw) == "" {
+		return "", errors.New("adminPath 不能为空，请设置如 /admin 的管理端一级路径")
 	}
+	if strings.TrimSpace(raw) != raw || strings.ContainsAny(raw, " \t\r\n") {
+		return "", errors.New("adminPath 不能包含空白字符")
+	}
+	path := raw
 	if !strings.HasPrefix(path, "/") {
-		path = "/" + path
+		return "", errors.New("adminPath 必须以 / 开头，例如 /admin")
 	}
 	path = strings.TrimRight(path, "/")
-	if !adminPathRe.MatchString(path) {
+	if path == "" || !adminPathRe.MatchString(path) {
 		return "", errors.New("adminPath 必须是单级路径，只允许字母、数字、._~-，例如 /admin")
 	}
 	if reservedAdminPaths[strings.TrimPrefix(path, "/")] {
@@ -292,7 +308,10 @@ func applyFlags(cfg *Config, args []string) error {
 func applyEnv(cfg *Config) {
 	cfg.AdminAddr = envString("COB_SHORT_LINK_ADMIN_ADDR", cfg.AdminAddr)
 	cfg.ShortAddr = envString("COB_SHORT_LINK_SHORT_ADDR", cfg.ShortAddr)
-	cfg.AdminPath = envString("COB_SHORT_LINK_ADMIN_PATH", cfg.AdminPath)
+	// adminPath 显式设置为空也覆盖配置值，由 Validate 拒绝启动。
+	if v, ok := os.LookupEnv("COB_SHORT_LINK_ADMIN_PATH"); ok {
+		cfg.AdminPath = v
+	}
 	cfg.PublicBaseURL = envString("COB_SHORT_LINK_PUBLIC_BASE_URL", cfg.PublicBaseURL)
 	cfg.SessionTTLHours = envInt("COB_SHORT_LINK_SESSION_TTL_HOURS", cfg.SessionTTLHours)
 	cfg.LoginMaxAttempts = envInt("COB_SHORT_LINK_LOGIN_MAX_ATTEMPTS", cfg.LoginMaxAttempts)
@@ -311,6 +330,12 @@ func applyEnv(cfg *Config) {
 	cfg.UploadLimitPerHour = envInt("COB_SHORT_LINK_UPLOAD_LIMIT_PER_HOUR", cfg.UploadLimitPerHour)
 	cfg.MediaSigningKey = envString("COB_SHORT_LINK_MEDIA_SIGNING_KEY", cfg.MediaSigningKey)
 	cfg.FormSigningKey = envString("COB_SHORT_LINK_FORM_SIGNING_KEY", cfg.FormSigningKey)
+	cfg.MasterKey = strings.TrimSpace(os.Getenv(datacrypt.EnvMasterKey))
+	if v := strings.TrimSpace(os.Getenv(datacrypt.EnvPreviousMasterKeys)); v != "" {
+		cfg.PreviousMasterKeys = splitList(v)
+	}
+	cfg.InitAdminUsername = strings.TrimSpace(os.Getenv("COB_SHORT_LINK_INIT_ADMIN_USERNAME"))
+	cfg.InitAdminPassword = os.Getenv("COB_SHORT_LINK_INIT_ADMIN_PASSWORD")
 	cfg.FormAccessTTLMinutes = envInt("COB_SHORT_LINK_FORM_ACCESS_TTL_MINUTES", cfg.FormAccessTTLMinutes)
 	cfg.FormVerifyMaxAttempts = envInt("COB_SHORT_LINK_FORM_VERIFY_MAX_ATTEMPTS", cfg.FormVerifyMaxAttempts)
 	cfg.FormVerifyWindowMinutes = envInt("COB_SHORT_LINK_FORM_VERIFY_WINDOW_MINUTES", cfg.FormVerifyWindowMinutes)
@@ -337,61 +362,102 @@ func applyEnv(cfg *Config) {
 }
 
 func (c *Config) Validate() error {
+	problems := make([]string, 0, 8)
+	add := func(format string, args ...any) {
+		problems = append(problems, fmt.Sprintf(format, args...))
+	}
 	if c.AdminAddr == "" || c.ShortAddr == "" {
-		return errors.New("adminAddr 与 shortAddr 不能为空")
+		add("adminAddr 与 shortAddr 不能为空")
 	}
 	if c.SessionTTLHours <= 0 {
-		return errors.New("sessionTTLHours 必须大于 0")
+		add("sessionTTLHours 必须大于 0")
 	}
 	if c.CodeLength < 4 || c.CodeLength > 32 {
-		return errors.New("codeLength 必须在 4 到 32 之间")
+		add("codeLength 必须在 4 到 32 之间")
 	}
 	if c.MaxUploadMB <= 0 || c.MaxUploadMB > 100 {
-		return errors.New("maxUploadMB 必须在 1 到 100 之间")
+		add("maxUploadMB 必须在 1 到 100 之间")
 	}
 	if c.ThumbWidth < 16 || c.ThumbWidth > 2048 {
-		return errors.New("thumbWidth 必须在 16 到 2048 之间")
+		add("thumbWidth 必须在 16 到 2048 之间")
 	}
 	if c.UploadLimitPerHour < 0 || c.UploadLimitPerHour > 1000 {
-		return errors.New("uploadLimitPerHour 必须在 0 到 1000 之间")
+		add("uploadLimitPerHour 必须在 0 到 1000 之间")
 	}
 	if c.MediaSigningKey != "" && len(c.MediaSigningKey) < 16 {
-		return errors.New("mediaSigningKey 至少需要 16 个字符")
+		add("mediaSigningKey 至少需要 16 个字符")
 	}
 	if c.FormSigningKey != "" && len(c.FormSigningKey) < 16 {
-		return errors.New("formSigningKey 至少需要 16 个字符")
+		add("formSigningKey 至少需要 16 个字符")
 	}
 	if c.FormAccessTTLMinutes < 1 || c.FormAccessTTLMinutes > 1440 {
-		return errors.New("formAccessTTLMinutes 必须在 1 到 1440 之间")
+		add("formAccessTTLMinutes 必须在 1 到 1440 之间")
 	}
 	if c.FormVerifyMaxAttempts < 1 || c.FormVerifyMaxAttempts > 1000 {
-		return errors.New("formVerifyMaxAttempts 必须在 1 到 1000 之间")
+		add("formVerifyMaxAttempts 必须在 1 到 1000 之间")
 	}
 	if c.FormVerifyWindowMinutes < 1 || c.FormVerifyWindowMinutes > 1440 {
-		return errors.New("formVerifyWindowMinutes 必须在 1 到 1440 之间")
+		add("formVerifyWindowMinutes 必须在 1 到 1440 之间")
 	}
 	if c.FormSubmitMaxAttempts < 1 || c.FormSubmitMaxAttempts > 10000 {
-		return errors.New("formSubmitMaxAttempts 必须在 1 到 10000 之间")
+		add("formSubmitMaxAttempts 必须在 1 到 10000 之间")
 	}
 	if c.FormSubmitWindowMinutes < 1 || c.FormSubmitWindowMinutes > 1440 {
-		return errors.New("formSubmitWindowMinutes 必须在 1 到 1440 之间")
+		add("formSubmitWindowMinutes 必须在 1 到 1440 之间")
 	}
 	if c.UnknownCountryPolicy != "allow" && c.UnknownCountryPolicy != "deny" {
-		return errors.New("unknownCountryPolicy 只能是 allow 或 deny")
+		add("unknownCountryPolicy 只能是 allow 或 deny")
 	}
 	if c.LogFormat != "text" && c.LogFormat != "json" {
-		return errors.New("logFormat 只能是 text 或 json")
+		add("logFormat 只能是 text 或 json")
 	}
+
+	// 必填环境变量：字段加密主密钥、初始超级管理员账号与密码。
+	c.Keyring = nil
+	if strings.TrimSpace(c.MasterKey) == "" {
+		add("缺少必填环境变量 %s（AES-256-GCM 主密钥：32 字节 base64 或 64 位 hex，可用 openssl rand -base64 32 生成）", datacrypt.EnvMasterKey)
+	} else if keyring, err := datacrypt.NewKeyring(c.MasterKey, c.PreviousMasterKeys); err != nil {
+		add("字段加密主密钥配置非法: %v", err)
+	} else {
+		c.Keyring = keyring
+	}
+
+	username := strings.ToLower(strings.TrimSpace(c.InitAdminUsername))
+	if username == "" {
+		add("缺少必填环境变量 COB_SHORT_LINK_INIT_ADMIN_USERNAME（初始超级管理员用户名）")
+	} else if !initAdminUsernameRe.MatchString(username) {
+		add("COB_SHORT_LINK_INIT_ADMIN_USERNAME 格式非法：需为 3-32 位字母、数字、下划线、点或连字符")
+	}
+	password := c.InitAdminPassword
+	if strings.TrimSpace(password) == "" {
+		add("缺少必填环境变量 COB_SHORT_LINK_INIT_ADMIN_PASSWORD（初始超级管理员密码）")
+	} else {
+		switch {
+		case utf8.RuneCountInString(password) < 10:
+			add("COB_SHORT_LINK_INIT_ADMIN_PASSWORD 不符合密码策略: 密码至少需要 10 位")
+		case len(password) > 72:
+			add("COB_SHORT_LINK_INIT_ADMIN_PASSWORD 不符合密码策略: 密码不能超过 72 字节")
+		case username != "" && strings.EqualFold(password, username):
+			add("COB_SHORT_LINK_INIT_ADMIN_PASSWORD 不符合密码策略: 密码不能与用户名相同")
+		}
+	}
+
 	adminPath, err := NormalizeAdminPath(c.AdminPath)
 	if err != nil {
-		return err
+		add("COB_SHORT_LINK_ADMIN_PATH 非法: %v", err)
+	} else {
+		c.AdminPath = adminPath
 	}
-	c.AdminPath = adminPath
 	publicBaseURL, err := NormalizePublicBaseURL(c.PublicBaseURL)
 	if err != nil {
-		return err
+		add("%v", err)
+	} else {
+		c.PublicBaseURL = publicBaseURL
 	}
-	c.PublicBaseURL = publicBaseURL
+
+	if len(problems) > 0 {
+		return errors.New("启动前配置校验失败:\n- " + strings.Join(problems, "\n- "))
+	}
 	return nil
 }
 

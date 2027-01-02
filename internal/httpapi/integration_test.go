@@ -63,6 +63,7 @@ func newEnvWithConfig(t *testing.T, adminPath string, mutate func(*config.Config
 
 func newEnvWithNotificationClient(t *testing.T, adminPath string, mutate func(*config.Config), notifClient *http.Client) *env {
 	t.Helper()
+	t.Setenv("COB_SHORT_LINK_INIT_ADMIN_USERNAME", "admin")
 	t.Setenv("COB_SHORT_LINK_INIT_ADMIN_PASSWORD", "devpassword123")
 	dir := t.TempDir()
 	cfg := config.Default()

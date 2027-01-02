@@ -418,13 +418,20 @@ func TestMigrationBackfillsFormTemplateVersionsFromV9(t *testing.T) {
 		&name, &desc, &storedFields, &storedSettings, &status, &note, &createdBy, &createdAt); err != nil {
 		t.Fatalf("读取回填快照失败: %v", err)
 	}
-	if name != "旧模板" || desc != "旧描述" || status != 1 || note != "初始版本" ||
-		!createdBy.Valid || createdBy.Int64 != 1 || createdAt != 1700000000 {
-		t.Fatalf("回填快照字段异常: name=%q desc=%q status=%d note=%q createdBy=%v createdAt=%d",
-			name, desc, status, note, createdBy, createdAt)
+	if status != 1 || !createdBy.Valid || createdBy.Int64 != 1 || createdAt != 1700000000 {
+		t.Fatalf("回填快照字段异常: status=%d createdBy=%v createdAt=%d", status, createdBy, createdAt)
 	}
-	if !strings.Contains(storedSettings, `"theme":"sakura"`) || !strings.Contains(storedFields, `"field":"name"`) {
-		t.Fatalf("回填快照内容异常: fields=%s settings=%s", storedFields, storedSettings)
+	// 启动加密迁移后，快照中的名称/描述/规则/设置/版本说明应全部为 enc:v1 密文。
+	for field, raw := range map[string]string{
+		"name": name, "description": desc, "fields_json": storedFields,
+		"settings_json": storedSettings, "change_note": note,
+	} {
+		if !strings.HasPrefix(raw, "enc:v1:") {
+			t.Fatalf("快照字段 %s 未加密: %q", field, raw)
+		}
+		if strings.Contains(raw, "旧模板") || strings.Contains(raw, "旧描述") || strings.Contains(raw, `"theme":"sakura"`) || strings.Contains(raw, "初始版本") {
+			t.Fatalf("快照字段 %s 密文中含明文: %q", field, raw)
+		}
 	}
 	got, err := opened.GetFormTemplateVersion(context.Background(), tplID, 1)
 	if err != nil {

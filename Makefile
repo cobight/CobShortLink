@@ -9,7 +9,7 @@ help:
 	@echo "make build   构建前端并编译单二进制到 bin/$(APP)"
 	@echo "make test    运行 Go 单元/集成测试"
 	@echo "make check   gofmt + go vet + go test + 前端类型检查与构建"
-	@echo "make dev     本地启动后端（需要 COB_SHORT_LINK_INIT_ADMIN_PASSWORD）"
+	@echo "make dev     本地启动后端（需要 COB_SHORT_LINK_MASTER_KEY 与初始超管账号；本地自动生成 dev/.master-key）"
 	@echo "make docker  构建 Docker 镜像"
 
 web:
@@ -35,8 +35,12 @@ check:
 	cd web && npm run build
 
 dev:
+	@mkdir -p dev
+	@if [ -z "$${COB_SHORT_LINK_MASTER_KEY:-}" ] && [ ! -s dev/.master-key ]; then openssl rand -base64 32 > dev/.master-key; fi
+	COB_SHORT_LINK_MASTER_KEY="$${COB_SHORT_LINK_MASTER_KEY:-$$(cat dev/.master-key)}" \
 	COB_SHORT_LINK_INIT_ADMIN_PASSWORD=$${COB_SHORT_LINK_INIT_ADMIN_PASSWORD:-devpassword123} \
 	COB_SHORT_LINK_INIT_ADMIN_USERNAME=$${COB_SHORT_LINK_INIT_ADMIN_USERNAME:-admin} \
+	COB_SHORT_LINK_ADMIN_PATH=$${COB_SHORT_LINK_ADMIN_PATH:-/admin} \
 	go run ./cmd/server --config ./dev/config.json --data-dir ./dev/data --log-level debug
 
 docker:

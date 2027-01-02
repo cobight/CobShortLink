@@ -12,10 +12,15 @@ services:
       - "8080:8080"
       - "8081:8081"
     environment:
-      # 首次启动必须注入；账号建成后可移除。
+      # 字段加密主密钥为必填项（AES-256 32 字节 base64 或 64 位 hex，可用 openssl rand -base64 32 生成）。
+      # 丢失主密钥将无法解密数据库中的表单/提交/通知/全局配置，请离线备份；轮换旧密钥时用 COB_SHORT_LINK_MASTER_KEY_PREVIOUS。
+      COB_SHORT_LINK_MASTER_KEY: ${COB_SHORT_LINK_MASTER_KEY:?请设置 COB_SHORT_LINK_MASTER_KEY（openssl rand -base64 32）}
+      COB_SHORT_LINK_MASTER_KEY_PREVIOUS: ${COB_SHORT_LINK_MASTER_KEY_PREVIOUS:-}
+      # 初始超管用户名/密码环境变量每次启动都必须存在且合法；已有管理员时不会重置其密码。
       COB_SHORT_LINK_INIT_ADMIN_USERNAME: ${COB_SHORT_LINK_INIT_ADMIN_USERNAME:-admin}
       COB_SHORT_LINK_INIT_ADMIN_PASSWORD: ${COB_SHORT_LINK_INIT_ADMIN_PASSWORD:?请设置 COB_SHORT_LINK_INIT_ADMIN_PASSWORD}
       COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE: ${COB_SHORT_LINK_INIT_ADMIN_FORCE_CHANGE:-0}
+      # 管理端一级路径必填（非空、以 / 开头，不能为保留路径），默认 /admin；显式空值会拒绝启动。
       COB_SHORT_LINK_ADMIN_PATH: ${COB_SHORT_LINK_ADMIN_PATH:-/admin}
       COB_SHORT_LINK_DEFAULT_DOMAIN: ${COB_SHORT_LINK_DEFAULT_DOMAIN:-}
       COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL: ${COB_SHORT_LINK_DEFAULT_DOMAIN_BASE_URL:-}

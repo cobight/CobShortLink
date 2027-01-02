@@ -47,9 +47,9 @@ func main() {
 		os.Exit(1)
 	}
 
-	st, err := store.Open(cfg.DBPath())
+	st, err := store.OpenWithKeyring(cfg.DBPath(), cfg.Keyring)
 	if err != nil {
-		log.Error("初始化数据库失败", "error", err)
+		log.Error("初始化数据库或字段加密迁移失败", "error", err)
 		os.Exit(1)
 	}
 	defer st.Close()
@@ -57,8 +57,11 @@ func main() {
 	created, err := auth.Seed(context.Background(), st)
 	if err != nil {
 		log.Error("初始化超级管理员失败", "error", err)
+		if errors.Is(err, auth.ErrInitUsernameMissing) {
+			log.Error("请通过环境变量 COB_SHORT_LINK_INIT_ADMIN_USERNAME 注入初始超级管理员用户名后重启")
+		}
 		if errors.Is(err, auth.ErrInitPasswordMissing) {
-			log.Error("请通过环境变量 COB_SHORT_LINK_INIT_ADMIN_PASSWORD 注入强密码后重启；账号建成后可移除")
+			log.Error("请通过环境变量 COB_SHORT_LINK_INIT_ADMIN_PASSWORD 注入强密码后重启")
 		}
 		os.Exit(1)
 	}

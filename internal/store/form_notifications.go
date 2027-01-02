@@ -14,13 +14,24 @@ const formNotificationCols = `form_id, enabled, wecom_webhook_url, wecom_secret,
 const formNotificationDeliveryCols = `id, form_id, submission_id, status, attempts,
 	last_error, response_code, created_at, updated_at`
 
-func scanFormNotification(sc rowScanner) (*model.FormNotificationConfig, error) {
+func (s *Store) scanFormNotification(sc rowScanner) (*model.FormNotificationConfig, error) {
 	cfg := &model.FormNotificationConfig{}
 	var enabled, notifyOnCreate, maskSensitive, hideLocation int
-	if err := sc.Scan(&cfg.FormID, &enabled, &cfg.WebhookURL, &cfg.WecomSecret,
+	var webhookRaw, secretRaw string
+	if err := sc.Scan(&cfg.FormID, &enabled, &webhookRaw, &secretRaw,
 		&notifyOnCreate, &maskSensitive, &hideLocation, &cfg.CreatedAt, &cfg.UpdatedAt); err != nil {
 		return nil, err
 	}
+	webhook, err := s.decryptField("form_notifications", "wecom_webhook_url", cfg.FormID, webhookRaw)
+	if err != nil {
+		return nil, err
+	}
+	secret, err := s.decryptField("form_notifications", "wecom_secret", cfg.FormID, secretRaw)
+	if err != nil {
+		return nil, err
+	}
+	cfg.WebhookURL = webhook
+	cfg.WecomSecret = secret
 	cfg.Enabled = enabled != 0
 	cfg.NotifyOnCreate = notifyOnCreate != 0
 	cfg.MaskSensitive = maskSensitive != 0
@@ -28,18 +39,24 @@ func scanFormNotification(sc rowScanner) (*model.FormNotificationConfig, error) 
 	return cfg, nil
 }
 
-func scanFormNotificationDelivery(sc rowScanner) (*model.FormNotificationDelivery, error) {
+func (s *Store) scanFormNotificationDelivery(sc rowScanner) (*model.FormNotificationDelivery, error) {
 	d := &model.FormNotificationDelivery{}
+	var lastErrorRaw string
 	if err := sc.Scan(&d.ID, &d.FormID, &d.SubmissionID, &d.Status, &d.Attempts,
-		&d.LastError, &d.ResponseCode, &d.CreatedAt, &d.UpdatedAt); err != nil {
+		&lastErrorRaw, &d.ResponseCode, &d.CreatedAt, &d.UpdatedAt); err != nil {
 		return nil, err
 	}
+	lastError, err := s.decryptField("form_notification_deliveries", "last_error", d.ID, lastErrorRaw)
+	if err != nil {
+		return nil, err
+	}
+	d.LastError = lastError
 	return d, nil
 }
 
 // GetFormNotification 返回指定表单的通知配置；未配置时返回 ErrNotFound。
 func (s *Store) GetFormNotification(ctx context.Context, formID int64) (*model.FormNotificationConfig, error) {
-	cfg, err := scanFormNotification(s.db.QueryRowContext(ctx,
+	cfg, err := s.scanFormNotification(s.db.QueryRowContext(ctx,
 		`SELECT `+formNotificationCols+` FROM form_notifications WHERE form_id = ?`, formID))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -51,6 +68,7 @@ func (s *Store) GetFormNotification(ctx context.Context, formID int64) (*model.F
 }
 
 // SaveFormNotification 保存或更新表单通知配置；已有记录保留 createdAt。
+// Webhook URL 与 Secret 使用表单 ID 作为 AAD 绑定加密保存。
 func (s *Store) SaveFormNotification(ctx context.Context, cfg *model.FormNotificationConfig) error {
 	ts := now()
 	if cfg.CreatedAt <= 0 {
@@ -59,7 +77,15 @@ func (s *Store) SaveFormNotification(ctx context.Context, cfg *model.FormNotific
 	cfg.UpdatedAt = ts
 	// 当前产品约定只在新增提交时触发，保持字段显式为 1 便于后续扩展。
 	cfg.NotifyOnCreate = true
-	_, err := s.db.ExecContext(ctx, `INSERT INTO form_notifications
+	webhook, err := s.encryptField("form_notifications", "wecom_webhook_url", cfg.FormID, cfg.WebhookURL)
+	if err != nil {
+		return err
+	}
+	secret, err := s.encryptField("form_notifications", "wecom_secret", cfg.FormID, cfg.WecomSecret)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT INTO form_notifications
 		(form_id, enabled, wecom_webhook_url, wecom_secret,
 		 notify_on_create, mask_sensitive, hide_location, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -71,7 +97,7 @@ func (s *Store) SaveFormNotification(ctx context.Context, cfg *model.FormNotific
 			mask_sensitive = excluded.mask_sensitive,
 			hide_location = excluded.hide_location,
 			updated_at = excluded.updated_at`,
-		cfg.FormID, boolInt(cfg.Enabled), cfg.WebhookURL, cfg.WecomSecret,
+		cfg.FormID, boolInt(cfg.Enabled), webhook, secret,
 		boolInt(cfg.NotifyOnCreate), boolInt(cfg.MaskSensitive), boolInt(cfg.HideLocation),
 		cfg.CreatedAt, cfg.UpdatedAt)
 	if err != nil {
@@ -107,7 +133,7 @@ func (s *Store) EnsureFormNotificationDelivery(ctx context.Context, formID, subm
 
 // GetFormNotificationDeliveryBySubmission 按表单与提交记录查询发送记录。
 func (s *Store) GetFormNotificationDeliveryBySubmission(ctx context.Context, formID, submissionID int64) (*model.FormNotificationDelivery, error) {
-	d, err := scanFormNotificationDelivery(s.db.QueryRowContext(ctx,
+	d, err := s.scanFormNotificationDelivery(s.db.QueryRowContext(ctx,
 		`SELECT `+formNotificationDeliveryCols+` FROM form_notification_deliveries
 		WHERE form_id = ? AND submission_id = ?`, formID, submissionID))
 	if err != nil {
@@ -121,7 +147,7 @@ func (s *Store) GetFormNotificationDeliveryBySubmission(ctx context.Context, for
 
 // GetFormNotificationDelivery 按记录 ID 查询发送记录。
 func (s *Store) GetFormNotificationDelivery(ctx context.Context, id int64) (*model.FormNotificationDelivery, error) {
-	d, err := scanFormNotificationDelivery(s.db.QueryRowContext(ctx,
+	d, err := s.scanFormNotificationDelivery(s.db.QueryRowContext(ctx,
 		`SELECT `+formNotificationDeliveryCols+` FROM form_notification_deliveries WHERE id = ?`, id))
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -135,10 +161,14 @@ func (s *Store) GetFormNotificationDelivery(ctx context.Context, id int64) (*mod
 // UpdateFormNotificationDelivery 更新发送状态、尝试次数、错误与响应码。
 func (s *Store) UpdateFormNotificationDelivery(ctx context.Context, d *model.FormNotificationDelivery) error {
 	ts := now()
+	lastError, err := s.encryptField("form_notification_deliveries", "last_error", d.ID, d.LastError)
+	if err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE form_notification_deliveries
 		SET status = ?, attempts = ?, last_error = ?, response_code = ?, updated_at = ?
 		WHERE id = ?`,
-		d.Status, d.Attempts, d.LastError, d.ResponseCode, ts, d.ID)
+		d.Status, d.Attempts, lastError, d.ResponseCode, ts, d.ID)
 	if err != nil {
 		return translate(err)
 	}

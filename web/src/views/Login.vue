@@ -72,7 +72,9 @@ async function submit() {
 
       <div class="auth-footer">
         登录失败会按 IP 与用户名限流；忘记密码请联系超级管理员重置。<br />
-        首次部署请通过 <span class="mono">COB_SHORT_LINK_INIT_ADMIN_PASSWORD</span> 注入初始密码。
+        首次部署请通过 <span class="mono">COB_SHORT_LINK_MASTER_KEY</span> 注入主密钥，并通过
+        <span class="mono">COB_SHORT_LINK_INIT_ADMIN_USERNAME</span> /
+        <span class="mono">COB_SHORT_LINK_INIT_ADMIN_PASSWORD</span> 注入初始超管账号。
         <div class="auth-version" :title="'构建标识：' + (appVersionState.buildId || 'dev')">
           CobShortLink {{ appVersionState.version }} · 单机部署
         </div>
