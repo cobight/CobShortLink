@@ -902,7 +902,7 @@ Host 头 → 去端口、小写 → domains 缓存（TTL 60s）
 
 - 构建元数据：`cmd/server/main.go` 的 `main.version`、`main.commit`、`main.buildTime` 由 `-ldflags -X` 注入；`internal/buildinfo.Resolve` 规范化展示版本（`v1.2.3` 保留；`1.2.3` 等语义化版本自动补 `v`；`dev`、`ci`、`local`、短提交 SHA 保持原样），并在未注入 commit/buildTime 时尝试读取 Go VCS 构建信息；同时遍历内嵌 `web/dist` 计算资产摘要，最终对 `版本 + commit + buildTime + assetHash` 取 SHA-256 前 16 位作为 `buildId`。因此同一 tag 重新构建不同 commit、不同构建时间或不同前端资产都会得到不同 `buildId`。
 - 服务端暴露：`GET /api/v1/ping`（匿名，`Cache-Control: no-store`）返回 `{status,time,version,buildId}`；`GET /api/v1/server/status` 额外返回 `buildId`、`buildTime`。`internal/httpapi/spa.go` 在入口页注入 `window.__COB_SHORT_LINK_VERSION__`、`window.__COB_SHORT_LINK_BUILD_ID__`（与 `__COB_SHORT_LINK_BASE_PATH__` 同一脚本），生产首屏无需额外请求；管理端 `utils/appVersion.ts` 在缺少注入时回退请求 `/api/v1/ping`。侧边栏页脚、登录页页脚、系统状态卡与公开填表页品牌徽标均显示规范化版本，无法获取时显示 `dev`。
-- 缓存策略：入口页（`/admin/`、`/admin/index.html` 直接访问、任意 history 回退页与 `/form/*`）统一 `Cache-Control: no-store`、`Pragma: no-cache`、`Expires: 0`；`assets/` 哈希资源 `Cache-Control: public, max-age=31536000, immutable`；缺失的旧哈希资源返回 404 + `Cache-Control: no-store`。nginx 管理端与 `/form/` 转发显式 `proxy_cache off` 并透传上游缓存头。
+- 缓存策略：入口页（`/admin/`、`/admin/index.html` 直接访问、任意 history 回退页与 `/form/*`）统一 `Cache-Control: no-store`、`Pragma: no-cache`、`Expires: 0`；`assets/` 哈希资源 `Cache-Control: public, max-age=31536000, immutable`；缺失的旧哈希资源返回 404 + `Cache-Control: no-store`；网站图标 `web/public/favicon.ico`（ICO 含 16/32/48/64 多尺寸，由 `scripts/gen-favicon.go` 生成）随前端构建复制到 `dist/favicon.ico`，内嵌服务端后返回 `Content-Type: image/x-icon` 与 `Cache-Control: public, max-age=86400`，根路径 `/favicon.ico` 与 `${adminPath}/favicon.ico` 均可访问。入口页 `<link rel="icon">` 经 Vite `base: './'` 产物变为 `./favicon.ico`，结合注入的 `<base>` 在管理端前缀下解析为 `${adminPath}/favicon.ico`；根路径 `/favicon.ico` 直接访问由 `withAdminPath` 放行并交给内嵌 SPA 静态文件。nginx 管理端与 `/form/` 转发显式 `proxy_cache off` 并透传上游缓存头。
 - 自动更新（仅管理端）：`utils/appUpdate.ts` 启动后立即检测，之后每 60 秒、窗口 `focus`、页面 `visibilitychange` 变为可见、路由切换时请求 `/api/v1/ping`（带时间戳且 `cache: no-store`）。`buildId` 变化时 `components/UpdateNotice.vue` 显示固定右下角「发现新版本 vX，点击刷新」提示并可一键 `location.reload()`；若当前不在表单设计器路由、无登记的未保存编辑（`FormDesigner` 通过 `setUnsavedWork` 登记）、无可见 Element Plus 弹窗/消息框且输入框未聚焦，4 秒后自动刷新一次；自动刷新通过 `sessionStorage` 记录目标 `buildId`，同一目标每个会话只自动刷新一次防循环；含未保存编辑或弹窗时只保留提示，由用户手动刷新。公开填表页不启动更新检测，不自动刷新打断填写。
 - chunk 加载失败兜底：`utils/chunkRecovery.ts` 监听 `vite:preloadError` 并拦截路由 `router.onError` 的动态导入失败；15 秒冷却内只自动刷新一次，入口动态加载 `.catch` 在冷却拦截或非 chunk 错误时显示失败占位文案。公开页仅在入口加载阶段复用该机制恢复，不参与版本轮询。
 
@@ -955,10 +955,11 @@ Windows 本机推荐 `scripts/dev.ps1`（PowerShell 7 `pwsh`，执行策略受�
   - `location = ${COB_SHORT_LINK_ADMIN_PATH}` 308 重定向到带尾斜杠的路径；
   - `location ^~ ${COB_SHORT_LINK_ADMIN_PATH}/` 转发到管理端 `:8080`（SPA、API、`/_media`），保留原始路径并显式 `proxy_cache off`，透传 Go 的入口 `no-store` 与 `/assets/` 一年 `immutable` 缓存头；
   - `location ^~ /form/` 转发到管理端 `:8080`，用于公开填表页 `/form/{publicId}`（不带 `adminPath` 前缀），同样 `proxy_cache off`；
+  - `location = /favicon.ico` 精确匹配根路径网站图标，转发到管理端 `:8080` 内嵌的静态文件，避免被当作短链短码落到 `:8081`；
   - 其余 `location /` 转发到短链端 `:8081`，并关闭代理缓存（`proxy_cache off`）。
 - 模板还包含 `server_name s1.example.com` 的短链域名示例 `server`，`/` 直接转发到 `:8081`。
 - `client_max_body_size 12m`；所有 `location` 透传 `Host`、`X-Real-IP`、`X-Forwarded-For`、`X-Forwarded-Proto`。
-- 应用与 nginx 必须使用同一个 `COB_SHORT_LINK_ADMIN_PATH` 值；Go 服务收到带前缀请求后去掉前缀再交给内部 mux，并据此注入 SPA 的 `<base>`、API 基础路径和 Cookie `Path`；探针 `/healthz`、`/readyz` 与公开填表页 `/form/*` 允许直接访问根路径，其中 `/form/*` 的页面静态资源与公开 API 仍走管理端前缀。
+- 应用与 nginx 必须使用同一个 `COB_SHORT_LINK_ADMIN_PATH` 值；Go 服务收到带前缀请求后去掉前缀再交给内部 mux，并据此注入 SPA 的 `<base>`、API 基础路径和 Cookie `Path`；探针 `/healthz`、`/readyz`、根路径网站图标 `/favicon.ico` 与公开填表页 `/form/*` 允许直接访问根路径，其中 `/form/*` 的页面静态资源与公开 API 仍走管理端前缀。
 
 ## 9. 安全
 

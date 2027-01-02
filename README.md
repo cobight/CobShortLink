@@ -253,9 +253,10 @@ kubectl -n cob-short-link port-forward svc/cob-short-link 8080:8080 8081:8081
 
 [`deploy/nginx/cob-short-link.conf`](./deploy/nginx/cob-short-link.conf) 是 envsubst 模板，由 nginx 官方镜像在容器启动时渲染。核心规则：
 
-- `${COB_SHORT_LINK_ADMIN_PATH}/…`（默认 `/admin`）转发到管理端 `:8080`，包括管理 SPA、API、`/_media` 预览；`/form/` 公开填表页（`/form/{publicId}`）也转发到管理端 `:8080`；模板另含 `s1.example.com` 的短链域名示例 server 块
+- `${COB_SHORT_LINK_ADMIN_PATH}/…`（默认 `/admin`）转发到管理端 `:8080`，包括管理 SPA、API、`/_media` 预览；`/form/` 公开填表页（`/form/{publicId}`）与根路径 `/favicon.ico` 网站图标也转发到管理端 `:8080`；模板另含 `s1.example.com` 的短链域名示例 server 块
 - 其余所有一级路径都转发到短链服务 `:8081`
-- 管理端保留原始路径，Go 服务按 `COB_SHORT_LINK_ADMIN_PATH` 去掉前缀后处理，并把 SPA 的 base、API、媒体预览统一挂到该前缀下；公开页 `/form/*` 不带管理端前缀，页面资源与公开 API 仍由管理端前缀提供
+- 管理端保留原始路径，Go 服务按 `COB_SHORT_LINK_ADMIN_PATH` 去掉前缀后处理，并把 SPA 的 base、API、媒体预览统一挂到该前缀下；公开页 `/form/*` 不带管理端前缀，页面资源与公开 API 仍由管理端前缀提供；根路径 `/favicon.ico` 由 `withAdminPath` 放行并直接返回内嵌图标
+- 入口页声明 `<link rel="icon" type="image/x-icon" href="/favicon.ico">`，Vite 以 `base: './'` 构建后产物为 `./favicon.ico`，在管理端前缀下按 `<base>` 解析为 `${adminPath}/favicon.ico`；构建产物 `web/dist/favicon.ico` 随二进制内嵌，返回 `image/x-icon` 并缓存一天
 - SPA 入口（含 `/admin/`、`/admin/index.html`、任意 history 回退页与 `/form/*`）统一返回 `Cache-Control: no-store`、`Pragma: no-cache`、`Expires: 0`，带内容哈希的 `assets/*` 返回 `Cache-Control: public, max-age=31536000, immutable`（缺失的旧 chunk 返回 404 + `no-store`）；nginx 管理端与 `/form/` 转发均显式 `proxy_cache off` 并透传后端缓存头，避免旧入口 HTML 或被删 chunk 被代理/浏览器长期缓存
 - 管理端检测到新版本时展示「发现新版本，点击刷新」提示，一键刷新加载最新入口；无未保存编辑/弹窗/输入焦点时约 4 秒后自动刷新，表单设计器等场景只提示不强制刷新；发版后旧页面加载已删除 chunk 会按 15 秒冷却自动刷新一次防循环，公开填表页不参与自动刷新
 - 代理会透传 `Host` / `X-Real-IP` / `X-Forwarded-For` / `X-Forwarded-Proto`

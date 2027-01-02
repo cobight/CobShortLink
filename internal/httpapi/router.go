@@ -205,15 +205,16 @@ func isPublicFormSPAPath(path string) bool {
 
 // withAdminPath 将管理端请求限定在配置的一级路径下。
 // 例如 adminPath=/admin 时，/admin/api/v1/links 会去前缀后交给内部 mux。
-// 探针与公开填表页面 /form/* 允许直接访问根路径：前者供容器健康检查，
-// 后者是投放给填写者的公开链接（不带 adminPath 前缀）且由同一个 SPA 提供。
+// 探针、根路径 favicon.ico 与公开填表页面 /form/* 允许直接访问根路径：
+// 前者供容器健康检查，favicon 供浏览器在任意页面根路径请求图标，
+// 公开填表页面是投放给填写者的公开链接（不带 adminPath 前缀）且由同一个 SPA 提供。
 func (a *API) withAdminPath(next http.Handler) http.Handler {
 	prefix := a.Cfg.AdminPath
 	if prefix == "" {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" || r.URL.Path == "/favicon.ico" {
 			next.ServeHTTP(w, r)
 			return
 		}

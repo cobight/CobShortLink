@@ -53,6 +53,11 @@ func NewSPA(adminPath string, build ...SPABuildInfo) http.Handler {
 			if strings.HasPrefix(name, "assets/") {
 				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 			}
+			if name == "favicon.ico" {
+				// favicon 显式声明 MIME 与缓存时间，避免不同平台注册表推断的 Content-Type 不一致。
+				w.Header().Set("Content-Type", "image/x-icon")
+				w.Header().Set("Cache-Control", "public, max-age=86400")
+			}
 			http.ServeContent(w, r, name, fi.ModTime(), strings.NewReader(string(data)))
 			return
 		}
