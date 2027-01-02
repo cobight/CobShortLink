@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, getCurrentInstance, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, getCurrentInstance, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import 'vant/lib/index.css'
 import '@/styles/formThemes.css'
-import PhoneFrame from '@/components/PhoneFrame.vue'
+import DesignerPhoneCanvas from '@/components/form-designer/DesignerPhoneCanvas.vue'
 import FieldPalette from '@/components/form-designer/FieldPalette.vue'
 import FieldPropertyPanel from '@/components/form-designer/FieldPropertyPanel.vue'
 import HiddenLocationDialog from '@/components/form-designer/HiddenLocationDialog.vue'
@@ -21,9 +21,7 @@ import {
   createDesignerField,
   designerFieldFromRule,
   duplicateDesignerField,
-  fieldDisplayLabel,
   fieldKeyError as computeFieldKeyError,
-  fieldPlaceholder,
   fieldTypeLabel,
   patternError as computePatternError,
   validateDesignerFields,
@@ -88,7 +86,7 @@ const conflictText = computed(() =>
 
 const fields = ref<DesignerField[]>([])
 const selectedUid = ref('')
-const phoneScreen = ref<HTMLElement | null>(null)
+const canvasRef = ref<InstanceType<typeof DesignerPhoneCanvas> | null>(null)
 
 let savedRawSnapshot = ''
 
@@ -301,10 +299,7 @@ async function loadTemplate() {
 }
 
 function scrollFieldIntoView(uid: string) {
-  nextTick(() => {
-    const el = phoneScreen.value?.querySelector(`[data-uid="${uid}"]`) as HTMLElement | null
-    el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-  })
+  canvasRef.value?.scrollToField(uid)
 }
 
 function addField(item: PaletteItem, index?: number) {
@@ -920,257 +915,35 @@ onBeforeUnmount(() => {
           @drag-end="resetDrag"
         />
 
-        <section class="designer-panel stage-panel">
-          <div class="phone-stage">
-            <div class="phone-stage-viewport">
-              <div
-                class="phone-shell phone-frame"
-                :data-form-theme="theme"
-                data-testid="phone-shell"
-                @dragover="onShellDragOver"
-                @drop="onShellDrop"
-              >
-                <div class="phone-device phone-frame-device">
-                  <div class="phone-statusbar phone-frame-statusbar">
-                    <span class="phone-time phone-frame-time">9:41</span>
-                    <span class="phone-status-icons phone-frame-status-icons">
-                      <span class="phone-signal phone-frame-signal"><i v-for="n in 4" :key="n"></i></span>
-                      <span class="phone-wifi phone-frame-wifi"></span>
-                      <span class="phone-battery phone-frame-battery"><i></i></span>
-                    </span>
-                  </div>
-                  <div class="phone-appbar phone-frame-appbar">
-                    <span class="phone-appbar-back phone-frame-appbar-back">‹</span>
-                    <span class="phone-appbar-title phone-frame-appbar-title">
-                      {{ name.trim() || '填写表单' }}
-                    </span>
-                    <span class="phone-appbar-more phone-frame-appbar-more">···</span>
-                  </div>
-                  <div
-                    ref="phoneScreen"
-                    class="phone-screen phone-frame-screen"
-                    @click.self="deselect"
-                  >
-                  <div class="phone-page" @click.self="deselect">
-                    <div class="phone-form-header" @click.self="deselect">
-                      <h1 class="phone-form-title">{{ name.trim() || '未命名表单' }}</h1>
-                      <p v-if="description.trim()" class="phone-form-desc">{{ description.trim() }}</p>
-                    </div>
-                    <div class="phone-card" @click.self="deselect">
-                      <div
-                        v-if="locationEnabled"
-                        class="phone-location-tip"
-                        role="button"
-                        tabindex="0"
-                        @click.stop="openLocationDialog"
-                        @keydown.enter.stop="openLocationDialog"
-                      >
-                        <span class="phone-location-icon">◎</span>
-                        <div class="phone-location-copy">
-                          <div class="phone-location-title">
-                            {{ locationTitle.trim() || '定位信息' }}（隐藏字段）
-                          </div>
-                          <div class="phone-location-desc">
-                            提交时采集定位，经纬度保留 {{ locationPrecision }} 位小数{{
-                              locationAllowManual ? '，失败可手动填写' : ''
-                            }}。点击配置
-                          </div>
-                        </div>
-                      </div>
-
-                      <div
-                        v-if="!fields.length"
-                        class="phone-empty"
-                        :class="{ compact: locationEnabled }"
-                        @dragover.prevent.stop="setDropIndex(0)"
-                        @drop.prevent.stop="onSlotDrop($event, 0)"
-                      >
-                        <div class="phone-empty-icon">＋</div>
-                        <div>从左侧拖入或点击组件添加字段</div>
-                        <div class="phone-empty-sub">拖到手机壳内任意位置可调整顺序</div>
-                      </div>
-
-                      <div v-if="fields.length" class="phone-fields">
-                        <template v-for="(field, index) in fields" :key="field.uid">
-                          <div
-                            class="drop-slot"
-                            :class="{ active: dropIndex === index }"
-                            @dragover.prevent.stop="setDropIndex(index)"
-                            @drop.prevent.stop="onSlotDrop($event, index)"
-                          ></div>
-                          <div
-                            class="phone-field"
-                            :class="{
-                              selected: field.uid === selectedUid,
-                              'drag-source':
-                                dragState?.kind === 'field' && dragState.uid === field.uid,
-                            }"
-                            :data-uid="field.uid"
-                            :data-field-key="field.field"
-                            :data-field-type="field.type"
-                            draggable="true"
-                            @dragstart="onFieldDragStart($event, field)"
-                            @dragend="resetDrag"
-                            @dragover.stop="onFieldDragOver($event, index)"
-                            @drop.stop="onFieldDrop($event, index)"
-                            @click.stop="selectField(field.uid)"
-                          >
-                            <div
-                              v-if="field.uid === selectedUid"
-                              class="phone-field-toolbar"
-                              @click.stop
-                            >
-                              <span class="phone-field-toolbar-tag">已选中</span>
-                              <button
-                                type="button"
-                                class="phone-field-btn"
-                                :disabled="index === 0"
-                                data-testid="field-move-up"
-                                @click.stop="moveFieldByIndex(field.uid, -1)"
-                              >
-                                ↑ 上移
-                              </button>
-                              <button
-                                type="button"
-                                class="phone-field-btn"
-                                :disabled="index === fields.length - 1"
-                                data-testid="field-move-down"
-                                @click.stop="moveFieldByIndex(field.uid, 1)"
-                              >
-                                ↓ 下移
-                              </button>
-                              <button
-                                type="button"
-                                class="phone-field-btn"
-                                data-testid="field-duplicate"
-                                @click.stop="duplicateSelected"
-                              >
-                                复制
-                              </button>
-                              <button
-                                type="button"
-                                class="phone-field-btn danger"
-                                data-testid="field-delete"
-                                @click.stop="removeSelected"
-                              >
-                                删除
-                              </button>
-                            </div>
-
-                            <div class="phone-field-body">
-                              <div class="phone-field-label-wrap">
-                                <span v-if="field.required" class="phone-required">*</span>
-                                <span class="phone-field-label">{{ fieldDisplayLabel(field) }}</span>
-                              </div>
-                              <div class="phone-field-control">
-                                <template v-if="field.type === 'input'">
-                                  <div class="phone-input-box">
-                                    <span class="phone-placeholder">{{ fieldPlaceholder(field) }}</span>
-                                  </div>
-                                </template>
-                                <template v-else-if="field.type === 'textarea'">
-                                  <div class="phone-textarea-box">
-                                    <span class="phone-placeholder">{{ fieldPlaceholder(field) }}</span>
-                                  </div>
-                                </template>
-                                <template v-else-if="field.type === 'number'">
-                                  <div class="phone-input-box">
-                                    <span class="phone-placeholder">{{ fieldPlaceholder(field) }}</span>
-                                  </div>
-                                  <div
-                                    v-if="field.min !== null || field.max !== null"
-                                    class="phone-field-hint"
-                                  >
-                                    范围：{{ field.min ?? '不限' }} ~ {{ field.max ?? '不限' }}
-                                  </div>
-                                </template>
-                                <template
-                                  v-else-if="
-                                    field.type === 'select' ||
-                                    field.type === 'datePicker' ||
-                                    field.type === 'timePicker'
-                                  "
-                                >
-                                  <div class="phone-input-box phone-picker-box">
-                                    <span class="phone-placeholder">{{ fieldPlaceholder(field) }}</span>
-                                    <span class="phone-picker-arrow">
-                                      {{ field.type === 'select' ? '⌄' : '▾' }}
-                                    </span>
-                                  </div>
-                                </template>
-                                <template v-else-if="field.type === 'radio' || field.type === 'checkbox'">
-                                  <div
-                                    class="phone-options"
-                                    :class="{ vertical: field.direction === 'vertical' }"
-                                  >
-                                    <span
-                                      v-for="(option, optionIndex) in field.options"
-                                      :key="optionIndex"
-                                      class="phone-option"
-                                      :class="{
-                                        checked: optionIndex === 0,
-                                        disabled: option.disabled,
-                                      }"
-                                    >
-                                      <span
-                                        class="phone-option-mark"
-                                        :class="field.type === 'checkbox' ? 'checkbox' : 'radio'"
-                                      >
-                                        {{ field.type === 'checkbox' && optionIndex === 0 ? '✓' : '' }}
-                                      </span>
-                                      <span class="phone-option-text">
-                                        {{ option.label.trim() || '选项 ' + (optionIndex + 1) }}
-                                      </span>
-                                    </span>
-                                    <span v-if="!field.options.length" class="phone-placeholder">
-                                      暂无选项
-                                    </span>
-                                  </div>
-                                </template>
-                                <template v-else-if="field.type === 'switch'">
-                                  <div class="phone-switch-row">
-                                    <span class="phone-switch-text">
-                                      {{ field.inactiveText.trim() || '否' }}
-                                    </span>
-                                    <span class="phone-switch on"><span class="phone-switch-node"></span></span>
-                                    <span class="phone-switch-text active">
-                                      {{ field.activeText.trim() || '是' }}
-                                    </span>
-                                  </div>
-                                </template>
-                              </div>
-                            </div>
-                            <div v-if="field.info.trim()" class="phone-field-info">
-                              {{ field.info.trim() }}
-                            </div>
-                          </div>
-                        </template>
-                        <div
-                          class="drop-slot end"
-                          :class="{ active: dropIndex === fields.length }"
-                          @dragover.prevent.stop="setDropIndex(fields.length)"
-                          @drop.prevent.stop="onSlotDrop($event, fields.length)"
-                        ></div>
-                      </div>
-
-                      <div
-                        class="phone-submit"
-                        :class="{ disabled: !fields.length && !locationEnabled }"
-                        aria-hidden="true"
-                      >
-                        {{ submitText.trim() || '提交' }}
-                      </div>
-                      <div class="phone-footer-note">CobShortLink 表单</div>
-                    </div>
-                  </div>
-                  </div>
-                  <div class="phone-homebar phone-frame-homebar"><span></span></div>
-                </div>
-              </div>
-            </div>
-            <div class="phone-tip">拖动字段可调整顺序；触屏与键盘可用字段工具栏和快捷键操作</div>
-          </div>
-        </section>
+        <DesignerPhoneCanvas
+          ref="canvasRef"
+          :theme="theme"
+          :name="name"
+          :description="description"
+          :submit-text="submitText"
+          :fields="fields"
+          :selected-uid="selectedUid"
+          :location-enabled="locationEnabled"
+          :location-title="locationTitle"
+          :location-precision="locationPrecision"
+          :location-allow-manual="locationAllowManual"
+          :drag-state="dragState"
+          :drop-index="dropIndex"
+          @select="selectField"
+          @deselect="deselect"
+          @open-location="openLocationDialog"
+          @drag-field-start="onFieldDragStart"
+          @drag-field-over="onFieldDragOver"
+          @drop-field="onFieldDrop"
+          @set-drop-index="setDropIndex"
+          @drop-slot="onSlotDrop"
+          @shell-dragover="onShellDragOver"
+          @drop-shell="onShellDrop"
+          @drag-end="resetDrag"
+          @move-field="moveFieldByIndex"
+          @duplicate-selected="duplicateSelected"
+          @remove-selected="removeSelected"
+        />
 
         <aside class="designer-panel inspector-panel">
           <div class="panel-head">
@@ -1492,503 +1265,6 @@ onBeforeUnmount(() => {
   line-height: 1.5;
 }
 
-.stage-panel {
-  background: var(--hb-bg);
-  border-color: transparent;
-  overflow: hidden;
-}
-
-.phone-stage {
-  flex: 1;
-  min-height: 0;
-  padding: 14px 12px 10px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 8px;
-  overflow: hidden;
-}
-
-/* 用容器查询单位同时约束高度与宽度，确保设计器手机壳始终为 9:16 且不超出舞台。 */
-.phone-stage-viewport {
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  container-type: size;
-}
-
-.phone-stage-viewport .phone-frame {
-  --phone-frame-height: min(760px, 100cqh, calc(100cqw * 16 / 9));
-}
-
-.phone-page {
-  min-height: 100%;
-  padding: 12px 12px 20px;
-}
-
-.phone-form-header {
-  padding: 2px 2px 10px;
-}
-
-.phone-form-title {
-  margin: 0 0 5px;
-  font-size: 19px;
-  line-height: 1.35;
-  font-weight: 700;
-  word-break: break-word;
-  color: var(--form-text, #1f2329);
-}
-
-.phone-form-desc {
-  margin: 0;
-  color: var(--form-muted, #646a73);
-  font-size: 12px;
-  line-height: 1.65;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.phone-card {
-  padding: 14px 12px 16px;
-  border: 1px solid var(--form-card-border, rgba(15, 23, 42, 0.05));
-  border-radius: 16px;
-  background: var(--form-card, #fff);
-  box-shadow: var(--form-shadow, 0 10px 30px rgba(15, 23, 42, 0.06));
-}
-
-.phone-location-tip {
-  display: flex;
-  gap: 8px;
-  align-items: flex-start;
-  margin-bottom: 12px;
-  padding: 9px 10px;
-  border-radius: 10px;
-  background: var(--form-tip-bg, #eff6ff);
-  color: var(--form-tip-text, #1d4ed8);
-  cursor: pointer;
-  outline: none;
-}
-
-.phone-location-tip:hover,
-.phone-location-tip:focus-visible {
-  box-shadow: 0 0 0 2px var(--form-primary-soft, #eff6ff);
-}
-
-.phone-location-icon {
-  flex-shrink: 0;
-  font-size: 15px;
-  line-height: 1.4;
-}
-
-.phone-location-copy {
-  min-width: 0;
-}
-
-.phone-location-title {
-  font-size: 12px;
-  font-weight: 650;
-  line-height: 1.5;
-}
-
-.phone-location-desc {
-  margin-top: 2px;
-  font-size: 11px;
-  line-height: 1.55;
-  opacity: 0.88;
-  word-break: break-word;
-}
-
-.phone-empty {
-  padding: 26px 10px 18px;
-  text-align: center;
-  color: var(--form-muted, #646a73);
-  font-size: 12px;
-  line-height: 1.7;
-  border: 1px dashed var(--form-border, #e5e7eb);
-  border-radius: 12px;
-  background: var(--form-input-bg, #fbfcfe);
-}
-
-.phone-empty.compact {
-  padding: 14px 8px 10px;
-}
-
-.phone-empty-icon {
-  width: 38px;
-  height: 38px;
-  margin: 0 auto 8px;
-  border-radius: 50%;
-  display: grid;
-  place-items: center;
-  background: var(--form-primary-soft, #eff6ff);
-  color: var(--form-primary, #2563eb);
-  font-size: 20px;
-  font-weight: 600;
-}
-
-.phone-empty-sub {
-  margin-top: 3px;
-  font-size: 11px;
-  opacity: 0.85;
-}
-
-.phone-fields {
-  display: flex;
-  flex-direction: column;
-}
-
-.drop-slot {
-  height: 12px;
-  margin: 0 -4px;
-  display: flex;
-  align-items: center;
-}
-
-.drop-slot.end {
-  height: 14px;
-}
-
-/* 高亮条使用绝对定位覆盖在间距中，避免拖拽悬停时改变布局高度导致落点抖动。 */
-.drop-slot.active {
-  position: relative;
-}
-
-.drop-slot.active::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  height: 3px;
-  transform: translateY(-50%);
-  border-radius: 999px;
-  background: var(--form-primary, #2563eb);
-  box-shadow: 0 0 0 3px var(--form-primary-soft, #eff6ff);
-  pointer-events: none;
-}
-
-.phone-field {
-  position: relative;
-  padding: 11px 11px 12px;
-  border: 1px solid var(--form-divider, #eef0f3);
-  border-radius: 12px;
-  background: var(--form-option-bg, #fff);
-  cursor: pointer;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, opacity 0.15s ease;
-  min-width: 0;
-}
-
-.phone-field:hover {
-  border-color: var(--form-primary, #2563eb);
-}
-
-.phone-field.selected {
-  border-color: var(--form-primary, #2563eb);
-  box-shadow: 0 0 0 2px var(--form-primary-soft, #eff6ff);
-}
-
-.phone-field.drag-source {
-  opacity: 0.45;
-}
-
-.phone-field-toolbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  margin: -2px 0 8px;
-  padding-bottom: 7px;
-  border-bottom: 1px dashed var(--form-divider, #eef0f3);
-  cursor: default;
-}
-
-.phone-field-toolbar-tag {
-  margin-right: auto;
-  color: var(--form-primary, #2563eb);
-  font-size: 10px;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.phone-field-btn {
-  padding: 3px 7px;
-  border: 1px solid var(--form-border, #e5e7eb);
-  border-radius: 6px;
-  background: var(--form-card, #fff);
-  color: var(--form-text, #1f2329);
-  font-size: 10px;
-  line-height: 1.4;
-  cursor: pointer;
-  font-family: inherit;
-}
-
-.phone-field-btn:hover:not(:disabled) {
-  border-color: var(--form-primary, #2563eb);
-  color: var(--form-primary, #2563eb);
-}
-
-.phone-field-btn:disabled {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.phone-field-btn.danger:hover:not(:disabled) {
-  border-color: var(--form-danger, #dc2626);
-  color: var(--form-danger, #dc2626);
-}
-
-.phone-field-body {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  min-width: 0;
-}
-
-.phone-field-label-wrap {
-  flex: 0 0 36%;
-  min-width: 0;
-  padding-top: 5px;
-  font-size: 12px;
-  line-height: 1.45;
-  color: var(--form-text, #1f2329);
-  word-break: break-word;
-}
-
-.phone-required {
-  margin-right: 2px;
-  color: var(--form-danger, #dc2626);
-  font-weight: 700;
-}
-
-.phone-field-label {
-  font-weight: 600;
-}
-
-.phone-field-control {
-  flex: 1;
-  min-width: 0;
-}
-
-.phone-input-box,
-.phone-textarea-box {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 30px;
-  padding: 5px 8px;
-  border: 1px solid var(--form-border, #e5e7eb);
-  border-radius: 8px;
-  background: var(--form-input-bg, #fbfcfe);
-  font-size: 12px;
-  line-height: 1.4;
-}
-
-.phone-textarea-box {
-  min-height: 54px;
-  align-items: flex-start;
-  padding-top: 7px;
-}
-
-.phone-placeholder {
-  flex: 1;
-  min-width: 0;
-  color: var(--form-placeholder, #a8abb2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.phone-textarea-box .phone-placeholder {
-  white-space: normal;
-}
-
-.phone-picker-box {
-  justify-content: space-between;
-}
-
-.phone-picker-arrow {
-  color: var(--form-muted, #646a73);
-  font-size: 11px;
-  flex-shrink: 0;
-}
-
-.phone-field-hint {
-  margin-top: 3px;
-  color: var(--form-muted, #646a73);
-  font-size: 10px;
-  line-height: 1.4;
-}
-
-.phone-field-info {
-  margin-top: 5px;
-  color: var(--form-muted, #646a73);
-  font-size: 11px;
-  line-height: 1.55;
-  word-break: break-word;
-}
-
-.phone-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  padding-top: 3px;
-}
-
-.phone-options.vertical {
-  flex-direction: column;
-  gap: 8px;
-}
-
-.phone-option {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  color: var(--form-text, #1f2329);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.phone-option.disabled {
-  opacity: 0.55;
-}
-
-.phone-option-mark {
-  width: 14px;
-  height: 14px;
-  border: 1.5px solid var(--form-border, #e5e7eb);
-  background: var(--form-card, #fff);
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--form-on-primary, #fff);
-}
-
-.phone-option-mark.radio {
-  border-radius: 50%;
-}
-
-.phone-option-mark.checkbox {
-  border-radius: 3px;
-}
-
-.phone-option.checked .phone-option-mark {
-  border-color: var(--form-primary, #2563eb);
-  background: var(--form-primary, #2563eb);
-}
-
-.phone-option.checked .phone-option-mark.radio {
-  box-shadow: inset 0 0 0 3px var(--form-card, #fff);
-}
-
-.phone-option.checked .phone-option-text {
-  color: var(--form-primary, #2563eb);
-  font-weight: 600;
-}
-
-.phone-option-text {
-  overflow-wrap: anywhere;
-}
-
-.phone-switch-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  padding-top: 3px;
-  font-size: 11px;
-  color: var(--form-muted, #646a73);
-}
-
-.phone-switch-text.active {
-  color: var(--form-primary, #2563eb);
-  font-weight: 600;
-}
-
-.phone-switch {
-  width: 34px;
-  height: 20px;
-  border-radius: 999px;
-  background: var(--form-border, #e5e7eb);
-  padding: 2px;
-  display: inline-flex;
-  align-items: center;
-  flex-shrink: 0;
-}
-
-.phone-switch.on {
-  background: var(--form-primary, #2563eb);
-  justify-content: flex-end;
-}
-
-.phone-switch-node {
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.22);
-}
-
-.phone-submit {
-  margin-top: 14px;
-  min-height: 40px;
-  border-radius: 999px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--form-primary, #2563eb);
-  color: var(--form-on-primary, #fff);
-  font-size: 14px;
-  font-weight: 650;
-  letter-spacing: 0.02em;
-  cursor: default;
-  padding: 0 16px;
-}
-
-.phone-submit.disabled {
-  opacity: 0.55;
-}
-
-.phone-footer-note {
-  margin-top: 12px;
-  text-align: center;
-  color: var(--form-muted, #646a73);
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  opacity: 0.85;
-}
-
-.phone-homebar {
-  flex-shrink: 0;
-  height: 20px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--form-bg, #f6f8fb);
-}
-
-.phone-homebar span {
-  width: 108px;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--form-text, #1f2329);
-  opacity: 0.35;
-}
-
-.phone-tip {
-  flex-shrink: 0;
-  color: var(--hb-muted);
-  font-size: 11px;
-  text-align: center;
-  line-height: 1.5;
-}
-
 .inspector-panel {
   min-width: 0;
 }
@@ -2003,19 +1279,6 @@ onBeforeUnmount(() => {
   .designer-workspace {
     display: flex;
     flex-direction: column;
-  }
-  .stage-panel {
-    min-height: 640px;
-  }
-
-  .phone-stage {
-    min-height: 0;
-  }
-
-  .phone-stage-viewport {
-    flex: 0 0 auto;
-    height: min(640px, 68vh);
-    min-height: 320px;
   }
 }
 
@@ -2043,10 +1306,6 @@ onBeforeUnmount(() => {
     min-width: 80px;
   }
 
-  .phone-stage {
-    padding: 10px 6px 8px;
-  }
-
   .designer-form-row {
     flex-direction: column;
     gap: 10px;
@@ -2064,32 +1323,6 @@ onBeforeUnmount(() => {
 
   .version-note-field {
     flex: 1 1 100%;
-    width: 100%;
-  }
-
-  .stage-panel {
-    min-height: 580px;
-  }
-
-  .phone-page {
-    padding: 10px 10px 18px;
-  }
-
-  .phone-card {
-    padding: 10px 10px 12px;
-  }
-
-  .phone-field-body {
-    flex-direction: column;
-    gap: 6px;
-  }
-
-  .phone-field-label-wrap {
-    flex: none;
-    padding-top: 0;
-  }
-
-  .phone-field-control {
     width: 100%;
   }
 }
