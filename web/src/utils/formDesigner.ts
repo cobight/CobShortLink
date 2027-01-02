@@ -139,6 +139,113 @@ function uniqueFieldKey(base: string, used: Set<string>): string {
   return `field_${Date.now().toString(36)}`
 }
 
+// PALETTE_ICONS 映射左侧组件库各组件图标字符，未知组件回退为全角加号。
+export const PALETTE_ICONS: Record<string, string> = {
+  input: 'A',
+  textarea: '≡',
+  number: '#',
+  phone: '☎',
+  id_card: '证',
+  email: '@',
+  date: '日',
+  time: '时',
+  select: '▾',
+  radio: '○',
+  checkbox: '☑',
+  switch: '◐',
+  hidden_location: '◎',
+}
+
+// paletteIcon 返回组件面板展示的图标字符。
+export function paletteIcon(item: PaletteItem): string {
+  return PALETTE_ICONS[item.key] || '＋'
+}
+
+// fieldTypeLabel 返回字段类型在属性面板标题中的中文名称。
+export function fieldTypeLabel(field: DesignerField): string {
+  if (field.type === 'input') {
+    if (field.preset === 'phone') return '手机号'
+    if (field.preset === 'id_card') return '身份证'
+    if (field.preset === 'email') return '邮箱'
+    return '单行文本'
+  }
+  if (field.type === 'textarea') return '多行文本'
+  if (field.type === 'number') return '数字'
+  if (field.type === 'select') return '下拉选择'
+  if (field.type === 'radio') return '单选'
+  if (field.type === 'checkbox') return '多选'
+  if (field.type === 'switch') return '开关'
+  if (field.type === 'datePicker') return '日期'
+  if (field.type === 'timePicker') return '时间'
+  return field.type
+}
+
+// isOptionField 判断字段是否为需要维护选项列表的类型。
+export function isOptionField(field: DesignerField | null): boolean {
+  return !!field && (field.type === 'select' || field.type === 'radio' || field.type === 'checkbox')
+}
+
+// supportsPlaceholder 判断字段是否支持配置占位提示。
+export function supportsPlaceholder(field: DesignerField | null): boolean {
+  return (
+    !!field &&
+    ['input', 'textarea', 'number', 'select', 'datePicker', 'timePicker'].includes(field.type)
+  )
+}
+
+type FieldKeyIssue = '' | 'empty' | 'format' | 'duplicate'
+
+// fieldKeyIssue 统一判定字段标识的错误类型，供属性面板实时提示与保存前校验复用。
+function fieldKeyIssue(key: string, duplicate: boolean): FieldKeyIssue {
+  if (!key) return 'empty'
+  if (!FIELD_KEY_RE.test(key)) return 'format'
+  if (duplicate) return 'duplicate'
+  return ''
+}
+
+function isPatternValid(pattern: string): boolean {
+  try {
+    new RegExp(pattern)
+    return true
+  } catch {
+    return false
+  }
+}
+
+// fieldKeyError 返回属性面板字段标识的实时校验错误，未选中或合法时返回空字符串。
+export function fieldKeyError(field: DesignerField | null, fields: DesignerField[]): string {
+  if (!field) return ''
+  const key = field.field.trim()
+  const duplicate = fields.some((item) => item.uid !== field.uid && item.field.trim() === key)
+  const issue = fieldKeyIssue(key, duplicate)
+  if (issue === 'empty') return '字段标识不能为空'
+  if (issue === 'format') return '需以字母开头，仅包含字母、数字、下划线，长度 1-64'
+  if (issue === 'duplicate') return '字段标识与其它字段重复'
+  return ''
+}
+
+// patternError 返回属性面板正则校验的实时错误，未填写或合法时返回空字符串。
+export function patternError(field: DesignerField | null): string {
+  if (!field || !field.pattern.trim()) return ''
+  return isPatternValid(field.pattern) ? '' : '正则表达式不合法，请检查语法'
+}
+
+// addDesignerOption 向字段追加一个不冲突的新选项；达到 200 个上限时返回 false。
+export function addDesignerOption(field: DesignerField): boolean {
+  if (field.options.length >= 200) return false
+  let index = field.options.length + 1
+  const used = new Set(
+    field.options.map((option) => `${typeof option.value}:${String(option.value)}`),
+  )
+  let value = `option${index}`
+  while (used.has(`string:${value}`)) {
+    index += 1
+    value = `option${index}`
+  }
+  field.options.push({ label: `选项 ${index}`, value, disabled: false })
+  return true
+}
+
 // fieldPlaceholder 返回字段在手机壳/预览中的占位文案，空值回退到按类型生成的默认文案。
 export function fieldPlaceholder(field: DesignerField): string {
   const value = field.placeholder.trim()
@@ -532,40 +639,42 @@ export function validateDesignerFields(fields: DesignerField[]): string {
   const seenFields = new Set<string>()
   for (const field of fields) {
     const key = field.field.trim()
-    if (!key) {
-      return `字段「${fieldDisplayLabel(field)}」的字段标识不能为空`
+    const label = fieldDisplayLabel(field)
+    const keyIssue = fieldKeyIssue(key, seenFields.has(key))
+    if (keyIssue === 'empty') {
+      return `字段「${label}」的字段标识不能为空`
     }
-    if (!FIELD_KEY_RE.test(key)) {
+    if (keyIssue === 'format') {
       return `字段标识「${key}」不合法：需以字母开头，仅包含字母、数字、下划线，长度 1-64`
     }
-    if (seenFields.has(key)) {
+    if (keyIssue === 'duplicate') {
       return `字段标识「${key}」重复，请修改为唯一标识`
     }
     seenFields.add(key)
     if (field.type === 'select' || field.type === 'radio' || field.type === 'checkbox') {
-      if (!field.options.length) return `字段「${fieldDisplayLabel(field)}」至少需要一个选项`
-      if (field.options.length > 200) return `字段「${fieldDisplayLabel(field)}」选项不能超过 200 个`
+      if (!field.options.length) return `字段「${label}」至少需要一个选项`
+      if (field.options.length > 200) return `字段「${label}」选项不能超过 200 个`
       const seenValues = new Set<string>()
       for (const option of field.options) {
         const valueKey = `${typeof option.value}:${String(option.value)}`
         if (seenValues.has(valueKey)) {
-          return `字段「${fieldDisplayLabel(field)}」存在重复选项值，请修改后再保存`
+          return `字段「${label}」存在重复选项值，请修改后再保存`
         }
         seenValues.add(valueKey)
       }
     }
     if (field.min !== null && field.max !== null && field.min > field.max) {
-      return `字段「${fieldDisplayLabel(field)}」最小值不能大于最大值`
+      return `字段「${label}」最小值不能大于最大值`
     }
     if (field.minlength !== null && field.maxlength !== null && field.minlength > field.maxlength) {
-      return `字段「${fieldDisplayLabel(field)}」最小长度不能大于最大长度`
+      return `字段「${label}」最小长度不能大于最大长度`
     }
-    if ((field.type === 'input' || field.type === 'textarea') && field.pattern.trim()) {
-      try {
-        new RegExp(field.pattern)
-      } catch {
-        return `字段「${fieldDisplayLabel(field)}」的正则表达式不合法`
-      }
+    if (
+      (field.type === 'input' || field.type === 'textarea') &&
+      field.pattern.trim() &&
+      !isPatternValid(field.pattern)
+    ) {
+      return `字段「${label}」的正则表达式不合法`
     }
   }
   return ''

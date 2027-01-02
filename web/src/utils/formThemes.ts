@@ -68,3 +68,10 @@ export function getFormTheme(value: unknown): FormThemeOption {
   const id = normalizeFormTheme(value)
   return FORM_THEMES.find((theme) => theme.id === id) || FORM_THEMES[0]
 }
+
+// themeSwatchStyle 返回主题色块的渐变背景内联样式。
+export function themeSwatchStyle(item: FormThemeOption): { background: string } {
+  return {
+    background: `linear-gradient(135deg, ${item.accent} 0 52%, ${item.background} 52% 100%)`,
+  }
+}

@@ -10,23 +10,46 @@ import { formApi } from '@/api/forms'
 import type { FormSchema, FormSchemaRule, FormTemplate, FormTemplateConflictCurrent } from '@/types'
 import { errorText, formatUnixTime } from '@/utils/format'
 import { parseTemplateConflict, templateConflictMessage } from '@/utils/templateConflict'
-import { normalizeFormSchema } from '@/utils/formSchema'
 import { setUnsavedWork } from '@/utils/appUpdate'
 import {
   FIELD_PALETTE,
-  buildFieldPresets,
+  addDesignerOption,
   createDesignerField,
   designerFieldFromRule,
   duplicateDesignerField,
   fieldDisplayLabel,
-  fieldKeyValid,
+  fieldKeyError as computeFieldKeyError,
   fieldPlaceholder,
-  ruleFromDesignerField,
+  fieldTypeLabel,
+  isOptionField,
+  paletteIcon,
+  patternError as computePatternError,
+  supportsPlaceholder,
   validateDesignerFields,
   type DesignerField,
   type PaletteItem,
 } from '@/utils/formDesigner'
-import { FORM_THEMES, normalizeFormTheme, type FormThemeOption } from '@/utils/formThemes'
+import {
+  defaultHiddenLocationConfig,
+  effectiveHiddenLocationField,
+  parseHiddenLocationConfig,
+  type HiddenLocationConfig,
+} from '@/utils/formDesignerHiddenLocation'
+import {
+  buildDesignerSettings,
+  buildDesignerSnapshot,
+  buildNormalizedDesignerSchema,
+  buildTemplatePayload,
+  mergeSaveAsNote,
+  type DesignerDocumentState,
+} from '@/utils/formDesignerSchema'
+import {
+  FORM_THEMES,
+  getFormTheme,
+  normalizeFormTheme,
+  themeSwatchStyle,
+  type FormThemeOption,
+} from '@/utils/formThemes'
 import { ensureMobileRenderer } from '@/utils/mobileRenderer'
 
 ensureMobileRenderer(getCurrentInstance()?.appContext.app)
@@ -111,113 +134,37 @@ const selectedField = computed<DesignerField | null>(
 const selectedIndex = computed(() =>
   fields.value.findIndex((field) => field.uid === selectedUid.value),
 )
-const currentTheme = computed<FormThemeOption>(
-  () => FORM_THEMES.find((item) => item.id === theme.value) || FORM_THEMES[0],
+const currentTheme = computed<FormThemeOption>(() => getFormTheme(theme.value))
+
+const fieldKeyError = computed(() => computeFieldKeyError(selectedField.value, fields.value))
+const patternError = computed(() => computePatternError(selectedField.value))
+
+const hiddenLocationConfig = computed<HiddenLocationConfig>(() => ({
+  enabled: locationEnabled.value,
+  field: locationField.value,
+  title: locationTitle.value,
+  info: locationInfo.value,
+  precision: locationPrecision.value,
+  allowManual: locationAllowManual.value,
+  extras: extraHiddenLocationRules.value,
+}))
+
+const designerDocument = computed<DesignerDocumentState>(() => ({
+  name: name.value,
+  description: description.value,
+  statusEnabled: statusEnabled.value,
+  submitText: submitText.value,
+  successMessage: successMessage.value,
+  theme: theme.value,
+  loadedSettings: loadedSettings.value,
+}))
+
+const effectiveLocationField = computed(() =>
+  effectiveHiddenLocationField(fields.value, locationField.value),
 )
 
-const fieldKeyError = computed(() => {
-  const field = selectedField.value
-  if (!field) return ''
-  const key = field.field.trim()
-  if (!key) return '字段标识不能为空'
-  if (!fieldKeyValid(key)) return '需以字母开头，仅包含字母、数字、下划线，长度 1-64'
-  if (
-    fields.value.some(
-      (item) => item.uid !== field.uid && item.field.trim() === key,
-    )
-  ) {
-    return '字段标识与其它字段重复'
-  }
-  return ''
-})
-
-const patternError = computed(() => {
-  const field = selectedField.value
-  if (!field || !field.pattern.trim()) return ''
-  try {
-    new RegExp(field.pattern)
-    return ''
-  } catch {
-    return '正则表达式不合法，请检查语法'
-  }
-})
-
-const effectiveLocationField = computed(() => {
-  const used = new Set(fields.value.map((field) => field.field.trim()).filter(Boolean))
-  return pickHiddenLocationField(used, locationField.value)
-})
-
-const PALETTE_ICONS: Record<string, string> = {
-  input: 'A',
-  textarea: '≡',
-  number: '#',
-  phone: '☎',
-  id_card: '证',
-  email: '@',
-  date: '日',
-  time: '时',
-  select: '▾',
-  radio: '○',
-  checkbox: '☑',
-  switch: '◐',
-  hidden_location: '◎',
-}
-
-function themeSwatchStyle(item: FormThemeOption) {
-  return {
-    background: `linear-gradient(135deg, ${item.accent} 0 52%, ${item.background} 52% 100%)`,
-  }
-}
-
-function paletteIcon(item: PaletteItem): string {
-  return PALETTE_ICONS[item.key] || '＋'
-}
-
-function fieldTypeLabel(field: DesignerField): string {
-  if (field.type === 'input') {
-    if (field.preset === 'phone') return '手机号'
-    if (field.preset === 'id_card') return '身份证'
-    if (field.preset === 'email') return '邮箱'
-    return '单行文本'
-  }
-  if (field.type === 'textarea') return '多行文本'
-  if (field.type === 'number') return '数字'
-  if (field.type === 'select') return '下拉选择'
-  if (field.type === 'radio') return '单选'
-  if (field.type === 'checkbox') return '多选'
-  if (field.type === 'switch') return '开关'
-  if (field.type === 'datePicker') return '日期'
-  if (field.type === 'timePicker') return '时间'
-  return field.type
-}
-
-function isOptionField(field: DesignerField | null): boolean {
-  return !!field && (field.type === 'select' || field.type === 'radio' || field.type === 'checkbox')
-}
-
-function supportsPlaceholder(field: DesignerField | null): boolean {
-  return !!field && ['input', 'textarea', 'number', 'select', 'datePicker', 'timePicker'].includes(field.type)
-}
-
 function rawSnapshot() {
-  return JSON.stringify({
-    name: name.value.trim(),
-    description: description.value.trim(),
-    statusEnabled: statusEnabled.value,
-    submitText: submitText.value.trim(),
-    successMessage: successMessage.value.trim(),
-    theme: normalizeFormTheme(theme.value),
-    hiddenLocation: {
-      enabled: locationEnabled.value,
-      field: locationField.value,
-      title: locationTitle.value.trim(),
-      info: locationInfo.value.trim(),
-      precision: locationPrecision.value,
-      allowManual: locationAllowManual.value,
-      extras: extraHiddenLocationRules.value,
-    },
-    rules: fields.value.map((field) => ruleFromDesignerField(field)),
-  })
+  return buildDesignerSnapshot(fields.value, designerDocument.value, hiddenLocationConfig.value)
 }
 
 function resetSavedSnapshot() {
@@ -233,124 +180,34 @@ function refreshDirty() {
   setUnsavedWork('form-designer', next)
 }
 
-function buildSettings() {
-  const settings: Record<string, any> = { ...(loadedSettings.value || {}) }
-  delete settings.submitText
-  delete settings.successMessage
-  delete settings.theme
-  delete settings.fieldPresets
-  if (submitText.value.trim()) settings.submitText = submitText.value.trim()
-  if (successMessage.value.trim()) settings.successMessage = successMessage.value.trim()
-  settings.theme = normalizeFormTheme(theme.value)
-  const presets = buildFieldPresets(fields.value)
-  if (Object.keys(presets).length) settings.fieldPresets = presets
-  return settings
-}
-
 function resetHiddenLocationConfig() {
-  locationEnabled.value = false
-  locationField.value = 'location'
-  locationTitle.value = '定位信息'
-  locationInfo.value = ''
-  locationPrecision.value = 6
-  locationAllowManual.value = true
-  extraHiddenLocationRules.value = []
+  const config = defaultHiddenLocationConfig()
+  locationEnabled.value = config.enabled
+  locationField.value = config.field
+  locationTitle.value = config.title
+  locationInfo.value = config.info
+  locationPrecision.value = config.precision
+  locationAllowManual.value = config.allowManual
+  extraHiddenLocationRules.value = config.extras
 }
 
 function applyHiddenLocationConfig(schema?: { rules?: FormSchemaRule[] } | null) {
-  const rules = Array.isArray(schema?.rules) ? schema!.rules : []
-  const hidden = rules.filter(
-    (rule): rule is FormSchemaRule =>
-      !!rule && typeof rule === 'object' && rule.type === 'hidden_location',
-  )
-  if (!hidden.length) {
-    resetHiddenLocationConfig()
-    return
-  }
-  const primary = hidden[0]
-  const props =
-    primary.props && typeof primary.props === 'object' && !Array.isArray(primary.props)
-      ? primary.props
-      : {}
-  locationEnabled.value = true
-  locationField.value =
-    typeof primary.field === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(primary.field)
-      ? primary.field
-      : 'location'
-  locationTitle.value =
-    typeof primary.title === 'string' && primary.title.trim() ? primary.title : '定位信息'
-  locationInfo.value = typeof primary.info === 'string' ? primary.info : ''
-  locationPrecision.value =
-    typeof props.precision === 'number' &&
-    Number.isInteger(props.precision) &&
-    props.precision >= 0 &&
-    props.precision <= 10
-      ? props.precision
-      : 6
-  locationAllowManual.value = props.allowManual !== false
-  extraHiddenLocationRules.value = hidden.slice(1).map((rule) => JSON.parse(JSON.stringify(rule)))
-}
-
-function pickHiddenLocationField(usedFields: Set<string>, configuredValue: string): string {
-  const configured = configuredValue.trim()
-  let field = /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(configured) ? configured : 'location'
-  if (!usedFields.has(field)) return field
-  if (!usedFields.has('location')) return 'location'
-  field = 'location_geo'
-  let index = 2
-  while (usedFields.has(field)) {
-    field = `location_geo_${index}`
-    index += 1
-  }
-  return field
-}
-
-function buildHiddenLocationRules(visibleFields: Set<string>): FormSchemaRule[] {
-  if (!locationEnabled.value) return []
-  const field = pickHiddenLocationField(visibleFields, locationField.value)
-  const title = locationTitle.value.trim() || '定位信息'
-  const info = locationInfo.value.trim()
-  const rawPrecision = Number(locationPrecision.value)
-  const precision =
-    typeof locationPrecision.value === 'number' && Number.isFinite(rawPrecision)
-      ? Math.min(10, Math.max(0, Math.round(rawPrecision)))
-      : 6
-  const rule: FormSchemaRule = {
-    type: 'hidden_location',
-    field,
-    title,
-    props: { precision, allowManual: !!locationAllowManual.value },
-  }
-  if (info) rule.info = info
-  const out: FormSchemaRule[] = [rule]
-  for (const extra of extraHiddenLocationRules.value) {
-    if (!extra || extra.type !== 'hidden_location' || typeof extra.field !== 'string') continue
-    if (usedFields(visibleFields, out, extra.field)) continue
-    out.push(JSON.parse(JSON.stringify(extra)) as FormSchemaRule)
-  }
-  return out
-}
-
-function usedFields(visibleFields: Set<string>, current: FormSchemaRule[], field: string): boolean {
-  if (visibleFields.has(field)) return true
-  return current.some((rule) => rule.field === field)
+  const config = parseHiddenLocationConfig(schema)
+  locationEnabled.value = config.enabled
+  locationField.value = config.field
+  locationTitle.value = config.title
+  locationInfo.value = config.info
+  locationPrecision.value = config.precision
+  locationAllowManual.value = config.allowManual
+  extraHiddenLocationRules.value = config.extras
 }
 
 function buildNormalizedSchema() {
-  const normalized = normalizeFormSchema(
-    fields.value.map((field) => ruleFromDesignerField(field)),
-    buildSettings(),
-    [],
+  return buildNormalizedDesignerSchema(
+    fields.value,
+    designerDocument.value,
+    hiddenLocationConfig.value,
   )
-  if (locationEnabled.value) {
-    const visibleFields = new Set(
-      normalized.schema.rules
-        .map((rule) => rule.field)
-        .filter((field): field is string => typeof field === 'string' && field !== ''),
-    )
-    normalized.schema.rules.push(...buildHiddenLocationRules(visibleFields))
-  }
-  return normalized
 }
 
 function setError(message: string) {
@@ -549,20 +406,9 @@ function removeSelected() {
 function addOption() {
   const field = selectedField.value
   if (!field) return
-  if (field.options.length >= 200) {
+  if (!addDesignerOption(field)) {
     ElMessage.warning('每个字段最多配置 200 个选项')
-    return
   }
-  let index = field.options.length + 1
-  const used = new Set(
-    field.options.map((option) => `${typeof option.value}:${String(option.value)}`),
-  )
-  let value = `option${index}`
-  while (used.has(`string:${value}`)) {
-    index += 1
-    value = `option${index}`
-  }
-  field.options.push({ label: `选项 ${index}`, value, disabled: false })
 }
 
 function removeOption(index: number) {
@@ -695,13 +541,9 @@ async function save() {
   saving.value = true
   try {
     const note = changeNote.value.trim()
-    const payload = {
-      name: name.value.trim(),
-      description: description.value.trim(),
-      schema: normalized.schema,
-      status: statusEnabled.value ? 1 : 0,
-      ...(note ? { changeNote: note } : {}),
-    }
+    const payload = buildTemplatePayload(designerDocument.value, normalized.schema, {
+      changeNote: note,
+    })
     if (isEdit.value) {
       if (!entityId.value) throw new Error('模板 ID 不合法')
       const preserveField = selectedField.value?.field
@@ -806,20 +648,13 @@ async function saveAsNewTemplate() {
   conflictActing.value = true
   try {
     const localNote = changeNote.value.trim()
-    const suffix = `基于 v${sourceVersion} 另存`
-    const mergedNote = localNote.includes(suffix)
-      ? localNote
-      : localNote
-        ? `基于 v${sourceVersion} 另存：${localNote}`
-        : suffix
-    const note = Array.from(mergedNote).slice(0, 200).join('')
-    const res = await formApi.createTemplate({
-      name: newName,
-      description: description.value.trim(),
-      schema: normalized.schema,
-      status: statusEnabled.value ? 1 : 0,
-      changeNote: note,
-    })
+    const note = mergeSaveAsNote(localNote, sourceVersion)
+    const res = await formApi.createTemplate(
+      buildTemplatePayload(designerDocument.value, normalized.schema, {
+        name: newName,
+        changeNote: note,
+      }),
+    )
     conflictOpen.value = false
     conflictCurrent.value = null
     applyTemplateResult(res.template)
